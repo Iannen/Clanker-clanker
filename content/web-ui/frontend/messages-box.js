@@ -1,4 +1,5 @@
-import './message.js';
+import './user-message.js';
+import './assistant-message.js';
 import { BaseComponent, register } from './base-component.js';
 
 const html = `
@@ -141,7 +142,7 @@ class MessagesBox extends BaseComponent {
     }
 
     toggleReasoning() {
-        if (this.#selectedMsg) {
+        if (this.#selectedMsg && typeof this.#selectedMsg.toggleReasoning === 'function') {
             this.#selectedMsg.toggleReasoning();
         }
     }
@@ -182,8 +183,8 @@ class MessagesBox extends BaseComponent {
 
     getHistory() {
         return this.#messages
-            .filter(message => !(message.messageRole === 'assistant' && message.content === ''))
-            .map(message => ({ role: message.messageRole, content: message.content }));
+            .filter(message => !(message.tagName === 'ASSISTANT-MESSAGE' && message.content === ''))
+            .map(message => ({ role: message.tagName === 'ASSISTANT-MESSAGE' ? 'assistant' : 'user', content: message.content }));
     }
 
     #addMessage(message) {

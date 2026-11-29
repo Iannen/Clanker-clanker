@@ -1,377 +1,479 @@
 I. Thoughdump
 
+4. Git / repo-embedded PR-inspired workflow (aspirational)
+   - Combine "integrate git ops" with a clanker-native PR-inspired concept:
+     repo-local requests, not GitHub/API-backed PRs.
+   - What to consider:
+     - ID scheme: sequential id, slug, uuid
+     - State model: draft → review → approve/reject → merged/discarded
+     - Persistence: one file per request, registry/state file, tracked config
+     - Actors/roles: requester, reviewer(s), identity representation
+     - Linkage: request → backlog item/task
+     - Boundary: local review/merge gate vs actual git commits/branch flow
+     - Git integration: commits, branches, status, history — how much stays clanker-native
+
+7. Promptable/persisted backlog items (aspirational)
+   - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
+   - What to consider:
+     - Persistence: one-file-per-backlog (or one-file-per-item) vs registry/state files
+     - ID scheme: sequential, slug, or uuid
+     - Structure: backlog → items → file/fileset references
+     - Prompt boundary: resolved file content inlined vs referenced, vs fetched on demand
+     - Render path: renderservice dispatch for an item/prompt, state-aware (draft vs approved)
+     - Lifecycle: item states, move/renumber handling
+
+11. Provider model:
+   - Reframe "inference agents" as providers; find the right provider model for the system
+   - Public (copy/paste GUI): user pastes prompts into Gemini-like UIs and copies replies back; no API, free tier
+   - For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
+   - GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
+
+1. Add GET /api/repositories and drop the cwd concept
+   - Add a route/endpoint listing sibling projects and clanker itself
+   - Frontend queries it on boot to discover projects and choose the target
+   - Remove the backend's reliance on cwd; the PUD path is supplied by the client, not inferred from working directory
+
+
 II. The wishlist
 
-1. Set ops on filesets
-    - probably requires new ingestion strat, as filesets may depend upon other filesets
-
-2. Add next numeral line to history output instructions
-    [ ] 'a_lib/templates/documentation/backlog.template': Update history output instruction format
-        - append a trailing 'Next item numeral: <FOLLOWING_ROMAN_NUMERAL>' marker to history output instructions
-        - prevent Roman numeral sequence miscalculations when feeding truncated history files back to LLMs
-
-4. integrate git ops in the system!
-
-5. implement prefill info stream:
-    - I have this script in randomscripts which spits out prefill info. so it should just be part of normal thing really. can be done
-    - also revisit the ctrl 1/2 keys of msgs to collapse/expand reasoning or content
-    - also aggregate context info
-        - budget, how much is spend etc.
-    - the stopreason, if it is something other than stop token -> let user know
-    - accept ratio for mtp
-
-
-7. backlog items, they mention files? so they are filesets, and should be promptable?
-    kinda aspirational this one.
-
-
-```text
-11. provider model:
-    Clanker's system config can declare providers.
-    The auth tokens and such would be carried in another file, contained in clanker repo but .gitignored. needs to be safe, anywayy
-
-    a. commercial providers
-       - anything that speaks /v1/chat/completions (this is openai's api?)
-       - user supplies base_url + api_key (or no key for local)
-       - this is the "default" shape, most providers fit here
-
-    b. gpu-box (custom)
-       - the tailnet-hosted thing, local GPU
-       - adds host-side control: desktop/inference mode switching, raw box management
-
-    c. noprovider public browser gui llm offerings on the free tier
-       - basically the user will use the webui to get prompts to clipboard
-       - paste those into webui of providers, converse
-       - copy replies which are intented for ingestion over to clank webui, paste
-```
-
 III. Items under development
-```text
-1. Add GET /api/repositories to list sibling projects and clanker
-    [ ] 'backend/controller.py': Register new GET /api/repositories route returning a JSON array of repository ids
-        - Return 200 with application/json
-        - Body is a sorted list of directory-name ids
-        - Do not verify whether siblings are clanker projects (out of scope)
-    [ ] 'backend/adapters/disk_adapter.py': Add list_sibling_repositories() method to the disk adapter
-        - Scan the parent directory of clanker_path (the projects dir)
-        - Predicate: entry must be a directory, not hidden (no dot prefix), not a symlink
-        - Return sorted directory names (alphabetical)
-        - clanker is included automatically as a sibling; do not double-add
-    [ ] 'backend/core/engine_deps/ports.py': Add list_sibling_repositories() to the DiskPort interface
-        - Ensure the controller can call it through the DiskPort abstraction
-        - Mark raised exceptions if applicable
-```
 
 Backlog tail, Selected item/items:
+# Declarative State Mapping Specification (`BaseComponent` v2.1)
+
+---
+
+## 1. Architecture & Layer Boundaries
+
+1. **Transport layer (`ApiClient`):** Pure async `fetch` and SSE stream parsing (`boot`, `renderPrompt`, `ingestFileChanges`, `switchMode`, `streamChatCompletion`). Emits structured data and streaming callbacks (`onToken`, `onReasoning`, `onPrefill`, `{ content, timings }`, `{ status, data }`) with no DOM awareness.
+2. **Declarative state (`dataToHtmlMappings`):** Component state properties that map directly to DOM text, formatted HTML, input values, boolean `[hidden]` state, attributes, or classes belong in `dataToHtmlMappings`.
+3. **Imperative logic:** Keep event delegation, keyboard handling, child list mutations (`#messages`), selection state, scroll lock/scrolling, focus management, multi-class selection toggles, and streaming phase/timing state (`AssistantMessage`) as explicit methods and fields on the subclass.
+4. **Single source of truth for visibility:** Use HTML `[hidden]` / `el.hidden` (or explicit class mappings) rather than combining static Tailwind `hidden` classes with `el.hidden` toggles.
+
+---
+
+## 2. `dataToHtmlMappings` Schema
+
+Each entry in `dataToHtmlMappings` is keyed by the component property name (`propName`) and valued as either a **shorthand selector string** or a **mapping descriptor object**.
+
+### Shorthand Syntax
+
+```javascript
+propName: '.css-selector'
+
 ```
-1. Collapse lifecycle hooks to single async setup()
-    [ ] 'content/web-ui/frontend/keyboard-bar.js': Delete setup() method entirely
-        - remove the `tabIndex = 0` line (now declarative in parent markup)
-        - remove the `statusEl.textContent` line (no-op — template already renders "Domain → Prompt")
-        - remove both associated comments
-    [ ] 'content/web-ui/frontend/clanker-app.js': Fold onConnect() into setup(), eliminate #bootSystem
-        - delete `onConnect()` override entirely
-        - delete `#bootSystem` private method entirely
-        - move the body of `#bootSystem` directly into `async setup()`
-    [ ] 'content/web-ui/frontend/clanker-app.js': Add tabindex to keyboard-bar element
-        - change `<keyboard-bar></keyboard-bar>` to `<keyboard-bar tabindex="0"></keyboard-bar>` in the html template
-    [ ] 'content/web-ui/frontend/base-component.js': Make connectedCallback async
-        - change `connectedCallback()` to `async connectedCallback()`
-        - change `this.setup()` to `await this.setup()`
-        - move `this.initialized = true` to after the await (post-setup)
-        - remove `onConnect()` method from base class (no longer called)
+
+Equivalent to:
+
+```javascript
+propName: {
+    selector: '.css-selector',
+    initial: undefined,
+    target: 'textContent',
+    all: false,
+    bindEvent: null,
+}
+
 ```
+
+### Descriptor Object Fields
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `selector` | `string` | *required* | CSS selector evaluated against `this` (`this.querySelector` or `this.querySelectorAll`). |
+| `initial` | `any` | `undefined` | Default state value when not already set on the instance prior to wiring. Ignored when `compute` is provided. |
+| `target` | `string` | `'textContent'` | How the value is applied to matched element(s). See **Section 3**. |
+| `compute` | `(comp) => any` | `undefined` | Derived-value function. Computed mappings have **no** backing `#state` slot and **no** setter; reading `this[propName]` evaluates `compute.call(this, this)`, and `syncMapping(propName)` pushes the computed result to the DOM. |
+| `all` | `boolean` | `false` | If `true`, updates all matching elements (`querySelectorAll`); otherwise updates the first match (`querySelector`). |
+| `attr` | `attribute` | `string` | `undefined` | Required when `target === 'attribute'`. Target HTML attribute name. |
+| `className` | `class` | `string` | `undefined` | Required when `target === 'class'`. CSS class name toggled on matched element(s). |
+| `bindEvent` | `string` | `null` | Optional DOM event name (`'input'`, `'change'`, etc.) for two-way syncing from form controls back into `this[propName]`. |
+
+---
+
+## 3. Supported `target` Modes & `bindEvent` Rules
+
+| `target` | Behavior on matched element `el` | `bindEvent` source when triggered |
+| --- | --- | --- |
+| `'textContent'` | `el.textContent = value ?? ''` | `event.target?.textContent ?? event.currentTarget?.textContent` |
+| `'innerHTML'` | `el.innerHTML = value ?? ''` | `event.target?.innerHTML ?? event.currentTarget?.innerHTML` |
+| `'value'` | `el.value = value ?? ''` | `event.target?.value ?? event.currentTarget?.value` |
+| `'hidden'` | `el.hidden = Boolean(value)` | `Boolean(event.target?.hidden ?? event.currentTarget?.hidden)` |
+| `'attribute'` | Boolean calls `el.toggleAttribute(attr, value)`; `null`/`undefined`/`false` removes attribute; other values call `el.setAttribute(attr, String(value))` | `event.target?.getAttribute(attr) ?? event.currentTarget?.getAttribute(attr)` |
+| `'class'` | `el.classList.toggle(cls, Boolean(value))` | `Boolean(event.target?.classList?.contains(cls) ?? event.currentTarget?.classList?.contains(cls))` |
+
+---
+
+## 4. Lifecycle, Re-connection & `refresh()` Contract
+
+1. **Before `connectedCallback()`:**
+* `super()` runs before subclass field initializers.
+* Pre-connection assignments (for example, `msg.content = 'Hello'`) remain on the instance until `#wireMappings()` runs.
+
+
+2. **During `connectedCallback()`:**
+* Sets `class` attribute if `this.className` is defined.
+* Stamps `this.html` once using `#domRendered` guard so re-attaching a node never duplicates child elements.
+* Resolves `this.refs` elements.
+* Calls `#wireMappings()` idempotently: preserves existing `#state` / own property values (or `config.initial`), defines getter/setter accessors on non-computed mappings once, and binds `bindEvent` listeners cleanly.
+* Attaches `this.listeners` and tracks them in `#boundListeners`.
+* Awaits `this.setup()`.
+* Sets `this.initialized = true`, runs `this.syncAllMappings()`, and invokes `this.refresh?.()` if defined on the subclass.
+
+
+3. **During `disconnectedCallback()`:**
+* Removes all listeners recorded in `#boundListeners` and resets `#boundListeners = []` and `this.initialized = false`.
+* Preserves `#state` and `#domRendered` so re-inserting the element into the DOM re-binds listeners and re-syncs state cleanly.
+
+
+
+---
+
+## 5. `BaseComponent` Reference Implementation
+
+```javascript
+export class BaseComponent extends HTMLElement {
+    initialized = false;
+    refs = {};
+    listeners = [];
+    dataToHtmlMappings = {};
+
+    #state = {};
+    #mappings = {};
+    #wiredProps = new Set();
+    #boundListeners = [];
+    #domRendered = false;
+
+    async connectedCallback() {
+        if (this.className) this.setAttribute('class', this.className);
+
+        if (this.html && !this.#domRendered) {
+            const template = document.createElement('template');
+            template.innerHTML = this.html.trim();
+            this.appendChild(template.content.cloneNode(true));
+            this.#domRendered = true;
+        }
+
+        for (const [propName, selector] of Object.entries(this.refs)) {
+            this[propName] = this.querySelector(selector);
+        }
+
+        this.#wireMappings();
+
+        for (const { target, event, handler } of this.listeners) {
+            const resolved = this.#resolveTarget(target);
+            if (resolved) {
+                resolved.addEventListener(event, handler);
+                this.#boundListeners.push({ target: resolved, event, handler });
+            }
+        }
+
+        await this.setup();
+        this.initialized = true;
+        this.syncAllMappings();
+        if (typeof this.refresh === 'function') this.refresh();
+    }
+
+    disconnectedCallback() {
+        for (const { target, event, handler } of this.#boundListeners) {
+            target.removeEventListener(event, handler);
+        }
+        this.#boundListeners = [];
+        this.initialized = false;
+    }
+
+    setup() {}
+
+    #wireMappings() {
+        for (const [propName, raw] of Object.entries(this.dataToHtmlMappings)) {
+            const config = typeof raw === 'string'
+                ? { selector: raw, initial: undefined, target: 'textContent', all: false, bindEvent: null }
+                : { initial: undefined, target: 'textContent', all: false, bindEvent: null, ...raw };
+
+            this.#mappings[propName] = config;
+
+            if (typeof config.compute === 'function') {
+                if (!this.#wiredProps.has(propName)) {
+                    Object.defineProperty(this, propName, {
+                        configurable: true,
+                        enumerable: true,
+                        get: () => config.compute.call(this, this),
+                    });
+                    this.#wiredProps.add(propName);
+                }
+                continue;
+            }
+
+            const hasOwn = Object.prototype.hasOwnProperty.call(this, propName);
+            const startValue = hasOwn
+                ? this[propName]
+                : (propName in this.#state ? this.#state[propName] : config.initial);
+
+            if (hasOwn) delete this[propName];
+            this.#state[propName] = startValue;
+
+            if (!this.#wiredProps.has(propName)) {
+                Object.defineProperty(this, propName, {
+                    configurable: true,
+                    enumerable: true,
+                    get: () => this.#state[propName],
+                    set: (nextValue) => {
+                        this.#state[propName] = nextValue;
+                        this.syncMapping(propName);
+                        this.#syncComputedMappings();
+                    },
+                });
+                this.#wiredProps.add(propName);
+            }
+
+            if (config.bindEvent) {
+                const elements = this.#getTargetElements(config);
+                for (const el of elements) {
+                    const handler = (event) => {
+                        const nextVal = this.#extractBoundValue(event, config);
+                        this.#state[propName] = nextVal;
+                        this.#syncComputedMappings();
+                    };
+                    el.addEventListener(config.bindEvent, handler);
+                    this.#boundListeners.push({ target: el, event: config.bindEvent, handler });
+                }
+            }
+        }
+    }
+
+    #getTargetElements(config) {
+        if (config.all) {
+            return Array.from(this.querySelectorAll(config.selector));
+        }
+        const single = this.querySelector(config.selector);
+        return single ? [single] : [];
+    }
+
+    #extractBoundValue(event, config) {
+        const src = event.target ?? event.currentTarget;
+        const fallbackSrc = event.currentTarget ?? event.target;
+
+        switch (config.target) {
+            case 'hidden':
+                return Boolean(src?.hidden ?? fallbackSrc?.hidden);
+            case 'class': {
+                const cls = config.className ?? config.class;
+                return cls ? Boolean(src?.classList?.contains(cls) ?? fallbackSrc?.classList?.contains(cls)) : false;
+            }
+            case 'attribute': {
+                const attrName = config.attr ?? config.attribute;
+                return attrName ? (src?.getAttribute?.(attrName) ?? fallbackSrc?.getAttribute?.(attrName) ?? null) : null;
+            }
+            case 'value':
+                return src?.value ?? fallbackSrc?.value ?? '';
+            case 'innerHTML':
+                return src?.innerHTML ?? fallbackSrc?.innerHTML ?? '';
+            case 'textContent':
+            default:
+                return src?.textContent ?? fallbackSrc?.textContent ?? '';
+        }
+    }
+
+    syncMapping(propName) {
+        const config = this.#mappings[propName];
+        if (!config) return;
+
+        const elements = this.#getTargetElements(config);
+        if (elements.length === 0) return;
+
+        const value = typeof config.compute === 'function'
+            ? config.compute.call(this, this)
+            : this.#state[propName];
+
+        for (const el of elements) {
+            this.#applyToElement(el, config, value);
+        }
+    }
+
+    syncAllMappings() {
+        for (const propName of Object.keys(this.#mappings)) {
+            this.syncMapping(propName);
+        }
+    }
+
+    #syncComputedMappings() {
+        for (const [propName, config] of Object.entries(this.#mappings)) {
+            if (typeof config.compute === 'function') {
+                this.syncMapping(propName);
+            }
+        }
+    }
+
+    #applyToElement(el, config, value) {
+        switch (config.target) {
+            case 'hidden':
+                el.hidden = Boolean(value);
+                break;
+
+            case 'class': {
+                const cls = config.className ?? config.class;
+                if (cls) el.classList.toggle(cls, Boolean(value));
+                break;
+            }
+
+            case 'attribute': {
+                const attrName = config.attr ?? config.attribute;
+                if (!attrName) break;
+
+                if (typeof value === 'boolean') {
+                    el.toggleAttribute(attrName, value);
+                } else if (value === null || value === undefined || value === false) {
+                    el.removeAttribute(attrName);
+                } else {
+                    el.setAttribute(attrName, String(value));
+                }
+                break;
+            }
+
+            case 'value':
+                el.value = value ?? '';
+                break;
+
+            case 'innerHTML':
+                el.innerHTML = value ?? '';
+                break;
+
+            case 'textContent':
+            default:
+                el.textContent = value ?? '';
+                break;
+        }
+    }
+
+    #resolveTarget(target) {
+        if (typeof target !== 'string') return target;
+        if (target === 'self') return this;
+        if (target === 'document') return document;
+        return this[target];
+    }
+}
+
+export function register(tagName, klass) {
+    if (!customElements.get(tagName)) customElements.define(tagName, klass);
+}
+
+```
+
+---
+
+## 6. Component-by-Component Specifications
+
+### `UserMessage` (`user-message.js`)
+
+* **Mapped properties:**
+* `content` (`selector: '.content-section .content-body'`, `initial: ''`, `target: 'textContent'`)
+* `contentSummary` (`selector: '.content-section > summary'`, `compute: () => ...`)
+* `reasoning` (`selector: '.reasoning-section .reasoning-body'`, `initial: ''`, `target: 'textContent'`)
+* `reasoningHidden` (`selector: '.reasoning-section'`, `target: 'hidden'`, `compute: () => !this.reasoning`)
+* `stats` (`selector: '.stats-footer'`, `initial: ''`, `target: 'textContent'`)
+* `statsHidden` (`selector: '.stats-footer'`, `target: 'hidden'`, `compute: () => !this.stats`)
+
+
+* **Imperative/other:** `refs` (`wrapper`, `contentElement`), `toggle` listener on `contentElement` calling `this.syncMapping('contentSummary')`, `focus()`, `toggleContent()`, `setSelected(selected)`, `scrollIntoView(options)`.
+
+### `SidepanelLeft` (`sidepanel-left.js`)
+
+* **Mapped properties:**
+* `statusText` (`selector: '#status'`, `initial: 'Ready'`, `target: 'textContent'`)
+
+
+* **Imperative/other:** Click delegation on `[data-mode]` and `#switchMode(mode)` calling `apiClient.switchMode(mode)`.
+
+### `MessagesBox` (`messages-box.js`)
+
+* **Mapped properties:**
+* `welcomeText` (`selector: '.welcome-text'`, `initial: 'Type a prompt below to begin chatting...'`, `target: 'textContent'`)
+* `welcomeHidden` (`selector: '.welcome-text'`, `target: 'hidden'`, `compute: () => this.#messages.length > 0`)
+
+
+* **Explicit sync on collection mutation:** Because `#messages` is an internal array rather than a mapped property, `addMessages(userMsg, assistantMsg)` **must** call `this.syncMapping('welcomeHidden')` after pushing messages.
+* **Imperative/other:** `#messages`, `#selectedMsg`, `#scrollLocked`, `hasMessages()`, `setSelected()`, `selectPreviousMsg()`, `selectNextMsg()`, `selectMessage()`, `getSelectedContent()`, `copySelected()`, `toggleReasoning()`, `toggleContent()`, `setScrollLocked()`, `scrollIfLocked()`, `addMessages()`, `scrollToBottom()`, `getHistory()`, and keyboard/focus/scroll listeners.
+
+### `KeyboardBar` (`keyboard-bar.js`)
+
+* **Mapped properties:**
+* `headerStatus` (`selector: '#kb-status'`, `target: 'textContent'`, `compute` from `#selectedDomain` and `#selectedPrompt`)
+* `previewLabel` (`selector: '#kb-preview-label'`, `target: 'textContent'`, `initial: '— → —'`)
+* `renderedText` (`selector: '#rendered'`, `target: 'textContent'`, `compute` from `#expanded` and `#previewRendered`)
+* `zone2Hidden` (`selector: '#kb-zone2'`, `target: 'hidden'`, `compute: () => !this.#expanded`)
+* `expandGlyph` (`selector: '#kb-glyph'`, `target: 'textContent'`, `compute: () => (this.#expanded ? '▾' : '▸')`)
+
+
+* **Imperative/other:** `#busy`, `#msgs`, `#selectedPrompt`, `#sharedDomains`, `#pudDomains`, `#selectedDomain`, `#expanded`, `#previewDomain`, `#previewPrompt`, `#previewRendered`, `#refreshAllStates()` button classes (`kb-active`, `kb-highlighted`, `kb-inactive`), `isExpanded()`, `getMsgs()`, `setDomains()`, `setExpanded()`, `toggleExpanded()`, `expandPaths()`, and `keydown` / `click` handlers.
+
+### `ClankerApp` (`clanker-app.js`)
+
+* **Mapped properties:**
+* `panelHidden` (`selector: 'messages-box, input-box'`, `all: true`, `target: 'hidden'`, `compute: () => this.keyboardBar?.isExpanded() ?? false`)
+
+
+* **Imperative/other:** `refs` (`inputBox`, `messagesBox`, `keyboardBar`, `toast`), global/child event listeners, `setup()`, `#toggleKeyboardBar()`, `#copySelected()`, `#ingestContent()`, `#ingestSelected()`, and `#generateResponse()`.
+
+### `InputBox` (`input-box.js`)
+
+* **Mapped properties:**
+* `promptText` (`selector: 'textarea'`, `initial: ''`, `target: 'value'`, `bindEvent: 'input'`)
+* `sendDisabled` (`selector: 'button'`, `initial: false`, `target: 'attribute'`, `attr: 'disabled'`)
+
+
+* **Imperative/other:** `refs` (`promptInput`, `sendBtn`), `focus()` highlight timer, `setDisabled(disabled)` updating `this.#halted` and `this.sendDisabled`, `#dispatchSubmit()` reading `this.promptText.trim()`, resetting `this.promptText = ''`, and emitting `'submit'`.
+
+### `AssistantMessage` (`assistant-message.js`) — Coalesced Markdown & Streaming Pattern
+
+To avoid XSS and prevent re-running `marked.parse` + replacing `innerHTML` on every single `onToken` event during `apiClient.streamChatCompletion`:
+
+* **Mapped properties:**
+* `content` (`selector: '.content-section .content-body'`, `initial: ''`, `target: 'textContent'` or coalesced `innerHTML` — see streaming rule below)
+* `contentSummary` (`selector: '.content-section > summary'`, `compute` from content length and `contentElement.open`)
+* `reasoning` (`selector: '.reasoning-section .reasoning-body'`, `initial: ''`, `target: 'textContent'`)
+* `reasoningHidden` (`selector: '.reasoning-section'`, `target: 'hidden'`, `compute: () => !this.reasoning`)
+* `reasoningSummary` (`selector: '.reasoning-section > summary'`, `compute` from reasoning length and `reasoningElement.open`)
+* `statsText` (`selector: '.stats-footer'`, `initial: ''`, `target: 'textContent'`)
+* `statsHidden` (`selector: '.stats-footer'`, `target: 'hidden'`, `compute: () => !this.#phase`)
+
+
+* **Streaming render coalescing rule:** Keep `this.content` holding the raw markdown string so external callers (`getHistory()`, `#ingestContent()`, `copySelected()`) always read raw markdown. Coalesce `marked.parse(escapeHtml(this.content), { breaks: true })` onto `requestAnimationFrame` while streaming tokens, and flush synchronously when streaming finishes (`setPerformanceTimings`) or on `appendError()`. Keep `.markdown-body` class on `.content-body` and toggle error styling via a dedicated method or `class` mapping (`isError`).
+
+---
+
+## 7. Implementation Checklist
+
+* [ ] Replace static Tailwind `hidden` classes with HTML `hidden` attributes on elements driven by `target: 'hidden'`.
+* [ ] Call `this.syncMapping(...)` or `this.syncAllMappings()` after mutating non-mapped internal collections (`#messages` in `MessagesBox`).
+* [ ] Coalesce `marked.parse(escapeHtml(...))` updates in `AssistantMessage` via `requestAnimationFrame` during token streaming, with a synchronous flush on completion/error.
+* [ ] Verify `disconnectedCallback` and re-insertion keep `#domRendered` true while cleanly re-attaching `#boundListeners` and syncing mapped state.
 Backlog tail end
-
-
 VI. finished stuffs
 
-```
-1. Kbar msgs array + unconditional merge in clanker app
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Replace #renderedPrompt string with a #msgs array
-        - invariant: #msgs contains 0 or 1 entry, shaped { role: 'user', content: renderedText }
-        - only Enter-select writes a new entry: this.#msgs = [{ role: 'user', content: renderedText }]
-        - expandPaths mutates #msgs[0].content in place (same selection, updated render)
-        - preview browsing (#previewDomain, #previewPrompt, #previewRendered) has no effect on #msgs
-        - expose via getter: getMsgs() returning the array
-        - remove getRenderedPromptText() or repurpose to return #msgs[0]?.content ?? null
-    [x] 'content/web-ui/frontend/clanker-app.js': Merge kb bar msgs into history unconditionally
-        - in #generateResponse, replace the "prepend renderedPrompt onto history[0].content" block with:
-          const fullHistory = [...this.#keyboardBar.getMsgs(), ...this.messagesBox.getHistory()];
-        - no null/empty guard on kb bar msgs — just spread whatever's there
-        - remove the renderedPrompt variable and its conditional block entirely
-        - expandPaths loop still works: next iteration re-merges, picks up mutated #msgs[0].content
-```
-
-```text
-1. Align the Clanker frontend and backend proxy with the GPU Box desktop/llama_cpp/strata mode contract
-    [x] 'content/web-ui/frontend/sidepanel-left.js': Replace the legacy two-mode sidebar with the GPU Box three-mode sidebar
-        - Replace the two existing buttons with three buttons in this order: Desktop, Llama, Strata
-        - Use `data-mode="desktop"` for the Desktop button
-        - Use `data-mode="llama_cpp"` for the Llama button
-        - Use `data-mode="strata"` for the Strata button
-        - Use button labels exactly: `🖥️ Desktop`, `🤖 Llama`, `🤖 Strata`
-        - Use Desktop button colors: `bg-[#dc2626] hover:bg-[#ef4444]`
-        - Use Llama button colors: `bg-[#059669] hover:bg-[#10b981]`
-        - Use Strata button colors: `bg-[#2563eb] hover:bg-[#3b82f6]`
-        - Replace `#modeActions` with:
-            - `'desktop': () => apiClient.switchDesktopMode()`
-            - `'llama_cpp': () => apiClient.switchLlamaMode()`
-            - `'strata': () => apiClient.switchStrataMode()`
-        - Add `#statusLabels` mapping response modes to display labels:
-            - `desktop: 'Desktop'`
-            - `llama: 'Llama'`
-            - `strata: 'Strata'`
-        - Update `#switchMode` to set status using `this.#statusLabels[response.mode] ?? response.mode`
-        - Remove the legacy `keydown` Enter handler from the button wiring
-        - Keep the existing `BaseComponent` import, `register('sidepanel-left', SidepanelLeft)`, `className`, `#status` element, `role="status"`, and `aria-live="polite"` unchanged
-        - Remove all remaining references to `desktop-mode`, `inference-mode`, and `switchInferenceMode`
-    [x] 'content/web-ui/frontend/api-client.js': Update the frontend API client to call the new GPU Box mode endpoints
-        - Change `switchDesktopMode()` to call `this.#post('/api/mode/desktop')`
-        - Add `switchLlamaMode()` calling `this.#post('/api/mode/llama_cpp')`
-        - Add `switchStrataMode()` calling `this.#post('/api/mode/strata')`
-        - Remove `switchInferenceMode()` and any reference to `/api/inference-mode`
-        - Do not retain legacy aliases for `/api/desktop-mode` or `/api/inference-mode`
-        - Keep `#post`, `boot`, `renderPrompt`, `ingestFileChanges`, and `streamChatCompletion` unchanged
-        - Do not change the `/v1/chat/completions` streaming behavior
-    [x] 'content/backend/controller.py': Update the backend proxy routes to match the new GPU Box mode endpoints
-        - Replace the legacy `@POST("/api/desktop-mode")` decorator with `@POST("/api/mode/desktop")`
-        - Replace the legacy `@POST("/api/inference-mode")` decorator with `@POST("/api/mode/llama_cpp")`
-        - Add `@POST("/api/mode/strata")`
-        - Keep `@POST("/v1/chat/completions")`
-        - Do not retain legacy `/api/desktop-mode` or `/api/inference-mode` routes
-        - Keep the `proxy_gpu` implementation unchanged except for the route decorators
-        - Do not change `boot`, `clankerize`, `render_prompt`, or `ingest` behavior
-        - Do not add `/healthz` in this backlog item unless a separate contract item requires it
-```
-
-1. Frontend cleanup — six targeted reductions across the web-ui frontend
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Replace scrollKeyMap with a module-scope SCROLL_KEYS Set
-        - Replace the object with Set(['ArrowUp','ArrowDown','PageUp','PageDown']); change scrollKeyMap[event.key] !== undefined to SCROLL_KEYS.has(event.key)
-        - The -40/40 arrow values are re-hardcoded downstream and 'pageUp'/'pageDown' are never referenced, so nothing is lost
-    [x] 'content/web-ui/frontend/api-client.js': Collapse renderPrompt onto #post
-        - Body becomes this.#post('/api/render-prompt', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domain, prompt }) })
-        - renderPrompt duplicates #post's fetch + response.ok + error-message logic; leave boot (GET) alone
-    [x] 'content/web-ui/frontend/message.js': Inline updateContent
-        - At the single call site in clanker-app, replace assistantMsg.updateContent(...) with assistantMsg.content = prevContent + fullText
-        - Remove the one-line updateContent method
-    [x] 'content/web-ui/frontend/clanker-app.js': Drop the always-true guard ⚠️ revision
-        - Remove only the if (!prevContent) conditional; keep assistantMsg.sentChars = totalChars;
-        - Add a one-line comment that it seeds the chars-per-prefill-token ratio (consumed by message.js onPrefill for the live token estimates)
-        - Dropping the assignment would silently degrade running stats from token-based to char-based
-    [x] 'content/web-ui/frontend/messages-box.js': Dedupe setScrollLocked(false)
-        - Bind one handler to both focusin and wheel instead of two identical one-liners (#handleFocusIn/#handleWheel)
-    [x] 'content/web-ui/frontend/base-component.js' (+ 'content/web-ui/frontend/message.js'): Drop cosmetic comments
-        - Remove //All components inherit BaseComponent...
-        - Remove the // --- Prefill/Reasoning/Content segment --- markers in message.js #buildStatsLine
-        - Keep the // null | 'prefill' | ... phase spec and // Surface a single prompt_progress tick.
-
-1. Ingestion parser: enforce new closing-tag format (no path in close)
-    [x] 'content/backend/asset_ingestion/ingestion_parser.py': No logic change required
-        - `_close_re` already uses `FILESET_OPEN_END_TAG_BR` (`>`), so expected close is `</create>` / `</update>` — no path in closing tag
-        - Confirmed by live testing: parser accepted that format once backend was restarted
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': Closing bookend examples drop path from close tag
-        - `§ufsbl§` → `§fsoetbr§` (i.e. `</update>`)
-        - `§cfsbl§` → `§fsoetbr§` (i.e. `</create>`)
-        - Delete tags unaffected (self-closing, no separate close)
-
-n. Delims: replace path-bearing tag constants with verb-injected f-string methods and §verb, op, args§ token format
-    [x] 'content/backend/core/core/entities.py': Rewrite Delims as template + static-method source
-        - Remove all path-bearing tuple constants: CREATE_FILESET_UL, UPDATE_FILESET_UL, DELETE_FILESET_UL, READ_FILESET_UL, CREATE_FILESET_BL, UPDATE_FILESET_BL, FILESET_OPEN_END_TAG, FILESET_OPEN_END_TAG_BR, FILESET_CLOSED_END_TAG, FILE_META_UL, FILE_META_CLOSE
-        - Add four private format-string templates (class-level, not per-verb):
-            - _OPEN_TMPL = '<{verb} path="{path}">'
-            - _CLOSE_TMPL = '</{verb}>'
-            - _SELF_CLOSE_TMPL = '<{verb} path="{path}"/>'
-            - _SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
-        - Add three public static methods that inject the verb before returning:
-            - open(verb, path) → _OPEN_TMPL.format(verb=verb, path=path)
-            - close(verb) → _CLOSE_TMPL.format(verb=verb)
-            - self_close(verb, path, loc=None) → _SELF_CLOSE_TMPL or _SELF_CLOSE_LOC_TMPL depending on loc
-        - Add four static prefix/suffix methods for parser regex construction:
-            - open_prefix(verb) → '<{verb} path="' (format, no path)
-            - open_suffix(verb) → '">'
-            - self_close_prefix(verb) → '<{verb} path="'
-            - self_close_suffix(verb) → '"/>'
-        - Keep FILELIST_START_OPEN, FILELIST_START_CLOSE, FILELIST_END_OPEN, FILELIST_END_CLOSE, PROMPT_OPEN, PROMPT_CLOSE, MANIFEST_MEMBER as plain string constants, unchanged
-        - Prohibition: no consumer outside Delims may construct a full tag by concatenating raw string fragments
-    [x] 'content/backend/render_pipeline/render_service.py': Align rendering to verb static methods
-        - _format_full_file: replace Delims.READ_FILESET_UL[1] + path + Delims.FILESET_OPEN_END_TAG[1] with Delims.open("file", path); replace Delims.READ_FILESET_BL[1] + path + Delims.FILESET_OPEN_END_TAG[1] with Delims.close("file")
-        - _res_repo_content meta block: replace FILE_META_UL[1] + p + " loc=" + str(line_count) + FILE_META_CLOSE[1] with Delims.self_close("file_meta", p, loc=line_count)
-        - _res_multi_doc: FILELIST constants for name bookends remain unchanged (no path in those tags)
-        - Prohibition: no f-string in render_service may hardcode "<file", "</file", "<create", or any other verb-literal tag fragment
-    [x] 'content/backend/render_pipeline/content_shaper.py': Rewrite _substitute_placeholders to parse §verb, op, args§ tokens
-        - Remove iteration over Delims.__dict__.values() for tuple-based token→display substitution
-        - Introduce a regex to match the new token format: §<verb>, <op>[, <arg1>[, <arg2>]]§
-        - Resolve each match by exact string equality on the verb field, then dispatch on op:
-            - "open" → Delims.open(verb, args[0])
-            - "close" → Delims.close(verb)
-            - "selfclose" → Delims.self_close(verb, args[0], loc=int(args[1]) if len(args) > 1 else None)
-        - Unknown verb or op: leave token in place (pass-through), do not raise
-        - Prohibition: the shaper must not contain any hardcoded "<create path=\" or similar display-string literal
-    [x] 'content/backend/asset_ingestion/ingestion_parser.py': Build regex patterns from Delims prefix/suffix methods
-        - _open_re: build by iterating the verb set, composing re.escape(Delims.open_prefix(verb)) + named-capture-group + re.escape(Delims.open_suffix(verb)) for open-verb tags, and re.escape(Delims.self_close_prefix(verb)) + named-capture-group + re.escape(Delims.self_close_suffix(verb)) for self-close-verb tags (delete)
-        - _close_re: build by iterating the verb set, composing re.escape(Delims.close(verb)) for each verb that has a close tag (create, update)
-        - Remove the inline re.escape(Delims.X[1]) construction; all pattern fragments derive from Delims static methods
-        - Prohibition: no regex fragment may be hand-escaped at the parser call-site outside of re.escape(Delims.method(...))
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': Migrate token format to §verb, op, args§
-        - Replace all old tokens (§cfsul§, §fsoet§, §cfsbl§, §fsoetbr§, §ufsul§, §ufsbl§, §dfsul§, §fscet§) with the new format:
-            - §create, open, path3§ / §create, close§ (replaces old create open/close)
-            - §update, open, path1§ / §update, close§ (replaces old update open/close)
-            - §delete, selfclose, path5§ (replaces old delete self-closing)
-        - Expected display output after shaper substitution is identical to before
-        - Prohibition: no old-style §cfsul§, §rfsul§, §fsoet§ etc. token may remain in the file
-    [x] 'content/test/ingestion/code_ingestion_parser_tests.py': Switch helper constructors to Delims static methods
-        - _create_open(path): replace Delims tuple-concatenation with e.Delims.open("create", path)
-        - _create_close(): replace with e.Delims.close("create")
-        - _update_open(path): replace with e.Delims.open("update", path)
-        - _update_close(): replace with e.Delims.close("update")
-        - _delete_tag(path): replace with e.Delims.self_close("delete", path)
-        - All test assertions remain unchanged (same expected display strings)
-        - Prohibition: no test may reference a removed Delims constant
-    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Switch helper constructors to Delims static methods
-        - Same five helper-function replacements as parser tests
-        - Prohibition: no test may reference a removed Delims constant
-    [x] 'content/test/render/render_contentshaper_tests.py': Update input tokens to §verb, op, args§ format
-        - test_template_file_placeholder_substitution: input tokens change from §llul§ path §llur§ style to §file, open, path§ / §file, close§ (note: llul/llur are FILELIST, not fileset — verify these remain unchanged or get their own token treatment)
-        - test_template_file_fileset_placeholder_substitution: input changes from §cfsul§src/new.py§fsoet§ / §cfsbl§§fsoetbr§ etc. to §create, open, src/new.py§ / §create, close§ / §delete, selfclose, src/old.py§
-        - test_template_file_no_placeholder_tokens_remain: input tokens updated to new format; assertion (no § in result) stays the same
-        - test_truncation_applies_after_substitution, test_from_line_on_template, test_up_to_on_template: if they use old § tokens in input, update to new format
-        - Prohibition: no test may hardcode an old-style token (§cfsul§ etc.) as input
-
-```
-1. Preserve newlines in chat message rendering
-    [x] 'content/web-ui/frontend/message.js': Fix `#renderContent()` newline handling for both roles
-        - user role: remove the `this.contentBody.className = ''` line so `onConnect()`'s `whitespace-pre-wrap` is not wiped; only set `textContent`
-        - assistant role: add `{ breaks: true }` to the `marked.parse()` call so single `\n` renders as `<br>` instead of collapsing to a space
-```
-```
-2. Consolidate scroll-lock state into single method
-    [x] 'content/web-ui/frontend/messages-box.js': Replace `toggleScrollLock()` with `setScrollLocked(locked = undefined)` that flips when `locked` is omitted
-        - delete `toggleScrollLock()` method
-        - `setScrollLocked(locked = undefined)` sets the field (flipping if undefined), scrolls to bottom if locking
-        - `addMessages()`: change `if (this.#scrollLocked) this.scrollToBottom()` to `this.setScrollLocked(true)`
-        - add `scroll` listener in `onConnect()` that calls `this.setScrollLocked(true)` when `scrollTop + clientHeight >= scrollHeight`
-        - remove `scroll` listener in `disconnectedCallback()`
-    [x] 'content/web-ui/frontend/clanker-app.js': change ESC handler from `this.messagesBox.toggleScrollLock()` to `this.messagesBox.setScrollLocked()`
-```
-
-```
-3. Collapse single-caller forwarding methods
-    [x] 'content/web-ui/frontend/message.js': Rationalize `reasoning` setter
-        - `set reasoning(value)` body becomes a single delegation: `this.updateReasoning(value)`
-        - removes the latent DOM-gap where the setter mutated `#reasoning` but never touched `reasoningBody`
-    [x] 'content/web-ui/frontend/messages-box.js': Remove `selectFirst()` and `selectLast()`
-        - `setSelected(action)`: replace `this.selectFirst()` → `this.selectMessage(this.#messages[0])`, `this.selectLast()` → `this.selectMessage(this.#messages.at(-1))`
-    [x] 'content/web-ui/frontend/input-box.js': Remove `getValue()` and `clear()`
-        - `#dispatchSubmit()`: replace `this.getValue()` → `this.promptInput.value.trim()`, `this.clear()` → `this.promptInput.value = ''`
-    [x] 'content/web-ui/frontend/sidepanel-left.js': Remove `#setStatus()`
-        - inline `this.statusElement.textContent = message` at the two call sites in `#switchMode`
-```
-```
-4. Consolidate mode-switching to single parameterized call
-    [x] 'content/web-ui/frontend/api-client.js': Collapse three mode methods into one
-        - delete `switchDesktopMode()`, `switchLlamaMode()`, `switchStrataMode()`
-        - add `switchMode(mode)` that maps mode → endpoint path (e.g. `const paths = { desktop: '/api/mode/desktop', llama_cpp: '/api/mode/llama_cpp', strata: '/api/mode/strata' }`) and calls `this.#post(paths[mode])`
-    [x] 'content/web-ui/frontend/sidepanel-left.js': Remove `#modeActions` map
-        - `#switchMode(mode)`: replace `action()` call with `apiClient.switchMode(mode)`
-```
-```
-5. Remove `getRenderedPromptText` and its redundant guard
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Delete `getRenderedPromptText()`
-    [x] 'content/web-ui/frontend/clanker-app.js': Drop toast guard in `#ingestSelected`
-        - remove the `if (!this.#keyboardBar.getRenderedPromptText())` branch and its toast
-        - the outer `if (data?.expanded?.length)` becomes just `await this.#keyboardBar.expandPaths(data.expanded)`
-        - `expandPaths` already self-guards on missing selection
-```
-
-1. BaseComponent lifecycle machinery: declarative refs, listeners, and symmetric teardown
-    [x] 'content/web-ui/frontend/base-component.js': Add ref-resolution, listener-wiring, and teardown loops to BaseComponent
-        - Add support for a `refs` declaration: an object of `{ propName: 'cssSelector' }`. In `connectedCallback`, after template inflation, iterate and assign `this[propName] = this.querySelector(selector)`.
-        - Add support for a `listeners` declaration: an array of `{ target, event, handler }` where `target` is either a string (ref prop name or `'self'`) or `'document'`. In `connectedCallback`, resolve target (from refs or `this`/`document`), call `target.addEventListener(event, handler)`.
-        - Add `disconnectedCallback()`: iterate the same `listeners` array and call `target.removeEventListener(event, handler)`. This is the symmetric teardown that eliminates the current per-subclass leak risk.
-        - Add an optional `#setup()` hook (default no-op) called after refs are resolved and listeners are wired, but before `initialized = true`. Subclasses override this for imperative one-liners (set text, set tabIndex, role-conditional classes).
-        - Keep existing `connectedCallback` behavior (className attr, template inflation, `onConnect()` call) intact; the new machinery slots in before the `onConnect()` call.
-        - Handlers in the `listeners` array must be the actual function references (arrow functions / private method refs) so `removeEventListener` can match them. Subclass field initializers can reference their own `#` arrow-function fields.
-
-2. Refactor subclasses to declarative lifecycle
-    [x] 'content/web-ui/frontend/input-box.js': Replace onConnect body with refs + listeners declarations
-        - Declare `refs = { promptInput: 'textarea', sendBtn: 'button' }`.
-        - Declare `listeners = [{ target: 'sendBtn', event: 'click', handler: ...#dispatchSubmit }, { target: 'promptInput', event: 'keydown', handler: ...#handleKeydown }]`.
-        - Remove the entire `onConnect()` body (refs and wiring now handled by base).
-        - No `#setup()` needed.
-
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Replace onConnect + fix disconnectedCallback leak
-        - Declare `refs = { statusEl: '#kb-status' }`.
-        - Declare `listeners` for: `self→keydown`, `self→click`, and per-`.kb-btn` click listeners (these need a `querySelectorAll` + loop in `#setup()` since they're dynamic, not a single selector).
-        - Move `tabIndex = 0`, `#statusEl.textContent = 'Domain → Prompt'` into `#setup()`.
-        - Remove the current `onConnect()` and `disconnectedCallback()` entirely — base handles teardown symmetrically, fixing the current leak of `click` listeners.
-        - The per-button `.kb-btn` click listeners: handle in `#setup()` by `querySelectorAll` + loop, registering each in a base-managed listener registry (base needs to support registering listeners outside the static `listeners` array, or `#setup()` calls a base helper `this.#addListener(target, event, handler)` that also tracks it for teardown).
-
-    [x] 'content/web-ui/frontend/messages-box.js': Replace onConnect body with refs + listeners declarations
-        - Declare `refs = { welcomeText: '.welcome-text' }`.
-        - Declare `listeners = [{ target: 'self', event: 'keydown', ... }, { target: 'self', event: 'focusout', ... }, { target: 'self', event: 'focusin', ... }, { target: 'self', event: 'wheel', ... }, { target: 'self', event: 'scroll', ... }]`.
-        - Remove `onConnect()` body and `disconnectedCallback()` (base handles both).
-
-    [x] 'content/web-ui/frontend/clanker-app.js': Refactor listener wiring to declarative; keep #bootSystem
-        - Declare `refs = { inputBox: 'input-box', messagesBox: 'messages-box', toast: 'toast-notification' }`. (`keyboardBar` is resolved separately since `#keyboardBar` is a private field — either keep it as a ref with a public name, or handle in `#setup()`.)
-        - Declare `listeners` for: `inputBox→submit`, `keyboardBar→prompt-selected`, `keyboardBar→prompt-copied`, `self→toggle-scroll-lock`, `messagesBox→focus-input`, `inputBox→focus-message`, `document→keydown`.
-        - Move `keyboardBar.setExpanded(false)` into `#setup()`.
-        - Keep `#bootSystem()` and `#handleGlobalKeydown` as-is (semantic, async, cross-component orchestration).
-        - Remove the manual listener-wiring lines from `onConnect`; remove the manual `document.addEventListener` (base handles it via the `document` target).
-
-    [x] 'content/web-ui/frontend/sidepanel-left.js': Replace onConnect body with refs + listeners
-        - Declare `refs = { statusElement: '#status' }`.
-        - Per-`[data-mode]` button click listeners: handle in `#setup()` via `querySelectorAll` + loop (same pattern as keyboard-bar per-button listeners).
-        - Remove `onConnect()` body.
-
-    [x] 'content/web-ui/frontend/toast.js': Replace onConnect body with refs declaration
-        - Declare `refs = { toastElement: 'div' }`.
-        - Remove `onConnect()` body (no listeners to wire).
-
-    [x] 'content/web-ui/frontend/message.js': Refactor ref resolution; keep role-conditional styling
-        - Declare `refs = { wrapper: ':scope > div', reasoningElement: '.reasoning-section', contentElement: '.content-section', statsElement: '.stats-footer', reasoningSummary: ... , reasoningBody: ..., contentSummary: ..., contentBody: ... }`.
-        - Move `setAttribute('data-index')`, role-conditional class additions, `#renderSummaries()`, `#renderContent()`, `updateReasoning()` into `#setup()`.
-        - No listeners to wire, no `disconnectedCallback` needed.
-
-```
-1. Collapse single-entry refs objects to one line
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Inline refs to single line
-        - change `refs = { ... }` spanning 3 lines to `refs = { statusEl: '#kb-status' };`
-        - remove the `//single line syntax?` comment
-    [x] 'content/web-ui/frontend/toast.js': Inline refs to single line
-        - change `refs = { ... }` spanning 3 lines to `refs = { toastElement: 'div' };`
-        - remove the `// i prefer single line syntax...` comment
-
-2. Remove redundant setup() in clanker-app
-    [x] 'content/web-ui/frontend/clanker-app.js': Delete setup() override
-        - remove `setup() { this.keyboardBar.setExpanded(false); }` entirely
-        - remove the associated comment
-        - rationale: initial HTML already has `hidden` on #kb-zone2, glyph is `▸`, `#expanded` defaults to `false` — the call is a no-op
-
-3. Remove reasoning getter/setter from message
-    [x] 'content/web-ui/frontend/message.js': Strip reasoning accessors
-        - remove `get reasoning()` and `set reasoning(value)`
-        - remove both associated comments
-        - `updateReasoning(text)` remains as the sole public entry point; no caller reads `.reasoning` as a property
-
-4. Replace imperative button loop with event delegation in sidepanel-left
-    [x] 'content/web-ui/frontend/sidepanel-left.js': Delegate button clicks to self listener
-        - remove `setup()` method entirely (including its comment)
-        - add a `listeners` array entry: `{ target: 'self', event: 'click', handler: (e) => { const btn = e.target.closest('[data-mode]'); if (btn) this.#switchMode(btn.dataset.mode); } }`
-        - same behaviour, one fewer method, no imperative forEach
-
-5. Replace imperative button loop with event delegation in keyboard-bar
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Delegate button clicks to self listener
-        - remove `setup()` method entirely (keeping only `this.tabIndex = 0` and `this.statusEl.textContent = 'Domain → Prompt'` inline in a slimmed `setup()`, or fold those two lines into `connectedCallback`-level init)
-        - add a `listeners` array entry: `{ target: 'self', event: 'click', handler: (e) => { const btn = e.target.closest('.kb-btn'); if (!btn) return; const key = btn.dataset.key; if (sharedDomKeys.includes(key) || pudDomKeys.includes(key)) this.#onDomainKey(key); else if (promptKeys.includes(key)) this.#onPromptKey(key); } }`
-        - the existing `listeners` entry for expand-toggle stays as-is
-        - no imperative forEach, no per-button addListener
-
-6. Remove dead addListener / #_trackedListeners from base-component
-    [x] 'content/web-ui/frontend/base-component.js': Strip unused listener-tracking machinery
-        - remove `addListener()` method
-        - remove `#_trackedListeners` private field
-        - remove the second `for` loop in `disconnectedCallback` that iterates `#_trackedListeners`
-        - rationale: after items 4 and 5, no subclass calls `addListener`; the tracking path is dead
-        - `disconnectedCallback` retains only the `listeners` iteration
-```
+1. Move the declarative lifecycle mechanics into the base class; keep setup() as the async hook for clanker-app
+    [x] 'content/web-ui/frontend/base-component.js': Centralize fragment creation, class application, ref resolution, listener binding (attach on connect / detach on disconnect), and init bookkeeping — subclasses declare only html, refs, listeners, className
+        - Webcomponent lifecycle methods (connectedCallback / disconnectedCallback) live only in the base class; no subclass overrides them
+        - Base declares `async setup() {}` no-op; connectedCallback runs the synchronous finalize (refs, listeners, class application) first, then awaits setup()
+        - The synchronous finalize is generic — no message-specific knowledge; role styling and rendering are declared on the subclass itself, not applied via a finalize hook
+    [x] 'content/web-ui/frontend/user-message.js' (new): UserMessage class — replaces UserMessage role logic previously in message.js
+        - Fully declarative class; role styling is baked into html/className (items-end, text-[#e5e7eb], rounded-2xl, max-w-[70%], px-4, whitespace-pre-wrap on content body; reasoning and stats elements hidden)
+        - counter is a plain JS property set by messages-box (no data-index attribute — it is not consumed anywhere)
+        - content setter renders plain text (no markdown); summaries show "(▼/▶, ctrl+2)" icon + characters count
+        - No setup() — the async hook is unused by this subclass
+    [x] 'content/web-ui/frontend/assistant-message.js' (new): AssistantMessage class — replaces AssistantMessage role logic previously in message.js
+        - Fully declarative class; role styling is baked into html/className (items-start, text-[#f3f4f6], max-w-[70%], py-2, px-3)
+        - counter is a plain JS property set by messages-box (no data-index attribute — it is not consumed anywhere)
+        - content setter renders markdown via marked.parse(escapeHtml(...), { breaks: true }); stats/phase/prefill/timings logic unchanged, just relocated
+        - updateReasoning / onPrefill / setPerformanceTimings / appendError / toggleReasoning / toggleContent / setSelected / scrollIntoView / stats build unchanged, just relocated
+        - No setup()
+    [x] 'content/web-ui/frontend/message.js': delete; replaced by user-message.js and assistant-message.js
+    [x] 'content/web-ui/frontend/messages-box.js': update imports and instantiation sites
+        - Remove chat-message import; import user-message.js / assistant-message.js
+        - addMessages() creates/appends user-message and assistant-message elements; counter is set as a JS property on each message (no data-index attribute)
+        - getHistory() filters empty assistant messages by the new assistant-message tag / role
+    [x] 'content/web-ui/frontend/clanker-app.js': update call sites
+        - Remove chat-message usage; import user-message.js / assistant-message.js
+        - #generateResponse(): replace document.createElement('chat-message') with document.createElement('user-message') / ('assistant-message'); delete the messageRole assignments (role is a class-level constant)
+        - In the auto-ingest loop, replace the second userMsg createElement the same way
+        - Keep setup() with the boot logic — it is the single async hook into connectedCallback; no other async init in subclasses
+    [x] 'content/web-ui/frontend/clanker-app.js' / 'messages-box.js': verify no other call sites rely on the 'chat-message' tag or .messageRole sniffing; no call sites rely on data-index

@@ -1,9 +1,8 @@
 import { BaseComponent, register } from './base-component.js';
 
 const html = `
-    <div tabindex="-1" class="flex flex-col w-full transition-all duration-200 rounded-xl p-2">
+    <div tabindex="-1" class="flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2">
         <style>
-            /* Scoped-like Markdown styling for this component */
             .markdown-body h1 { font-size: 1.5rem; font-weight: bold; margin-top: 1rem; margin-bottom: 0.5rem; color: #f9fafb; }
             .markdown-body h2 { font-size: 1.25rem; font-weight: bold; margin-top: 1rem; margin-bottom: 0.5rem; color: #f9fafb; }
             .markdown-body h3 { font-size: 1.1rem; font-weight: bold; margin-top: 0.75rem; margin-bottom: 0.25rem; color: #f9fafb; }
@@ -21,40 +20,21 @@ const html = `
             .markdown-body a { color: #6ee7b7; text-decoration: underline; }
         </style>
 
-        <details
-            class="reasoning-section hidden mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60"
-        >
-            <summary
-                tabindex="-1"
-                class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none"
-            >
+        <details class="reasoning-section hidden mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60">
+            <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
                 Reasoning: 0 characters
             </summary>
-
-            <div
-                class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap"
-            ></div>
+            <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap"></div>
         </details>
 
-        <details
-            open
-            class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full"
-        >
-            <summary
-                tabindex="-1"
-                class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none"
-            >
+        <details open class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]">
+            <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
                 Content: 0 characters
             </summary>
-
-            <div
-                class="content-body w-full text-left leading-[1.6]"
-            ></div>
+            <div class="content-body w-full text-left leading-[1.6] py-2 px-3"></div>
         </details>
 
-        <div
-            class="stats-footer hidden w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono"
-        ></div>
+        <div class="stats-footer hidden w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono"></div>
     </div>
 `;
 
@@ -64,11 +44,10 @@ function escapeHtml(s) {
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-class Message extends BaseComponent {
+class AssistantMessage extends BaseComponent {
     html = html;
     className = className;
 
-    messageRole = 'assistant';
     counter = 0;
     sentChars = 0;
 
@@ -95,13 +74,10 @@ class Message extends BaseComponent {
     #reasoningEnd = null;
     #contentStart = null;
 
-    get content() {
-        return this.#content;
-    }
+    get content() { return this.#content; }
 
     set content(value) {
         this.#content = String(value ?? '');
-
         if (this.initialized) {
             this.#renderContent();
             this.#renderSummaries();
@@ -109,56 +85,23 @@ class Message extends BaseComponent {
         }
     }
 
-    setup() {
-        this.setAttribute('data-index', String(this.counter));
-
-        if (this.messageRole === 'user') {
-            this.wrapper.classList.add('items-end');
-
-            this.contentElement?.classList.add(
-                'text-[#e5e7eb]',
-                'rounded-2xl',
-                'max-w-[70%]'
-            );
-            this.contentBody?.classList.add('px-4', 'whitespace-pre-wrap');
-
-            this.reasoningElement?.classList.add('hidden');
-            this.statsElement?.classList.add('hidden');
-        } else {
-            this.wrapper.classList.add('items-start');
-
-            this.contentElement?.classList.add(
-                'text-[#f3f4f6]',
-                'max-w-[70%]'
-            );
-            this.contentBody?.classList.add('py-2', 'px-3');
-        }
-
-        this.#renderSummaries();
-        this.#renderContent();
+    refresh() {
         this.updateReasoning(this.#reasoning);
+        if (this.#content) {
+            this.#renderContent();
+            this.#renderSummaries();
+            this.#maybeAdvancePhase();
+        }
     }
 
     focus() { this.wrapper.focus(); }
 
-    toggleReasoning() {
-        this.reasoningElement.toggleAttribute('open');
-        this.#renderSummaries();
-    }
+    toggleReasoning() { this.reasoningElement.toggleAttribute('open'); this.#renderSummaries(); }
 
-    toggleContent() {
-        this.contentElement.toggleAttribute('open');
-        this.#renderSummaries();
-    }
+    toggleContent() { this.contentElement.toggleAttribute('open'); this.#renderSummaries(); }
 
     #renderSummaries() {
         if (!this.contentElement || !this.contentSummary) return;
-
-        if (this.messageRole === 'user') {
-            const icon = this.contentElement?.open ? '▼' : '▶';
-            this.contentSummary.textContent = `(${icon}, ctrl+2) Content: ${this.#content.length} characters`;
-            return;
-        }
 
         if (this.reasoningElement && this.reasoningSummary) {
             const rIcon = this.reasoningElement?.open ? '▼' : '▶';
@@ -171,19 +114,13 @@ class Message extends BaseComponent {
 
     #renderContent() {
         if (!this.contentBody) return;
-
-        if (this.messageRole === 'assistant') {
-            this.contentBody.className = 'markdown-body text-sm text-[#f3f4f6]';
-            this.contentBody.innerHTML = this.content ? marked.parse(escapeHtml(this.content), { breaks: true }) : '';
-        } else {
-            this.contentBody.textContent = this.content;
-        }
+        this.contentBody.className = 'markdown-body text-sm text-[#f3f4f6]';
+        this.contentBody.innerHTML = this.#content ? marked.parse(escapeHtml(this.#content), { breaks: true }) : '';
     }
 
     updateReasoning(text) {
         this.#reasoning = String(text ?? '');
-
-        if (this.messageRole !== 'assistant' || !this.reasoningElement || !this.reasoningBody) return;
+        if (!this.reasoningElement || !this.reasoningBody) return;
 
         if (!this.#reasoning) {
             this.reasoningElement.classList.add('hidden');
@@ -197,8 +134,6 @@ class Message extends BaseComponent {
     }
 
     onPrefill(pp) {
-        if (this.messageRole !== 'assistant') return;
-
         if (this.#phase === null) {
             this.#phase = 'prefill';
             this.#prefillStart = performance.now();
@@ -212,7 +147,6 @@ class Message extends BaseComponent {
     }
 
     #maybeAdvancePhase() {
-        if (this.messageRole !== 'assistant') return;
         if (this.#phase === 'final') return;
 
         if (this.#phase === 'prefill' && this.#reasoning.length > 0) {
@@ -232,10 +166,7 @@ class Message extends BaseComponent {
     setPerformanceTimings(timings) {
         this.#timings = timings;
         this.#phase = 'final';
-
-        if (this.initialized) {
-            this.#renderStats();
-        }
+        if (this.initialized) this.#renderStats();
     }
 
     #renderStats() {
@@ -244,7 +175,6 @@ class Message extends BaseComponent {
             this.statsElement.classList.add('hidden');
             return;
         }
-
         this.statsElement.classList.remove('hidden');
         this.statsElement.textContent = this.#buildStatsLine();
     }
@@ -254,7 +184,6 @@ class Message extends BaseComponent {
 
         if (this.#prefillData) {
             const pd = this.#prefillData;
-            const prefillTok = pd.total || pd.processed;
             if (this.#phase === 'final' && this.#timings) {
                 const t = this.#timings;
                 parts.push(`Prefill: ${t.prompt_n} tok · ${Number(t.prompt_per_second).toFixed(2)} tok/s`);
@@ -265,9 +194,7 @@ class Message extends BaseComponent {
                 const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
                 const pct = pd.total > 0 ? Math.round((pd.processed / pd.total) * 100) : 0;
                 let tps = '';
-                if (pd.time_ms > 0 && pd.processed > 0) {
-                    tps = ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s`;
-                }
+                if (pd.time_ms > 0 && pd.processed > 0) tps = ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s`;
                 const cacheStr = pd.cache != null
                     ? ` · cache: ${Math.round(pd.cache <= 1 ? pd.cache * 100 : pd.cache)}%`
                     : '';
@@ -275,9 +202,7 @@ class Message extends BaseComponent {
             } else {
                 const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
                 let tps = '';
-                if (pd.time_ms > 0 && pd.processed > 0) {
-                    tps = ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s`;
-                }
+                if (pd.time_ms > 0 && pd.processed > 0) tps = ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s`;
                 const cacheStr = pd.cache != null
                     ? ` · cache: ${Math.round(pd.cache <= 1 ? pd.cache * 100 : pd.cache)}%`
                     : '';
@@ -328,7 +253,6 @@ class Message extends BaseComponent {
 
     appendError(message) {
         this.content += `\n[Error: ${message}]`;
-
         this.contentBody.classList.remove('text-[#f3f4f6]');
         this.contentBody.classList.add('text-[#f87171]');
     }
@@ -341,7 +265,7 @@ class Message extends BaseComponent {
     scrollIntoView(options = {}) { this.wrapper.scrollIntoView({ behavior: 'smooth', block: 'nearest', ...options }); }
 }
 
-register('chat-message', Message);
+register('assistant-message', AssistantMessage);
 
 marked.use({
     renderer: {

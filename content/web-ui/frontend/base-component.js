@@ -23,6 +23,9 @@ export class BaseComponent extends HTMLElement {
 
         await this.setup();
         this.initialized = true;
+
+        // Re-render any declarative state that was set before connection.
+        if (typeof this.refresh === 'function') this.refresh();
     }
 
     disconnectedCallback() {

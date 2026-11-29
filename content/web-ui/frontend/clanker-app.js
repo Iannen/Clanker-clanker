@@ -196,14 +196,12 @@ class ClankerApp extends BaseComponent {
     }
 
     async #generateResponse(prompt) {
-        let userMsg = document.createElement('chat-message');
-        userMsg.messageRole = 'user';
+        let userMsg = document.createElement('user-message');
         userMsg.content = prompt;
         let assistantMsg;
         try {
             while (true) {
-                assistantMsg = document.createElement('chat-message');
-                assistantMsg.messageRole = 'assistant';
+                assistantMsg = document.createElement('assistant-message');
 
                 this.messagesBox.addMessages(userMsg, assistantMsg);
                 this.inputBox.setDisabled(true);
@@ -239,8 +237,7 @@ class ClankerApp extends BaseComponent {
                 const grew = await this.keyboardBar.expandPaths(data.expanded);
                 if (!grew) break;
 
-                userMsg = document.createElement('chat-message');
-                userMsg.messageRole = 'user';
+                userMsg = document.createElement('user-message');
                 userMsg.content = '[The actions have been carried out]';
             }
         } catch (error) {

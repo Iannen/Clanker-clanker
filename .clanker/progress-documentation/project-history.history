@@ -2054,3 +2054,36 @@ CCXXXIV: EXPANDED-PATHS-DRIVEN PROMOTION OF META FILES
     - The ordering guarantee is the whole point: without it, prefill alignment is arbitrary. The `disk_adapter` fix is a prerequisite, not a feature.
     - This is a stepping stone. The next architectural pass will stop appending to existing messages (which always re-triggers a prefill) and instead create and inject a new message — an overhaul of the render pipeline's message assembly.
 
+CCXXXV: FRONTEND MODE-CONTRACT ALIGNMENT — GPU BOX STRATA
+Purpose: Align the Clanker frontend and backend proxy with the GPU Box desktop/llama_cpp/strata mode contract, with Strata surfaced as a first-class inference backend.
+Actions:
+- sidepanel-left.js: replaced the legacy two-mode sidebar with three buttons (Desktop, Llama, Strata), mode-to-label mapping, single #switchMode(mode) dispatch; legacy keydown Enter handler removed.
+- api-client.js: collapsed the three mode endpoint methods into one switchMode(mode) calling /api/mode/desktop, /api/mode/llama_cpp, or /api/mode/strata; legacy aliases removed.
+- controller.py: /api/mode/desktop, /api/mode/llama_cpp, /api/mode/strata routes; /v1/chat/completions unchanged; legacy routes dropped.
+Reflection: Strata is a meaningfully better inference engine than llama.cpp for MoE models; treating it as a first-class mode in the UI and proxy routes, rather than a footnote, is the stated intent.
+
+CCXXXVI: DECLARATIVE LIFECYCLE + SUBCLASS REFACTOR
+Purpose: Move BaseComponent from imperative lifecycle wiring to declarative refs and listeners with symmetric teardown, and make the subclasses declarative.
+Actions:
+- base-component.js: declarative refs (selector to prop assignment), declarative listeners (target/event/handler), symmetric teardown, optional #setup hook, async connectedCallback with initialization set after setup.
+- Subclasses (input-box, keyboard-bar, messages-box, clanker-app, sidepanel-left, toast, message): refs and listeners declared; imperative init moved to #setup; per-button loops replaced by delegation; dead listener-tracking machinery removed.
+Reflection: Reduces boilerplate and per-subclass leak risk; BaseComponent owns wiring and teardown symmetrically.
+
+CCXXXVII: FRONTEND TIDYING — CHAT RENDERING AND MESSAGE FLOW
+Purpose: Clean up focused issues in message rendering and the keyboard-bar / clanker-app flow.
+Actions:
+- keyboard-bar.js: #msgs array of 0–1 entries shaped { role: 'user', content }; Enter-select commits; expandPaths mutates in place; getMsgs() exposure; getRenderedPromptText removed.
+- clanker-app.js: unconditional merge of keyboard-bar msgs and history; redundant render-prompt guard and toast dropped.
+- message.js: newline preservation — user role keeps whitespace-pre-wrap; assistant role renders with breaks.
+- Plus the six targeted reductions: Set-based scroll keys, renderPrompt collapsed onto #post, inline updateContent, always-true guard removed, setScrollLocked dedupe, cosmetic comment removal; scroll-lock consolidated into setScrollLocked; single-caller forwarding removed; single-entry refs; reasoning accessors stripped.
+Reflection: Behavior-preserving tidying; the msgs merge makes keyboard bar and history a single line unconditionally.
+
+CCXXXVIII: DELIMS RATIONALIZATION — INGESTION AND RENDER PIPELINE
+Purpose: Rationalize the Delims entity (constants used in prompt assembly / rendering and assistant ingestion / parsing) into verb-injected f-string static methods, with the content-shaper, ingestion parser, render service, templates, and tests migrated in lockstep.
+Actions:
+- entities.py: path-bearing tuple constants replaced with format templates and static methods open, close, self_close, plus open_prefix, open_suffix, self_close_prefix, self_close_suffix; plain constants unchanged.
+- content_shaper.py: parses §verb, op, args§ tokens; dispatches on verb and op; no hardcoded display-string literals.
+- ingestion_parser.py: regex patterns built from Delims prefix/suffix methods; closing-tag format enforced without path (</create>, </update>).
+- render_service.py: tags built via Delims.open/close/self_close.
+- code-generation.output-template: token format migrated; parser/service/render-contentshaper tests switched to static methods, no removed constants referenced.
+Reflection: Kills hand-rolled tag-fragment concatenation across rendering and ingestion; all tag construction flows through one authority.
