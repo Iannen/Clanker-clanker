@@ -145,6 +145,8 @@ export class BaseComponent extends HTMLElement {
                 token.el.hidden = Boolean(value);
             } else if (token.attr === 'open') {
                 token.el.toggleAttribute('open', Boolean(value));
+            } else if (token.attr === 'disabled') {
+                token.el.disabled = Boolean(value);
             } else {
                 token.el.setAttribute(token.attr, value ?? '');
             }

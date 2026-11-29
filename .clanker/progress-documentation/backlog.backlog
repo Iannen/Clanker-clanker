@@ -40,82 +40,24 @@ III. Items under development
 
 Backlog tail, Selected item/items:
 
-1. Increase baseclass responsibilities — make user-message declarative
-    [x] content/web-ui/frontend/base-component.js: Add declarative bound-prop binding and host-level support
-        - Add hostAttrs support: attributes applied to the host element at connect
-        - Add boundProps: initial/derive props with data-bind / data-bind-attr tokens and #patchBindings
-        - Add syncBindings() and call it on connect so boundProps updated while detached apply when re-attached
-        - Derived-prop setter throws; open is derived from collapsed (single source of truth) (use regular methods for derive functions so this binds to the instance)
-        - Extend #resolveTarget to accept selector strings (querySelector) for listener targets
-        - Keep dataToHtmlMappings as a legacy path for slow rollout; delete it once all components migrate
-    [x] content/web-ui/frontend/user-message.js: Convert to declarative bound-props component
-        - Drop dead reasoning-section and stats-footer markup (user messages have neither)
-        - Replace imperative #renderContent/#renderSummary with bindings: content, collapsed, open, length, icon
-        - tabindex="-1" via hostAttrs; className stays on the host
-        - Toggle listener syncs native open <-> collapsed; collapsed is the single source of truth
-        - Focus inherited natively (host is focusable via tabindex); scrollIntoView overridden locally via super.scrollIntoView (smooth, block: nearest)
-        - Preserve the public contract: content getter/setter, counter, setSelected, toggleContent, focus, scrollIntoView
-
-
-2. Make assistant-message host-based — drop the inner wrapper div
-    [x] 'content/web-ui/frontend/assistant-message.js': Convert to user-message-shaped host
-        - className + hostAttrs on the host: move tabindex="-1" and the wrapper classes (flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4) to the host element; drop the inner wrapper div
-        - Template = reasoning-section + content-section + stats-footer directly on the host
-        - refs: drop wrapper; markdown <style> block moves to the host template unchanged
-        - Drop focus() — native focus targets the host via hostAttrs tabindex; setSelected and scrollIntoView target the host (smooth, block: nearest)
-        - Prohibition: do not touch the phase machine, stats rendering, markdown render, or content/reasoning bindings — those stay imperative
-        - Preserve public contract: content getter/setter, updateReasoning, onPrefill, setPerformanceTimings, appendError, setSelected, focus, toggleReasoning/toggleContent, scrollIntoView, counter
-
-
-3. Migrate assistant-message to declarative bound-props
-    [x] 'content/web-ui/frontend/assistant-message.js': Move summaries, section toggles, hidden states, and stats footer to bound props
-        - boundProps: reasoning (initial ''), contentCollapsed (initial false), reasoningCollapsed (initial false); derived reasoningOpen (from reasoningCollapsed), contentOpen (from contentCollapsed), reasoningIcon/contentIcon (from open), reasoningLength (from reasoning), contentLength (from content), reasoningHidden (reasoning empty), statsHidden (phase === null), statsLine (#buildStatsLine logic, re-derived on patch)
-        - Template: reasoning details → data-bind-attr open:reasoningOpen + data-bind-attr hidden:reasoningHidden; content details → data-bind-attr open:contentOpen (drop hard-coded open); reasoning body → data-bind="reasoning" (drop classList add/remove hidden); stats footer → data-bind="statsLine" + data-bind-attr hidden:statsHidden (drop hard-coded hidden); summaries → (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters / same for content (drop hard-coded summary text); keep markdown <style> block
-        - Toggle listeners per section mirror user-message (native open <-> collapsed, collapsed is the single source of truth); toggleReasoning/toggleContent set reasoningCollapsed/contentCollapsed instead of toggleAttribute + #renderSummaries
-        - refs shrink: drop reasoningElement/contentElement/reasoningSummary/contentSummary/statsElement/reasoningBody; keep contentBody (imperative markdown render + appendError class manipulation)
-        - content stays a custom accessor (markdown innerHTML via marked can't be a text binding): setter renders, advances phase, calls syncBindings(); updateReasoning sets reasoning via bound prop then advances phase + syncBindings(); onPrefill/setPerformanceTimings/#maybeAdvancePhase call syncBindings() so statsLine/hidden re-evaluate on phase change
-        - Keep imperative: markdown render, phase machine/timings/prefill data, appendError class manipulation, counter, setSelected, scrollIntoView
-        - Preserve public contract: content getter/setter, updateReasoning, onPrefill, setPerformanceTimings, appendError, setSelected, toggleReasoning/toggleContent, scrollIntoView, counter
-
-
-4. Migrate keyboard-bar to declarative bound-props
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Move collapsed, header status, preview label, rendered text, and glyph to bound props
-        - boundProps: collapsed (regular, initial true), headerStatus (regular, initial 'Domain → Prompt'), previewLabel (regular, initial '— → —'), rendered (derive from #previewRendered: text or placeholder), glyph (derive from collapsed: '▾' expanded / '▸' collapsed)
-        - Template: #kb-zone2 → data-bind-attr hidden:collapsed (drop the legacy dataToHtmlMappings collapsed entry); #kb-status → data-bind="headerStatus"; #kb-preview-label → data-bind="previewLabel"; #rendered → data-bind="rendered"; #kb-glyph → data-bind="glyph"
-        - collapsed stays the single source of truth for expand state (same pattern as open from collapsed in user-message); isExpanded() keeps working off it
-        - setExpanded: set collapsed; keep the host classList add/remove of flex-1/min-h-0 (host class can't be a binding); drop the manual glyph manipulation
-        - #updateHeaderLabel / #updatePreviewLabel: assign the bound props instead of textContent (headerStatus and previewLabel are regular props since transient messages overwrite them — a derive would throw on set). previewLabel default branch: when no transient msg is passed, compute `${previewDomain?.name ?? '—'} → ${previewPrompt?.name ?? '—'}` and assign.
-        - #refreshRendered → this.syncBindings(); drop the collapsed early-return (pane hidden when collapsed, but derive still sets textContent harmlessly); keep syncBindings() call sites explicit: setDomains, #onDomainKey, #onPromptKey, Enter handler, expandPaths (private fields don't trigger patches on their own)
-        - expandPaths: replace the direct this.statusEl.textContent assignment with this.headerStatus = `Prompt "${name}" of "${domain}" — ${lines} lines, ${chars} chars`; call syncBindings() after
-        - Drop statusEl ref (no longer needed — status is now a binding)
-        - Keep imperative: #refreshAllStates/#setStateClass/#setBtnLabel (the 18-button active/highlighted loop — boundProps are static-named tokens, can't address per-button state), #onDomainKey/#onPromptKey, #handleKeydown/#handleClick, #busy, #msgs, selectedDomain/selectedPrompt/previewDomain/previewPrompt/previewRendered, expandPaths, className
-        - Prohibition: do not touch the button state loop, keydown/click handling, or expandPaths flow; do not migrate the other legacy dataToHtmlMappings components (input-box, messages-box, toast, sidepanel-left) in the same pass; do not change behavior (Enter/click/scroll/collapse semantics identical); keep public contract: isExpanded, getMsgs, setDomains, setExpanded, toggleExpanded, expandPaths
-
-5. Migrate remaining dataToHtmlMappings components to declarative bound-props
-    [ ] 'content/web-ui/frontend/base-component.js': Enable boolean disabled handling in #patchBindings
-        - In #patchBindings, handle attr === 'disabled' as a boolean property: `token.el.disabled = Boolean(value)` (same pattern as hidden/open)
-        - Prohibition: do NOT delete or remove the dataToHtmlMappings legacy path from this file — deferred to a later item
-    [ ] 'content/web-ui/frontend/input-box.js': Move disabled mapping to boundProps
-        - boundProps: disabled (regular, initial false)
-        - Template: <button> → data-bind-attr="disabled:disabled"; drop dataToHtmlMappings
-        - Keep imperative: keydown/submit handling, #halted, focus, #dispatchSubmit
-        - Prohibition: do not touch the disabled state beyond this mapping
-    [ ] 'content/web-ui/frontend/messages-box.js': Move welcomeHidden/welcomeText mappings to boundProps
-        - boundProps: welcomeHidden (regular, initial false), welcomeText (regular, initial 'Type a prompt below to begin chatting...')
-        - Template: .welcome-text → data-bind="welcomeText" + data-bind-attr="hidden:welcomeHidden"; drop dataToHtmlMappings
-        - Keep imperative: messages list, selection, scroll lock, addMessages, getHistory, setScrollLocked/scrollToBottom
-        - Prohibition: do not touch message selection/scroll/focus behavior
-    [ ] 'content/web-ui/frontend/toast.js': Move message mapping to boundProps
-        - boundProps: message (regular, initial '')
-        - Template: <div> → data-bind="message"; drop dataToHtmlMappings
-        - Keep imperative: show() class-toggle + timeout
-        - Prohibition: do not touch show() behavior
-    [ ] 'content/web-ui/frontend/sidepanel-left.js': Move status mapping to boundProps
-        - boundProps: status (regular, initial 'Ready')
-        - Template: #status → data-bind="status"; drop dataToHtmlMappings
-        - Keep imperative: click handler, #switchMode, #statusLabels
-        - Prohibition: do not touch mode-switch flow
-    - Note: the dataToHtmlMappings legacy path in base-component.js is NOT deleted in this pass
+1. Flatten unnecessary inner wrapper divs to host-level styling
+    [ ] 'content/web-ui/frontend/toast.js': host becomes the visual pill; remove inner div + refs
+        - Move fixed positioning / pill styling (bottom-20, centered, z-50, opacity transition) plus a display class onto the host via className — removes the empty grid-row auto-placement in clanker-app.js
+        - Drop refs = { toastElement: 'div' } and the message bound prop; set textContent directly in show()
+        - Toggle opacity-0 / opacity-100 on the host in show() and the timeout, instead of the inner div
+        - Keep the 2500ms auto-hide timeout and show(message) signature unchanged so clanker-app.js callers (this.toast.show(...)) need no changes
+        - Delete the message boundProps block entirely (message is no longer a reactive prop)
+    [ ] 'content/web-ui/frontend/sidepanel-left.js' and 'content/web-ui/frontend/sidepanel-right.js': host carries the aside styling; drop the inner <aside>
+        - Move aside visual styling (bg-[#111827], padding, gap, overflow-y-auto, border) onto the host via className — host already carries hidden lg:flex flex-col
+        - Preserve the semantic landmark via hostAttrs = { role: 'complementary' }
+        - Keep the status bound prop and the #status child in sidepanel-left.js (data-bind still works on descendants)
+    [ ] 'content/web-ui/frontend/keyboard-bar.js': host carries the kb-inner layout; drop the inner wrapper
+        - Move kb-inner classes (p-4, flex, flex-col, h-full, w-full) onto the host via className — add display:flex, since custom elements render inline by default
+        - Keep overflow-hidden and bg on the host; keep the expand-state classList toggles (flex-1 min-h-0) working on the host
+        - Leave #kb-zone2 / #rendered descendants unchanged
+    [ ] 'content/web-ui/frontend/clanker-app.js': trim duplicate wrapper classes and dead class
+        - The wrapper div is structurally required (grid's center column) — remove duplicated h-screen and overflow-hidden (host carries those); keep flex flex-col min-h-0
+        - Remove the lg:lg typo from the host className; keep lg:grid and lg:grid-cols-[260px_1fr_260px]
 
 Backlog tail end
 
@@ -202,3 +144,80 @@ Declarative State Mapping Specification (BaseComponent) — migrate the web UI f
   - Opacity fade stays imperative (`hidden` attribute would kill the transition)
 
 - [x] `content/web-ui/frontend/index.html`: No declarative state — unchanged
+
+1. Increase baseclass responsibilities — make user-message declarative
+    [x] content/web-ui/frontend/base-component.js: Add declarative bound-prop binding and host-level support
+        - Add hostAttrs support: attributes applied to the host element at connect
+        - Add boundProps: initial/derive props with data-bind / data-bind-attr tokens and #patchBindings
+        - Add syncBindings() and call it on connect so boundProps updated while detached apply when re-attached
+        - Derived-prop setter throws; open is derived from collapsed (single source of truth) (use regular methods for derive functions so this binds to the instance)
+        - Extend #resolveTarget to accept selector strings (querySelector) for listener targets
+        - Keep dataToHtmlMappings as a legacy path for slow rollout; delete it once all components migrate
+    [x] content/web-ui/frontend/user-message.js: Convert to declarative bound-props component
+        - Drop dead reasoning-section and stats-footer markup (user messages have neither)
+        - Replace imperative #renderContent/#renderSummary with bindings: content, collapsed, open, length, icon
+        - tabindex="-1" via hostAttrs; className stays on the host
+        - Toggle listener syncs native open <-> collapsed; collapsed is the single source of truth
+        - Focus inherited natively (host is focusable via tabindex); scrollIntoView overridden locally via super.scrollIntoView (smooth, block: nearest)
+        - Preserve the public contract: content getter/setter, counter, setSelected, toggleContent, focus, scrollIntoView
+
+
+2. Make assistant-message host-based — drop the inner wrapper div
+    [x] 'content/web-ui/frontend/assistant-message.js': Convert to user-message-shaped host
+        - className + hostAttrs on the host: move tabindex="-1" and the wrapper classes (flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4) to the host element; drop the inner wrapper div
+        - Template = reasoning-section + content-section + stats-footer directly on the host
+        - refs: drop wrapper; markdown <style> block moves to the host template unchanged
+        - Drop focus() — native focus targets the host via hostAttrs tabindex; setSelected and scrollIntoView target the host (smooth, block: nearest)
+        - Prohibition: do not touch the phase machine, stats rendering, markdown render, or content/reasoning bindings — those stay imperative
+        - Preserve public contract: content getter/setter, updateReasoning, onPrefill, setPerformanceTimings, appendError, setSelected, focus, toggleReasoning/toggleContent, scrollIntoView, counter
+
+
+3. Migrate assistant-message to declarative bound-props
+    [x] 'content/web-ui/frontend/assistant-message.js': Move summaries, section toggles, hidden states, and stats footer to bound props
+        - boundProps: reasoning (initial ''), contentCollapsed (initial false), reasoningCollapsed (initial false); derived reasoningOpen (from reasoningCollapsed), contentOpen (from contentCollapsed), reasoningIcon/contentIcon (from open), reasoningLength (from reasoning), contentLength (from content), reasoningHidden (reasoning empty), statsHidden (phase === null), statsLine (#buildStatsLine logic, re-derived on patch)
+        - Template: reasoning details → data-bind-attr open:reasoningOpen + data-bind-attr hidden:reasoningHidden; content details → data-bind-attr open:contentOpen (drop hard-coded open); reasoning body → data-bind="reasoning" (drop classList add/remove hidden); stats footer → data-bind="statsLine" + data-bind-attr hidden:statsHidden (drop hard-coded hidden); summaries → (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters / same for content (drop hard-coded summary text); keep markdown <style> block
+        - Toggle listeners per section mirror user-message (native open <-> collapsed, collapsed is the single source of truth); toggleReasoning/toggleContent set reasoningCollapsed/contentCollapsed instead of toggleAttribute + #renderSummaries
+        - refs shrink: drop reasoningElement/contentElement/reasoningSummary/contentSummary/statsElement/reasoningBody; keep contentBody (imperative markdown render + appendError class manipulation)
+        - content stays a custom accessor (markdown innerHTML via marked can't be a text binding): setter renders, advances phase, calls syncBindings(); updateReasoning sets reasoning via bound prop then advances phase + syncBindings(); onPrefill/setPerformanceTimings/#maybeAdvancePhase call syncBindings() so statsLine/hidden re-evaluate on phase change
+        - Keep imperative: markdown render, phase machine/timings/prefill data, appendError class manipulation, counter, setSelected, scrollIntoView
+        - Preserve public contract: content getter/setter, updateReasoning, onPrefill, setPerformanceTimings, appendError, setSelected, toggleReasoning/toggleContent, scrollIntoView, counter
+
+
+4. Migrate keyboard-bar to declarative bound-props
+    [x] 'content/web-ui/frontend/keyboard-bar.js': Move collapsed, header status, preview label, rendered text, and glyph to bound props
+        - boundProps: collapsed (regular, initial true), headerStatus (regular, initial 'Domain → Prompt'), previewLabel (regular, initial '— → —'), rendered (derive from #previewRendered: text or placeholder), glyph (derive from collapsed: '▾' expanded / '▸' collapsed)
+        - Template: #kb-zone2 → data-bind-attr hidden:collapsed (drop the legacy dataToHtmlMappings collapsed entry); #kb-status → data-bind="headerStatus"; #kb-preview-label → data-bind="previewLabel"; #rendered → data-bind="rendered"; #kb-glyph → data-bind="glyph"
+        - collapsed stays the single source of truth for expand state (same pattern as open from collapsed in user-message); isExpanded() keeps working off it
+        - setExpanded: set collapsed; keep the host classList add/remove of flex-1/min-h-0 (host class can't be a binding); drop the manual glyph manipulation
+        - #updateHeaderLabel / #updatePreviewLabel: assign the bound props instead of textContent (headerStatus and previewLabel are regular props since transient messages overwrite them — a derive would throw on set). previewLabel default branch: when no transient msg is passed, compute `${previewDomain?.name ?? '—'} → ${previewPrompt?.name ?? '—'}` and assign.
+        - #refreshRendered → this.syncBindings(); drop the collapsed early-return (pane hidden when collapsed, but derive still sets textContent harmlessly); keep syncBindings() call sites explicit: setDomains, #onDomainKey, #onPromptKey, Enter handler, expandPaths (private fields don't trigger patches on their own)
+        - expandPaths: replace the direct this.statusEl.textContent assignment with this.headerStatus = `Prompt "${name}" of "${domain}" — ${lines} lines, ${chars} chars`; call syncBindings() after
+        - Drop statusEl ref (no longer needed — status is now a binding)
+        - Keep imperative: #refreshAllStates/#setStateClass/#setBtnLabel (the 18-button active/highlighted loop — boundProps are static-named tokens, can't address per-button state), #onDomainKey/#onPromptKey, #handleKeydown/#handleClick, #busy, #msgs, selectedDomain/selectedPrompt/previewDomain/previewPrompt/previewRendered, expandPaths, className
+        - Prohibition: do not touch the button state loop, keydown/click handling, or expandPaths flow; do not migrate the other legacy dataToHtmlMappings components (input-box, messages-box, toast, sidepanel-left) in the same pass; do not change behavior (Enter/click/scroll/collapse semantics identical); keep public contract: isExpanded, getMsgs, setDomains, setExpanded, toggleExpanded, expandPaths
+
+5. Migrate remaining dataToHtmlMappings components to declarative bound-props
+    [x] 'content/web-ui/frontend/base-component.js': Enable boolean disabled handling in #patchBindings
+        - In #patchBindings, handle attr === 'disabled' as a boolean property: `token.el.disabled = Boolean(value)` (same pattern as hidden/open)
+        - Prohibition: do NOT delete or remove the dataToHtmlMappings legacy path from this file — deferred to a later item
+    [x] 'content/web-ui/frontend/input-box.js': Move disabled mapping to boundProps
+        - boundProps: disabled (regular, initial false)
+        - Template: <button> → data-bind-attr="disabled:disabled"; drop dataToHtmlMappings
+        - Keep imperative: keydown/submit handling, #halted, focus, #dispatchSubmit
+        - Prohibition: do not touch the disabled state beyond this mapping
+    [x] 'content/web-ui/frontend/messages-box.js': Move welcomeHidden/welcomeText mappings to boundProps
+        - boundProps: welcomeHidden (regular, initial false), welcomeText (regular, initial 'Type a prompt below to begin chatting...')
+        - Template: .welcome-text → data-bind="welcomeText" + data-bind-attr="hidden:welcomeHidden"; drop dataToHtmlMappings
+        - Keep imperative: messages list, selection, scroll lock, addMessages, getHistory, setScrollLocked/scrollToBottom
+        - Prohibition: do not touch message selection/scroll/focus behavior
+    [x] 'content/web-ui/frontend/toast.js': Move message mapping to boundProps
+        - boundProps: message (regular, initial '')
+        - Template: <div> → data-bind="message"; drop dataToHtmlMappings
+        - Keep imperative: show() class-toggle + timeout
+        - Prohibition: do not touch show() behavior
+    [x] 'content/web-ui/frontend/sidepanel-left.js': Move status mapping to boundProps
+        - boundProps: status (regular, initial 'Ready')
+        - Template: #status → data-bind="status"; drop dataToHtmlMappings
+        - Keep imperative: click handler, #switchMode, #statusLabels
+        - Prohibition: do not touch mode-switch flow
+    - Note: the dataToHtmlMappings legacy path in base-component.js is NOT deleted in this pass

@@ -38,6 +38,7 @@ const html = `
                 id="status"
                 role="status"
                 aria-live="polite"
+                data-bind="status"
                 class="mt-4 p-3 bg-[#030712] rounded-lg border border-[#1f2937]/60 text-xs text-[#9ca3af] font-mono text-center"
             >
                 Ready
@@ -53,11 +54,9 @@ class SidepanelLeft extends BaseComponent {
     html = html;
     className = className;
 
-    dataToHtmlMappings = {
+    boundProps = {
         status: {
-            selector: '#status',
             initial: 'Ready',
-            target: 'textContent',
         },
     };
 

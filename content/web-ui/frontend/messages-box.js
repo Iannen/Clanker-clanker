@@ -3,7 +3,7 @@ import './assistant-message.js';
 import { BaseComponent, register } from './base-component.js';
 
 const html = `
-    <div class="welcome-text text-[#6b7280] text-center italic mt-10">
+    <div class="welcome-text text-[#6b7280] text-center italic mt-10" data-bind="welcomeText" data-bind-attr="hidden:welcomeHidden">
         Type a prompt below to begin chatting...
     </div>
 `;
@@ -14,16 +14,12 @@ class MessagesBox extends BaseComponent {
     html = html;
     className = className;
 
-    dataToHtmlMappings = {
+    boundProps = {
         welcomeHidden: {
-            selector: '.welcome-text',
             initial: false,
-            target: 'hidden',
         },
         welcomeText: {
-            selector: '.welcome-text',
             initial: 'Type a prompt below to begin chatting...',
-            target: 'textContent',
         },
     };
 

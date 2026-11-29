@@ -1,17 +1,15 @@
 import { BaseComponent, register } from './base-component.js';
 
-const html = `<div class="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 pointer-events-none bg-emerald-600 text-white text-xs px-4 py-2 rounded-lg shadow-lg opacity-0 transition-opacity duration-300"></div>`;
+const html = `<div data-bind="message" class="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 pointer-events-none bg-emerald-600 text-white text-xs px-4 py-2 rounded-lg shadow-lg opacity-0 transition-opacity duration-300"></div>`;
 
 class ToastNotification extends BaseComponent {
     html = html;
 
     refs = { toastElement: 'div' };
 
-    dataToHtmlMappings = {
+    boundProps = {
         message: {
-            selector: 'div',
             initial: '',
-            target: 'textContent',
         },
     };
 
