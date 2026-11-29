@@ -126,8 +126,10 @@ export class BaseComponent extends HTMLElement {
 
             const bindAttr = el.getAttribute('data-bind-attr')?.trim();
             if (bindAttr) {
-                const [attr, prop] = bindAttr.split(':').map(part => part.trim());
-                if (attr && prop) this.#bindingTokens.push({ kind: 'attr', attr, prop, el });
+                for (const part of bindAttr.split(',')) {
+                    const [attr, prop] = part.split(':').map(p => p.trim());
+                    if (attr && prop) this.#bindingTokens.push({ kind: 'attr', attr, prop, el });
+                }
             }
         }
 

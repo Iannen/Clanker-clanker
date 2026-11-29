@@ -19,21 +19,21 @@ const html = `
         .markdown-body a { color: #6ee7b7; text-decoration: underline; }
     </style>
 
-    <details class="reasoning-section hidden mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60">
+    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-bind-attr="open:reasoningOpen, hidden:reasoningHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
-            Reasoning: 0 characters
+            (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters
         </summary>
-        <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap"></div>
+        <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-bind="reasoning"></div>
     </details>
 
-    <details open class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]">
+    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-bind-attr="open:contentOpen">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
-            Content: 0 characters
+            (<span data-bind="contentIcon"></span>, ctrl+2) Content: <span data-bind="contentLength"></span> characters
         </summary>
         <div class="content-body w-full text-left leading-[1.6] py-2 px-3"></div>
     </details>
 
-    <div class="stats-footer hidden w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono"></div>
+    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-bind="statsLine" data-bind-attr="hidden:statsHidden"></div>
 `;
 
 const className = 'flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4';
@@ -52,21 +52,39 @@ class AssistantMessage extends BaseComponent {
     sentChars = 0;
 
     refs = {
-        reasoningElement: '.reasoning-section',
-        contentElement: '.content-section',
-        statsElement: '.stats-footer',
-        reasoningSummary: '.reasoning-section > summary',
-        reasoningBody: '.reasoning-section .reasoning-body',
-        contentSummary: '.content-section > summary',
         contentBody: '.content-section .content-body',
     };
 
+    listeners = [
+        { target: '.reasoning-section', event: 'toggle', handler: (e) => {
+            const open = e.target.open;
+            if (this.reasoningCollapsed !== !open) this.reasoningCollapsed = !open;
+        } },
+        { target: '.content-section', event: 'toggle', handler: (e) => {
+            const open = e.target.open;
+            if (this.contentCollapsed !== !open) this.contentCollapsed = !open;
+        } },
+    ];
+
+    boundProps = {
+        reasoning: { initial: '' },
+        contentCollapsed: { initial: false },
+        reasoningCollapsed: { initial: false },
+        reasoningOpen: { derive: () => !this.reasoningCollapsed },
+        contentOpen: { derive: () => !this.contentCollapsed },
+        reasoningIcon: { derive: () => this.reasoningOpen ? '▼' : '▶' },
+        contentIcon: { derive: () => this.contentOpen ? '▼' : '▶' },
+        reasoningLength: { derive: () => this.reasoning?.length ?? 0 },
+        contentLength: { derive: () => this.content?.length ?? 0 },
+        reasoningHidden: { derive: () => !this.reasoning },
+        statsHidden: { derive: () => this.#phase === null },
+        statsLine: { derive: () => this.#buildStatsLine() },
+    };
+
     #content = '';
-    #reasoning = '';
     #timings = null;
     #phase = null;
     #charsPerToken = null;
-
     #prefillStart = null;
     #prefillData = null;
     #reasoningStart = null;
@@ -79,35 +97,23 @@ class AssistantMessage extends BaseComponent {
         this.#content = String(value ?? '');
         if (this.initialized) {
             this.#renderContent();
-            this.#renderSummaries();
             this.#maybeAdvancePhase();
+            this.syncBindings();
         }
     }
 
     async setup() {
-        this.updateReasoning(this.#reasoning);
+        this.updateReasoning(this.reasoning);
         if (this.#content) {
             this.#renderContent();
-            this.#renderSummaries();
             this.#maybeAdvancePhase();
+            this.syncBindings();
         }
     }
 
-    toggleReasoning() { this.reasoningElement.toggleAttribute('open'); this.#renderSummaries(); }
+    toggleReasoning() { this.reasoningCollapsed = !this.reasoningCollapsed; }
 
-    toggleContent() { this.contentElement.toggleAttribute('open'); this.#renderSummaries(); }
-
-    #renderSummaries() {
-        if (!this.contentElement || !this.contentSummary) return;
-
-        if (this.reasoningElement && this.reasoningSummary) {
-            const rIcon = this.reasoningElement?.open ? '▼' : '▶';
-            this.reasoningSummary.textContent = `(${rIcon}, ctrl+1) Reasoning: ${this.#reasoning.length} characters`;
-        }
-
-        const cIcon = this.contentElement?.open ? '▼' : '▶';
-        this.contentSummary.textContent = `(${cIcon}, ctrl+2) Content: ${this.#content.length} characters`;
-    }
+    toggleContent() { this.contentCollapsed = !this.contentCollapsed; }
 
     #renderContent() {
         if (!this.contentBody) return;
@@ -116,18 +122,10 @@ class AssistantMessage extends BaseComponent {
     }
 
     updateReasoning(text) {
-        this.#reasoning = String(text ?? '');
-        if (!this.reasoningElement || !this.reasoningBody) return;
-
-        if (!this.#reasoning) {
-            this.reasoningElement.classList.add('hidden');
-            return;
+        this.reasoning = String(text ?? '');
+        if (this.initialized) {
+            this.#maybeAdvancePhase();
         }
-
-        this.reasoningElement.classList.remove('hidden');
-        this.reasoningBody.textContent = this.#reasoning;
-        this.#renderSummaries();
-        this.#maybeAdvancePhase();
     }
 
     onPrefill(pp) {
@@ -140,40 +138,30 @@ class AssistantMessage extends BaseComponent {
         }
 
         this.#prefillData = pp;
-        this.#renderStats();
+        this.syncBindings();
     }
 
     #maybeAdvancePhase() {
         if (this.#phase === 'final') return;
 
-        if (this.#phase === 'prefill' && this.#reasoning.length > 0) {
+        if (this.#phase === 'prefill' && this.reasoning.length > 0) {
             this.#phase = 'reasoning';
             this.#reasoningStart = performance.now();
-            this.#renderStats();
+            this.syncBindings();
         }
 
         if (this.#phase === 'reasoning' && this.#content.length > 0) {
             this.#reasoningEnd = performance.now();
             this.#phase = 'content';
             this.#contentStart = performance.now();
-            this.#renderStats();
+            this.syncBindings();
         }
     }
 
     setPerformanceTimings(timings) {
         this.#timings = timings;
         this.#phase = 'final';
-        if (this.initialized) this.#renderStats();
-    }
-
-    #renderStats() {
-        if (!this.statsElement) return;
-        if (this.#phase === null) {
-            this.statsElement.classList.add('hidden');
-            return;
-        }
-        this.statsElement.classList.remove('hidden');
-        this.statsElement.textContent = this.#buildStatsLine();
+        if (this.initialized) this.syncBindings();
     }
 
     #buildStatsLine() {
@@ -209,9 +197,9 @@ class AssistantMessage extends BaseComponent {
 
         if (this.#phase === 'final' && this.#timings) {
             const t = this.#timings;
-            const totalGen = this.#reasoning.length + this.#content.length;
+            const totalGen = this.reasoning.length + this.#content.length;
             if (t.predicted_n > 0 && totalGen > 0) {
-                const rTok = Math.round(t.predicted_n * (this.#reasoning.length / totalGen));
+                const rTok = Math.round(t.predicted_n * (this.reasoning.length / totalGen));
                 const cTok = t.predicted_n - rTok;
                 parts.push(`Gen: ${t.predicted_n} tok · ${Number(t.predicted_per_second).toFixed(2)} tok/s (~${rTok} reasoning, ~${cTok} reply)`);
             } else {
@@ -221,18 +209,18 @@ class AssistantMessage extends BaseComponent {
                 const mtpPct = Math.round((t.draft_n_accepted / t.draft_n) * 100);
                 parts.push(`mtp ${mtpPct}%`);
             }
-        } else if (this.#phase === 'reasoning' || (this.#phase === 'content' && this.#reasoning.length > 0)) {
+        } else if (this.#phase === 'reasoning' || (this.#phase === 'content' && this.reasoning.length > 0)) {
             if (this.#phase === 'reasoning') {
                 const elapsed = ((performance.now() - this.#reasoningStart) / 1000).toFixed(1);
                 const estTok = this.#charsPerToken
-                    ? `~${Math.round(this.#reasoning.length / this.#charsPerToken)} tok`
-                    : `~${this.#reasoning.length} chars`;
-                parts.push(`Reasoning: ${estTok} (${this.#reasoning.length} chars) · ${elapsed}s`);
+                    ? `~${Math.round(this.reasoning.length / this.#charsPerToken)} tok`
+                    : `~${this.reasoning.length} chars`;
+                parts.push(`Reasoning: ${estTok} (${this.reasoning.length} chars) · ${elapsed}s`);
             } else {
                 const rElapsed = ((this.#reasoningEnd - this.#reasoningStart) / 1000).toFixed(1);
                 const rTok = this.#charsPerToken
-                    ? `~${Math.round(this.#reasoning.length / this.#charsPerToken)}`
-                    : this.#reasoning.length;
+                    ? `~${Math.round(this.reasoning.length / this.#charsPerToken)}`
+                    : this.reasoning.length;
                 parts.push(`Reasoning: ~${rTok} tok · ${rElapsed}s`);
             }
         }

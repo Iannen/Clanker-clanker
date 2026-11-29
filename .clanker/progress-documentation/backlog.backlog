@@ -68,7 +68,7 @@ Backlog tail, Selected item/items:
 
 
 3. Migrate assistant-message to declarative bound-props
-    [ ] 'content/web-ui/frontend/assistant-message.js': Move summaries, section toggles, hidden states, and stats footer to bound props
+    [x] 'content/web-ui/frontend/assistant-message.js': Move summaries, section toggles, hidden states, and stats footer to bound props
         - boundProps: reasoning (initial ''), contentCollapsed (initial false), reasoningCollapsed (initial false); derived reasoningOpen (from reasoningCollapsed), contentOpen (from contentCollapsed), reasoningIcon/contentIcon (from open), reasoningLength (from reasoning), contentLength (from content), reasoningHidden (reasoning empty), statsHidden (phase === null), statsLine (#buildStatsLine logic, re-derived on patch)
         - Template: reasoning details → data-bind-attr open:reasoningOpen + data-bind-attr hidden:reasoningHidden; content details → data-bind-attr open:contentOpen (drop hard-coded open); reasoning body → data-bind="reasoning" (drop classList add/remove hidden); stats footer → data-bind="statsLine" + data-bind-attr hidden:statsHidden (drop hard-coded hidden); summaries → (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters / same for content (drop hard-coded summary text); keep markdown <style> block
         - Toggle listeners per section mirror user-message (native open <-> collapsed, collapsed is the single source of truth); toggleReasoning/toggleContent set reasoningCollapsed/contentCollapsed instead of toggleAttribute + #renderSummaries
@@ -76,6 +76,20 @@ Backlog tail, Selected item/items:
         - content stays a custom accessor (markdown innerHTML via marked can't be a text binding): setter renders, advances phase, calls syncBindings(); updateReasoning sets reasoning via bound prop then advances phase + syncBindings(); onPrefill/setPerformanceTimings/#maybeAdvancePhase call syncBindings() so statsLine/hidden re-evaluate on phase change
         - Keep imperative: markdown render, phase machine/timings/prefill data, appendError class manipulation, counter, setSelected, scrollIntoView
         - Preserve public contract: content getter/setter, updateReasoning, onPrefill, setPerformanceTimings, appendError, setSelected, toggleReasoning/toggleContent, scrollIntoView, counter
+
+
+4. Migrate keyboard-bar to declarative bound-props
+    [ ] 'content/web-ui/frontend/keyboard-bar.js': Move collapsed, header status, preview label, rendered text, and glyph to bound props
+        - boundProps: collapsed (regular, initial true), headerStatus (regular, initial 'Domain → Prompt'), previewLabel (regular, initial '— → —'), rendered (derive from #previewRendered: text or placeholder), glyph (derive from collapsed: '▾' expanded / '▸' collapsed)
+        - Template: #kb-zone2 → data-bind-attr hidden:collapsed (drop the legacy dataToHtmlMappings collapsed entry); #kb-status → data-bind="headerStatus"; #kb-preview-label → data-bind="previewLabel"; #rendered → data-bind="rendered"; #kb-glyph → data-bind="glyph"
+        - collapsed stays the single source of truth for expand state (same pattern as open from collapsed in user-message); isExpanded() keeps working off it
+        - setExpanded: set collapsed; keep the host classList add/remove of flex-1/min-h-0 (host class can't be a binding); drop the manual glyph manipulation
+        - #updateHeaderLabel / #updatePreviewLabel: assign the bound props instead of textContent (headerStatus and previewLabel are regular props since transient messages overwrite them — a derive would throw on set). previewLabel default branch: when no transient msg is passed, compute `${previewDomain?.name ?? '—'} → ${previewPrompt?.name ?? '—'}` and assign.
+        - #refreshRendered → this.syncBindings(); drop the collapsed early-return (pane hidden when collapsed, but derive still sets textContent harmlessly); keep syncBindings() call sites explicit: setDomains, #onDomainKey, #onPromptKey, Enter handler, expandPaths (private fields don't trigger patches on their own)
+        - expandPaths: replace the direct this.statusEl.textContent assignment with this.headerStatus = `Prompt "${name}" of "${domain}" — ${lines} lines, ${chars} chars`; call syncBindings() after
+        - Drop statusEl ref (no longer needed — status is now a binding)
+        - Keep imperative: #refreshAllStates/#setStateClass/#setBtnLabel (the 18-button active/highlighted loop — boundProps are static-named tokens, can't address per-button state), #onDomainKey/#onPromptKey, #handleKeydown/#handleClick, #busy, #msgs, selectedDomain/selectedPrompt/previewDomain/previewPrompt/previewRendered, expandPaths, className
+        - Prohibition: do not touch the button state loop, keydown/click handling, or expandPaths flow; do not migrate the other legacy dataToHtmlMappings components (input-box, messages-box, toast, sidepanel-left) in the same pass; do not change behavior (Enter/click/scroll/collapse semantics identical); keep public contract: isExpanded, getMsgs, setDomains, setExpanded, toggleExpanded, expandPaths
 
 
 Backlog tail end
