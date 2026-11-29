@@ -56,7 +56,27 @@ Backlog tail, Selected item/items:
         - Focus inherited natively (host is focusable via tabindex); scrollIntoView overridden locally via super.scrollIntoView (smooth, block: nearest)
         - Preserve the public contract: content getter/setter, counter, setSelected, toggleContent, focus, scrollIntoView
 
-The above has been implemented, it appears successfully. Familiarize yourself with it and the current state of assistantmessage.
+
+2. Make assistant-message host-based — drop the inner wrapper div
+    [x] 'content/web-ui/frontend/assistant-message.js': Convert to user-message-shaped host
+        - className + hostAttrs on the host: move tabindex="-1" and the wrapper classes (flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4) to the host element; drop the inner wrapper div
+        - Template = reasoning-section + content-section + stats-footer directly on the host
+        - refs: drop wrapper; markdown <style> block moves to the host template unchanged
+        - Drop focus() — native focus targets the host via hostAttrs tabindex; setSelected and scrollIntoView target the host (smooth, block: nearest)
+        - Prohibition: do not touch the phase machine, stats rendering, markdown render, or content/reasoning bindings — those stay imperative
+        - Preserve public contract: content getter/setter, updateReasoning, onPrefill, setPerformanceTimings, appendError, setSelected, focus, toggleReasoning/toggleContent, scrollIntoView, counter
+
+
+3. Migrate assistant-message to declarative bound-props
+    [ ] 'content/web-ui/frontend/assistant-message.js': Move summaries, section toggles, hidden states, and stats footer to bound props
+        - boundProps: reasoning (initial ''), contentCollapsed (initial false), reasoningCollapsed (initial false); derived reasoningOpen (from reasoningCollapsed), contentOpen (from contentCollapsed), reasoningIcon/contentIcon (from open), reasoningLength (from reasoning), contentLength (from content), reasoningHidden (reasoning empty), statsHidden (phase === null), statsLine (#buildStatsLine logic, re-derived on patch)
+        - Template: reasoning details → data-bind-attr open:reasoningOpen + data-bind-attr hidden:reasoningHidden; content details → data-bind-attr open:contentOpen (drop hard-coded open); reasoning body → data-bind="reasoning" (drop classList add/remove hidden); stats footer → data-bind="statsLine" + data-bind-attr hidden:statsHidden (drop hard-coded hidden); summaries → (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters / same for content (drop hard-coded summary text); keep markdown <style> block
+        - Toggle listeners per section mirror user-message (native open <-> collapsed, collapsed is the single source of truth); toggleReasoning/toggleContent set reasoningCollapsed/contentCollapsed instead of toggleAttribute + #renderSummaries
+        - refs shrink: drop reasoningElement/contentElement/reasoningSummary/contentSummary/statsElement/reasoningBody; keep contentBody (imperative markdown render + appendError class manipulation)
+        - content stays a custom accessor (markdown innerHTML via marked can't be a text binding): setter renders, advances phase, calls syncBindings(); updateReasoning sets reasoning via bound prop then advances phase + syncBindings(); onPrefill/setPerformanceTimings/#maybeAdvancePhase call syncBindings() so statsLine/hidden re-evaluate on phase change
+        - Keep imperative: markdown render, phase machine/timings/prefill data, appendError class manipulation, counter, setSelected, scrollIntoView
+        - Preserve public contract: content getter/setter, updateReasoning, onPrefill, setPerformanceTimings, appendError, setSelected, toggleReasoning/toggleContent, scrollIntoView, counter
+
 
 Backlog tail end
 
