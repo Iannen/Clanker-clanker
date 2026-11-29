@@ -1,48 +1,134 @@
 export class BaseComponent extends HTMLElement {
     initialized = false;
-
+    connected = false;
     refs = {};
     listeners = [];
+    boundProps = {};
+    hostAttrs = {};
+
+    #boundValues = {};
+    #bindingTokens = [];
 
     async connectedCallback() {
+        this.connected = true;
         if (this.className) this.setAttribute('class', this.className);
-        if (this.html) {
-            const template = document.createElement('template');
-            template.innerHTML = this.html.trim();
-            this.appendChild(template.content.cloneNode(true));
+        for (const [key, val] of Object.entries(this.hostAttrs)) {
+            this.setAttribute(key, val);
         }
 
-        for (const [propName, selector] of Object.entries(this.refs)) {
-            this[propName] = this.querySelector(selector);
+        if (!this.initialized) {
+            if (this.html) {
+                const template = document.createElement('template');
+                template.innerHTML = this.html.trim();
+                this.appendChild(template.content.cloneNode(true));
+            }
+
+            for (const [propName, selector] of Object.entries(this.refs)) {
+                this[propName] = this.querySelector(selector);
+            }
+
+            this.#initBindings();
+
+            this.initialized = true;
         }
 
         for (const { target, event, handler } of this.listeners) {
-            const t = this.#resolveTarget(target);
-            t.addEventListener(event, handler);
+            this.#resolveTarget(target)?.addEventListener(event, handler);
         }
 
-        await this.setup();
-        this.initialized = true;
+        this.syncBindings();
 
-        // Re-render any declarative state that was set before connection.
-        if (typeof this.refresh === 'function') this.refresh();
+        await this.setup();
     }
 
     disconnectedCallback() {
+        this.connected = false;
         for (const { target, event, handler } of this.listeners) {
-            const t = this.#resolveTarget(target);
-            t.removeEventListener(event, handler);
+            this.#resolveTarget(target)?.removeEventListener(event, handler);
         }
     }
 
     setup() {}
 
+    #initBindings() {
+        for (const [propName, spec] of Object.entries(this.boundProps)) {
+            if (spec.derive) {
+                Object.defineProperty(this, propName, {
+                    configurable: true,
+                    enumerable: true,
+                    get: () => spec.derive.call(this),
+                    set: () => {
+                        throw new Error(`Cannot set derived bound prop "${propName}"`);
+                    },
+                });
+                continue;
+            }
+
+            const hasPreSet = Object.prototype.hasOwnProperty.call(this, propName);
+            const startValue = hasPreSet ? this[propName] : spec.initial;
+            if (hasPreSet) delete this[propName];
+
+            this.#boundValues[propName] = startValue;
+
+            Object.defineProperty(this, propName, {
+                configurable: true,
+                enumerable: true,
+                get: () => this.#boundValues[propName],
+                set: (val) => {
+                    this.#boundValues[propName] = val;
+                    if (this.connected) this.#patchBindings();
+                },
+            });
+        }
+
+        this.#bindingTokens = [];
+        for (const el of this.querySelectorAll('[data-bind], [data-bind-attr]')) {
+            const bind = el.getAttribute('data-bind')?.trim();
+            if (bind) this.#bindingTokens.push({ kind: 'bind', prop: bind, el });
+
+            const bindAttr = el.getAttribute('data-bind-attr')?.trim();
+            if (bindAttr) {
+                for (const part of bindAttr.split(',')) {
+                    const [attr, prop] = part.split(':').map(p => p.trim());
+                    if (attr && prop) this.#bindingTokens.push({ kind: 'attr', attr, prop, el });
+                }
+            }
+        }
+
+        this.#patchBindings();
+    }
+
+    #patchBindings() {
+        for (const token of this.#bindingTokens) {
+            const value = this[token.prop];
+            if (token.kind === 'bind') {
+                token.el.textContent = value ?? '';
+            } else if (token.attr === 'hidden') {
+                token.el.hidden = Boolean(value);
+            } else if (token.attr === 'open') {
+                token.el.toggleAttribute('open', Boolean(value));
+            } else if (token.attr === 'disabled') {
+                token.el.disabled = Boolean(value);
+            } else {
+                token.el.setAttribute(token.attr, value ?? '');
+            }
+        }
+    }
+
     #resolveTarget(target) {
         if (typeof target !== 'string') return target;
         if (target === 'self') return this;
         if (target === 'document') return document;
-        return this[target];
+        if (this[target] instanceof HTMLElement) return this[target];
+        return this.querySelector(target);
+    }
+
+    syncBindings() {
+        if (!this.initialized || !this.connected) return;
+        this.#patchBindings();
     }
 }
 
-export function register(tagName, klass) { if (!customElements.get(tagName)) customElements.define(tagName, klass); }
+export function register(tagName, klass) {
+    if (!customElements.get(tagName)) customElements.define(tagName, klass);
+}

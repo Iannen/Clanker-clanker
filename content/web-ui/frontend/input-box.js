@@ -13,6 +13,7 @@ const html = `
         <button
             id="send-btn"
             type="button"
+            data-bind-attr="disabled:disabled"
             class="w-auto flex items-center justify-center px-6 py-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#059669] hover:bg-[#10b981] disabled:opacity-50 disabled:cursor-not-allowed"
         >
             Send
@@ -29,6 +30,12 @@ class InputBox extends BaseComponent {
     refs = {
         promptInput: 'textarea',
         sendBtn: 'button',
+    };
+
+    boundProps = {
+        disabled: {
+            initial: false,
+        },
     };
 
     #handleKeydown = (event) => {
@@ -75,7 +82,7 @@ class InputBox extends BaseComponent {
 
     setDisabled(disabled) {
         this.#halted = disabled;
-        this.sendBtn.disabled = disabled;
+        this.disabled = disabled;
     }
 
     #dispatchSubmit() {

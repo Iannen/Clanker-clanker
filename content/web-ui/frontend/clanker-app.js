@@ -9,7 +9,7 @@ import './sidepanel-right.js';
 
 const html = `
     <sidepanel-left></sidepanel-left>
-    <div class="flex flex-col h-screen overflow-hidden">
+    <div class="flex flex-col flex-1 min-h-0">
         <keyboard-bar tabindex="0"></keyboard-bar>
         <messages-box></messages-box>
         <input-box></input-box>
@@ -18,7 +18,7 @@ const html = `
     <toast-notification></toast-notification>
 `;
 
-const className = 'flex flex-col h-screen overflow-hidden antialiased lg:lg grid lg:grid-cols-[260px_1fr_260px] bg-[#030712] text-[#f3f4f6] font-sans';
+const className = 'flex flex-col h-screen overflow-hidden antialiased lg:grid lg:grid-cols-[260px_1fr_260px] bg-[#030712] text-[#f3f4f6] font-sans';
 
 class ClankerApp extends BaseComponent {
     html = html;
@@ -109,7 +109,7 @@ class ClankerApp extends BaseComponent {
                 this.toast.show('⚠️ Workspace needs clankerization');
             } else {
                 this.keyboardBar.setDomains(boot.shared_domains, boot.pud_domains);
-                this.messagesBox.welcomeText.textContent = "Bootstrap completed successfully";
+                this.messagesBox.welcomeText = "Bootstrap completed successfully";
             }
         } catch (error) {
             this.toast.show('❌ ' + (error.message || 'Boot failed'));

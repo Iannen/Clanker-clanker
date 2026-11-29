@@ -2087,3 +2087,48 @@ Actions:
 - render_service.py: tags built via Delims.open/close/self_close.
 - code-generation.output-template: token format migrated; parser/service/render-contentshaper tests switched to static methods, no removed constants referenced.
 Reflection: Kills hand-rolled tag-fragment concatenation across rendering and ingestion; all tag construction flows through one authority.
+
+CCXXXIX: Declarative BaseComponent framework
+    Purpose: Make the baseclass a machine that removes lifecycle management and boilerplate from components — components should be declarative and easy to reason about.
+    - Lifecycle mechanics centralized: fragment creation, class application, ref resolution, listener attach/detach, and host attributes live in BaseComponent; subclasses declare only html, refs, listeners, className
+    - Async setup() as the single async hook — connectedCallback finalizes synchronously, then awaits setup()
+    Actions: Lifecycle mechanics centralized; message.js split into user-message.js / assistant-message.js; declarative bound-prop spec rolled out across components
+    - user-message.js: fully declarative bound-props (content, collapsed, open, length, icon); no setup()
+    - assistant-message.js: host-level styling, imperative markdown/phase retained
+    - base-component.js: hostAttrs, boundProps (initial/derive), syncBindings(); dataToHtmlMappings kept as legacy path for slow rollout
+    Reflection: A step on the way — still there are issues, in particular those concerning assistant replycontent living in innerHTML which complicated matters.
+    - Framework established: components declare state as props instead of manual render calls
+
+CCXXXX: Assistant-message host-based + declarative
+    Purpose: Make the baseclass a machine that removes lifecycle management and boilerplate from components — components should be declarative and easy to reason about.
+    - Host-level styling: drop inner wrapper div; host carries tabindex via hostAttrs and all visual classes
+    - Declarative bindings: reasoning/content sections, stats footer, summaries via data-bind; toggles mirror native open <-> collapsed
+    Actions: Assistant-message converted to host-based, declarative component
+    - Template: reasoning-section + content-section + stats-footer directly on the host; refs reduced to contentBody
+    - content remains an imperative accessor (marked.parse) — load-bearing; phase machine, stats, prefill, timings unchanged
+    - syncBindings() retained (content/phase setters don't trigger patches on their own)
+    Reflection: A step on the way — still there are issues, in particular those concerning assistant replycontent living in innerHTML which complicated matters.
+    - Declarative where it can be, imperative where it's load-bearing
+
+CCXXXXI: Remaining components declarative + host flattening
+    Purpose: Make the baseclass a machine that removes lifecycle management and boilerplate from components — components should be declarative and easy to reason about.
+    - Remaining components migrated off the legacy dataToHtmlMappings pipeline to declarative bound-props
+    - Inner wrappers dropped so hosts carry all styling
+    Actions: Keyboard-bar, input-box, messages-box, toast, sidepanel-left migrated; wrappers flattened
+    - keyboard-bar: bound-props (collapsed, headerStatus, previewLabel, rendered, glyph); button state loop, keydown/click handling unchanged
+    - input-box: disabled via data-bind-attr; messages-box: welcomeHidden/welcomeText bound; toast: host becomes the pill, textContent set directly in show(); sidepanel-left: status bound, host carries aside styling
+    - Host flattening: toast, sidepanel-left/right, keyboard-bar drop inner wrappers; clanker-app wrapper trimmed (duplicated h-screen/overflow-hidden removed, lg:lg typo fixed)
+    Reflection: A step on the way — still there are issues, in particular those concerning assistant replycontent living in innerHTML which complicated matters.
+    - Every component declarative; hosts are the visual container
+
+CCXXXXII: BaseComponent rationalization
+    Purpose: Make the baseclass a machine that removes lifecycle management and boilerplate from components — components should be declarative and easy to reason about.
+    - Remove the now-dead legacy dataToHtmlMappings pipeline; keep the boundProps path only
+    - Drop redundant syncBindings() calls where boundProp setters already patch
+    Actions: Rationalize the base class; eliminate dead code and redundant calls
+    - base-component.js: delete dataToHtmlMappings, #values, #initMappings, #pushToHtml, sync(); keep boundProps/refs/listeners/hostAttrs/setup()/syncBindings()
+    - keyboard-bar: drop redundant syncBindings() in setDomains, #onDomainKey, #onPromptKey, expandPaths
+    - assistant-message: keep syncBindings() — required by content/phase setters; do NOT convert content to a boundProp
+    - Refs vs. querySelector consistency: no change needed
+    Reflection: A step on the way — still there are issues, in particular those concerning assistant replycontent living in innerHTML which complicated matters.
+    - BaseComponent is lean — boundProps only; dead code eliminated

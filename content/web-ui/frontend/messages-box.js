@@ -3,7 +3,7 @@ import './assistant-message.js';
 import { BaseComponent, register } from './base-component.js';
 
 const html = `
-    <div class="welcome-text text-[#6b7280] text-center italic mt-10">
+    <div class="welcome-text text-[#6b7280] text-center italic mt-10" data-bind="welcomeText" data-bind-attr="hidden:welcomeHidden">
         Type a prompt below to begin chatting...
     </div>
 `;
@@ -14,8 +14,13 @@ class MessagesBox extends BaseComponent {
     html = html;
     className = className;
 
-    refs = {
-        welcomeText: '.welcome-text',
+    boundProps = {
+        welcomeHidden: {
+            initial: false,
+        },
+        welcomeText: {
+            initial: 'Type a prompt below to begin chatting...',
+        },
     };
 
     #handleKeydown = (event) => {
@@ -160,10 +165,7 @@ class MessagesBox extends BaseComponent {
     }
 
     addMessages(userMsg, assistantMsg) {
-        if (this.welcomeText) {
-            this.welcomeText.remove();
-            this.welcomeText = null;
-        }
+        this.welcomeHidden = true;
 
         const base = this.#messages.length;
         userMsg.counter = base;
