@@ -26,16 +26,10 @@ class InputBox extends BaseComponent {
     html = html;
     className = className;
 
-    #highlightTimeout = null;
-    #halted = false;
-
-    onConnect() {
-        this.promptInput = this.querySelector('textarea');
-        this.sendBtn = this.querySelector('button');
-
-        this.sendBtn.addEventListener('click', () => this.#dispatchSubmit());
-        this.promptInput.addEventListener('keydown', this.#handleKeydown);
-    }
+    refs = {
+        promptInput: 'textarea',
+        sendBtn: 'button',
+    };
 
     #handleKeydown = (event) => {
         if (event.ctrlKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
@@ -60,19 +54,13 @@ class InputBox extends BaseComponent {
         this.#dispatchSubmit();
     };
 
-    getValue() { return this.promptInput.value.trim(); }
+    listeners = [
+        { target: 'sendBtn', event: 'click', handler: () => this.#dispatchSubmit() },
+        { target: 'promptInput', event: 'keydown', handler: this.#handleKeydown },
+    ];
 
-    clear() { this.promptInput.value = ''; }
-
-    #dispatchSubmit() {
-        if (this.#halted) return;
-
-        const prompt = this.getValue();
-        if (!prompt) return;
-
-        this.clear();
-        this.dispatchEvent(new CustomEvent('submit', { detail: prompt }));
-    }
+    #highlightTimeout = null;
+    #halted = false;
 
     focus() {
         this.promptInput.focus();
@@ -88,6 +76,16 @@ class InputBox extends BaseComponent {
     setDisabled(disabled) {
         this.#halted = disabled;
         this.sendBtn.disabled = disabled;
+    }
+
+    #dispatchSubmit() {
+        if (this.#halted) return;
+
+        const prompt = this.promptInput.value.trim();
+        if (!prompt) return;
+
+        this.promptInput.value = '';
+        this.dispatchEvent(new CustomEvent('submit', { detail: prompt }));
     }
 }
 

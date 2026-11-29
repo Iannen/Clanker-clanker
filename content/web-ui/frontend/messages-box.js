@@ -1,4 +1,5 @@
-import './message.js';
+import './user-message.js';
+import './assistant-message.js';
 import { BaseComponent, register } from './base-component.js';
 
 const html = `
@@ -13,128 +14,9 @@ class MessagesBox extends BaseComponent {
     html = html;
     className = className;
 
-    #messages = [];
-    #selectedMsg = null;
-    #scrollLocked = true;
-
-    hasMessages() { return this.#messages.length > 0; }
-
-    setSelected(action) {
-        if (!this.hasMessages()) return false;
-        if (action === 'focusFirst') this.selectFirst();
-        else if (action === 'focusLast') this.selectLast();
-        return true;
-    }
-
-    selectFirst() { this.selectMessage(this.#messages[0]); }
-
-    selectLast() { this.selectMessage(this.#messages.at(-1)); }
-
-    selectPreviousMsg() {
-        const pos = this.#messages.indexOf(this.#selectedMsg);
-        if (pos <= 0) return false;
-        this.selectMessage(this.#messages[pos - 1]);
-        return true;
-    }
-
-    selectNextMsg() {
-        const pos = this.#messages.indexOf(this.#selectedMsg);
-        if (pos >= this.#messages.length - 1) return false;
-        this.selectMessage(this.#messages[pos + 1]);
-        return true;
-    }
-
-    selectMessage(msg) {
-        if (this.#selectedMsg) this.#selectedMsg.setSelected(false);
-        this.#selectedMsg = msg;
-        msg.setSelected(true);
-        msg.focus();
-        msg.scrollIntoView();
-    }
-
-    getSelectedContent() {
-        if (!this.#selectedMsg) return null;
-        return this.#selectedMsg.content || null;
-    }
-
-    async copySelected() {
-        if (!this.#selectedMsg) return { success: false, reason: 'nothing-selected' };
-
-        const rawText = this.#selectedMsg.content;
-        if (!rawText) return { success: false, reason: 'empty-content' };
-
-        try {
-            await navigator.clipboard.writeText(rawText);
-            return { success: true, counter: this.#selectedMsg.counter ?? 0 };
-        } catch (error) {
-            return { success: false, reason: 'clipboard-error', error };
-        }
-    }
-
-    toggleReasoning() {
-        if (this.#selectedMsg) {
-            this.#selectedMsg.toggleReasoning();
-        }
-    }
-
-    toggleContent() { if (this.#selectedMsg) this.#selectedMsg.toggleContent(); }
-
-    toggleScrollLock() {
-        this.#scrollLocked = !this.#scrollLocked;
-        if (this.#scrollLocked) this.scrollToBottom();
-    }
-
-    setScrollLocked(locked) {
-        this.#scrollLocked = locked;
-        if (locked) this.scrollToBottom();
-    }
-
-    scrollIfLocked() {
-        if (this.#scrollLocked) this.scrollToBottom();
-    }
-
-    addMessages(userMsg, assistantMsg) {
-        if (this.welcomeText) {
-            this.welcomeText.remove();
-            this.welcomeText = null;
-        }
-
-        const base = this.#messages.length;
-        userMsg.counter = base;
-        assistantMsg.counter = base + 1;
-
-        this.#addMessage(userMsg);
-        this.#addMessage(assistantMsg);
-
-        if (this.#selectedMsg) this.#selectedMsg.setSelected(false);
-        this.#selectedMsg = assistantMsg;
-        assistantMsg.setSelected(true);
-
-        if (this.#scrollLocked) this.scrollToBottom();
-    }
-
-    scrollToBottom() { this.scrollTop = this.scrollHeight; }
-
-    getHistory() {
-        return this.#messages
-            .filter(message => !(message.messageRole === 'assistant' && message.content === ''))
-            .map(message => ({ role: message.messageRole, content: message.content }));
-    }
-
-    onConnect() {
-        this.welcomeText = this.querySelector('.welcome-text');
-        this.addEventListener('keydown', this.#handleKeydown);
-        this.addEventListener('focusout', this.#handleFocusout);
-        this.addEventListener('focusin', this.#handleFocusIn);
-        this.addEventListener('wheel', this.#handleWheel);
-    }
-
-    disconnectedCallback() {
-        this.removeEventListener('keydown', this.#handleKeydown);
-        this.removeEventListener('focusout', this.#handleFocusout);
-        this.removeEventListener('focusin', this.#handleFocusIn);
-        this.removeEventListener('wheel', this.#handleWheel);
-    }
+    refs = {
+        welcomeText: '.welcome-text',
+    };
 
     #handleKeydown = (event) => {
         if (event.ctrlKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
@@ -187,13 +69,123 @@ class MessagesBox extends BaseComponent {
         }
     };
 
-    #handleFocusIn = () => {
+    #handleUnlockScroll = () => {
         this.setScrollLocked(false);
     };
 
-    #handleWheel = () => {
-        this.setScrollLocked(false);
+    #handleScroll = () => {
+        if (this.scrollTop + this.clientHeight >= this.scrollHeight) {
+            this.setScrollLocked(true);
+        }
     };
+
+    listeners = [
+        { target: 'self', event: 'keydown', handler: this.#handleKeydown },
+        { target: 'self', event: 'focusout', handler: this.#handleFocusout },
+        { target: 'self', event: 'focusin', handler: this.#handleUnlockScroll },
+        { target: 'self', event: 'wheel', handler: this.#handleUnlockScroll },
+        { target: 'self', event: 'scroll', handler: this.#handleScroll },
+    ];
+
+    #messages = [];
+    #selectedMsg = null;
+    #scrollLocked = true;
+
+    hasMessages() { return this.#messages.length > 0; }
+
+    setSelected(action) {
+        if (!this.hasMessages()) return false;
+        if (action === 'focusFirst') this.selectMessage(this.#messages[0]);
+        else if (action === 'focusLast') this.selectMessage(this.#messages.at(-1));
+        return true;
+    }
+
+    selectPreviousMsg() {
+        const pos = this.#messages.indexOf(this.#selectedMsg);
+        if (pos <= 0) return false;
+        this.selectMessage(this.#messages[pos - 1]);
+        return true;
+    }
+
+    selectNextMsg() {
+        const pos = this.#messages.indexOf(this.#selectedMsg);
+        if (pos >= this.#messages.length - 1) return false;
+        this.selectMessage(this.#messages[pos + 1]);
+        return true;
+    }
+
+    selectMessage(msg) {
+        if (this.#selectedMsg) this.#selectedMsg.setSelected(false);
+        this.#selectedMsg = msg;
+        msg.setSelected(true);
+        msg.focus();
+        msg.scrollIntoView();
+    }
+
+    getSelectedContent() {
+        if (!this.#selectedMsg) return null;
+        return this.#selectedMsg.content || null;
+    }
+
+    async copySelected() {
+        if (!this.#selectedMsg) return { success: false, reason: 'nothing-selected' };
+
+        const rawText = this.#selectedMsg.content;
+        if (!rawText) return { success: false, reason: 'empty-content' };
+
+        try {
+            await navigator.clipboard.writeText(rawText);
+            return { success: true, counter: this.#selectedMsg.counter ?? 0 };
+        } catch (error) {
+            return { success: false, reason: 'clipboard-error', error };
+        }
+    }
+
+    toggleReasoning() {
+        if (this.#selectedMsg && typeof this.#selectedMsg.toggleReasoning === 'function') {
+            this.#selectedMsg.toggleReasoning();
+        }
+    }
+
+    toggleContent() { if (this.#selectedMsg) this.#selectedMsg.toggleContent(); }
+
+    setScrollLocked(locked = undefined) {
+        if (locked === undefined) locked = !this.#scrollLocked;
+        this.#scrollLocked = locked;
+        if (locked) this.scrollToBottom();
+    }
+
+    scrollIfLocked() {
+        if (this.#scrollLocked) this.scrollToBottom();
+    }
+
+    addMessages(userMsg, assistantMsg) {
+        if (this.welcomeText) {
+            this.welcomeText.remove();
+            this.welcomeText = null;
+        }
+
+        const base = this.#messages.length;
+        userMsg.counter = base;
+        assistantMsg.counter = base + 1;
+
+        this.#addMessage(userMsg);
+        this.#addMessage(assistantMsg);
+
+        if (this.#selectedMsg) this.#selectedMsg.setSelected(false);
+        this.#selectedMsg = assistantMsg;
+        assistantMsg.setSelected(true);
+
+        this.setScrollLocked(true);
+    }
+
+    scrollToBottom() { this.scrollTop = this.scrollHeight; }
+
+    getHistory() {
+        return this.#messages
+            .filter(message => !(message.tagName === 'ASSISTANT-MESSAGE' && message.content === ''))
+            .map(message => ({ role: message.tagName === 'ASSISTANT-MESSAGE' ? 'assistant' : 'user', content: message.content }));
+    }
 
     #addMessage(message) {
         this.appendChild(message);

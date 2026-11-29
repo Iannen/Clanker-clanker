@@ -21,21 +21,12 @@ export class ApiClient {
     }
 
     async renderPrompt(domain, prompt) {
-        const response = await fetch('/api/render-prompt', {
-            method: 'POST',
+        return this.#post('/api/render-prompt', {
             headers: {
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({ domain, prompt })
         });
-
-        if (!response.ok) {
-            const body = await response.json().catch(() => null);
-            const msg = body?.error?.message ?? body?.error ?? response.statusText;
-            throw new Error(msg);
-        }
-
-        return response.json();
     }
 
     async ingestFileChanges(content) {
@@ -52,11 +43,14 @@ export class ApiClient {
         return { status: response.status, data };
     }
 
-    async switchDesktopMode() { return this.#post('/api/mode/desktop'); }
-
-    async switchLlamaMode() { return this.#post('/api/mode/llama_cpp'); }
-
-    async switchStrataMode() { return this.#post('/api/mode/strata'); }
+    async switchMode(mode) {
+        const paths = {
+            desktop: '/api/mode/desktop',
+            llama_cpp: '/api/mode/llama_cpp',
+            strata: '/api/mode/strata'
+        };
+        return this.#post(paths[mode]);
+    }
 
     async streamChatCompletion({ messages, max_tokens, onToken, onReasoning, onPrefill } = {}) {
         const response = await fetch('/v1/chat/completions', {
@@ -65,8 +59,8 @@ export class ApiClient {
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({
-                //model: 'qwen-47k',
-                model: 'CyberTiel-4',
+                model: 'qwen-47k',
+                //model: 'CyberTiel-4',
                 messages,
                 stream: true,
                 return_progress: true,

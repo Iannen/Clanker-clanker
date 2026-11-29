@@ -4,10 +4,9 @@ const html = `<div class="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 pointer
 
 class ToastNotification extends BaseComponent {
     html = html;
+    refs = { toastElement: 'div' };
 
     #timeout = null;
-
-    onConnect() { this.toastElement = this.querySelector('div'); }
 
     show(message) {
         this.toastElement.textContent = message;

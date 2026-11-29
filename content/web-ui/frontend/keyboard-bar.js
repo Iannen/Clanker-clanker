@@ -5,14 +5,9 @@ const sharedDomKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 const pudDomKeys = ['q', 'w', 'e', 'r'];
 const promptKeys = ['a', 's', 'd', 'f'];
 
-const boundKeys = new Set([...sharedDomKeys, ...pudDomKeys, ...promptKeys, 'Enter']);
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
 
-const scrollKeyMap = {
-    ArrowUp: -40,
-    ArrowDown: 40,
-    PageUp: 'pageUp',
-    PageDown: 'pageDown',
-};
+const boundKeys = new Set([...sharedDomKeys, ...pudDomKeys, ...promptKeys, 'Enter']);
 
 function buildRow(label, keys) {
     const buttons = keys.map(key =>
@@ -100,8 +95,8 @@ const className = 'w-full bg-[#111827] overflow-hidden';
 class KeyboardBar extends BaseComponent {
     html = html;
     className = className;
+    refs = { statusEl: '#kb-status' };
 
-    #statusEl;
     #busy = false;
     #msgs = [];
     #selectedPrompt = null;
@@ -113,11 +108,83 @@ class KeyboardBar extends BaseComponent {
     #previewPrompt = null;
     #previewRendered = null;
 
+    #handleKeydown = (event) => {
+        if (event.ctrlKey && event.key === 'Enter') {
+            if (!this.#msgs.length) return;
+            event.stopPropagation();
+            event.preventDefault();
+            navigator.clipboard.writeText(this.#msgs[0].content)
+                .then(() => {
+                    this.dispatchEvent(new CustomEvent('prompt-copied'));
+                })
+                .catch(() => {
+                    this.#updatePreviewLabel('❌ Failed to copy to clipboard');
+                });
+            return;
+        }
+
+        if (event.ctrlKey || event.altKey || event.metaKey) return;
+
+        if (SCROLL_KEYS.has(event.key)) {
+            const pane = this.querySelector('#rendered');
+            if (pane) {
+                event.stopPropagation();
+                event.preventDefault();
+                let amount;
+                if (event.key === 'ArrowUp') amount = -40;
+                else if (event.key === 'ArrowDown') amount = 40;
+                else if (event.key === 'PageUp') amount = -pane.clientHeight * 0.75;
+                else amount = pane.clientHeight * 0.75;
+                pane.scrollBy({ top: amount, behavior: event.repeat ? 'auto' : 'smooth' });
+                return;
+            }
+        }
+
+        if (!boundKeys.has(event.key)) return;
+
+        if (event.key === 'Enter') {
+            if (!this.#previewRendered) return;
+            event.stopPropagation();
+            event.preventDefault();
+            this.#selectedDomain = this.#previewDomain;
+            this.#selectedPrompt = this.#previewPrompt;
+            this.#msgs = [{ role: 'user', content: this.#previewRendered.text }];
+            this.#updateHeaderLabel();
+            this.#refreshRendered();
+            this.dispatchEvent(new CustomEvent('prompt-selected'));
+            return;
+        }
+
+        event.stopPropagation();
+        event.preventDefault();
+
+        if (sharedDomKeys.includes(event.key) || pudDomKeys.includes(event.key)) {
+            this.#onDomainKey(event.key);
+        } else if (promptKeys.includes(event.key)) {
+            this.#onPromptKey(event.key);
+        }
+    };
+
+    #handleClick = (e) => {
+        const btn = e.target.closest('.kb-btn');
+        if (!btn) return;
+        const key = btn.dataset.key;
+        if (sharedDomKeys.includes(key) || pudDomKeys.includes(key)) {
+            this.#onDomainKey(key);
+        } else if (promptKeys.includes(key)) {
+            this.#onPromptKey(key);
+        }
+    };
+
+    listeners = [
+        { target: 'self', event: 'keydown', handler: this.#handleKeydown },
+        { target: 'self', event: 'click', handler: (e) => { if (!this.#expanded) this.toggleExpanded(); } },
+        { target: 'self', event: 'click', handler: this.#handleClick },
+    ];
+
     isExpanded() { return this.#expanded; }
 
     getMsgs() { return this.#msgs; }
-
-    getRenderedPromptText() { return this.#msgs[0]?.content ?? null; }
 
     setDomains(shared, pud) {
         this.#sharedDomains = shared || [];
@@ -176,21 +243,21 @@ class KeyboardBar extends BaseComponent {
 
         const lines = response.lines ?? 0;
         const chars = response.chars ?? 0;
-        this.#statusEl.textContent =
+        this.statusEl.textContent =
             `Prompt "${this.#selectedPrompt.name}" of "${this.#selectedDomain.name}" — ${lines} lines, ${chars} chars`;
 
         return true;
     }
 
     #updateHeaderLabel() {
-        if (!this.#statusEl) return;
+        if (!this.statusEl) return;
 
         if (!this.#selectedDomain) {
-            this.#statusEl.textContent = 'Domain → Prompt';
+            this.statusEl.textContent = 'Domain → Prompt';
         } else if (!this.#selectedPrompt) {
-            this.#statusEl.textContent = `${this.#selectedDomain.name} → ?`;
+            this.statusEl.textContent = `${this.#selectedDomain.name} → ?`;
         } else {
-            this.#statusEl.textContent = `${this.#selectedDomain.name} → ${this.#selectedPrompt.name}`;
+            this.statusEl.textContent = `${this.#selectedDomain.name} → ${this.#selectedPrompt.name}`;
         }
     }
 
@@ -218,90 +285,6 @@ class KeyboardBar extends BaseComponent {
         } else {
             pane.textContent = this.#previewRendered.text;
         }
-    }
-
-    #handleKeydown = (event) => {
-        if (event.ctrlKey && event.key === 'Enter') {
-            if (!this.#msgs.length) return;
-            event.stopPropagation();
-            event.preventDefault();
-            navigator.clipboard.writeText(this.#msgs[0].content)
-                .then(() => {
-                    this.dispatchEvent(new CustomEvent('prompt-copied'));
-                })
-                .catch(() => {
-                    this.#updatePreviewLabel('❌ Failed to copy to clipboard');
-                });
-            return;
-        }
-
-        if (event.ctrlKey || event.altKey || event.metaKey) return;
-
-        if (scrollKeyMap[event.key] !== undefined) {
-            const pane = this.querySelector('#rendered');
-            if (pane) {
-                event.stopPropagation();
-                event.preventDefault();
-                let amount;
-                if (event.key === 'ArrowUp') amount = -40;
-                else if (event.key === 'ArrowDown') amount = 40;
-                else if (event.key === 'PageUp') amount = -pane.clientHeight * 0.75;
-                else amount = pane.clientHeight * 0.75;
-                pane.scrollBy({ top: amount, behavior: event.repeat ? 'auto' : 'smooth' });
-                return;
-            }
-        }
-
-        if (!boundKeys.has(event.key)) return;
-
-        if (event.key === 'Enter') {
-            if (!this.#previewRendered) return;
-            event.stopPropagation();
-            event.preventDefault();
-            this.#selectedDomain = this.#previewDomain;
-            this.#selectedPrompt = this.#previewPrompt;
-            this.#msgs = [{ role: 'user', content: this.#previewRendered.text }];
-            this.#updateHeaderLabel();
-            this.#refreshRendered();
-            this.dispatchEvent(new CustomEvent('prompt-selected'));
-            return;
-        }
-
-        event.stopPropagation();
-        event.preventDefault();
-
-        if (sharedDomKeys.includes(event.key) || pudDomKeys.includes(event.key)) {
-            this.#onDomainKey(event.key);
-        } else if (promptKeys.includes(event.key)) {
-            this.#onPromptKey(event.key);
-        }
-    };
-
-    onConnect() {
-        this.tabIndex = 0;
-
-        this.#statusEl = this.querySelector('#kb-status');
-        this.#statusEl.textContent = 'Domain → Prompt';
-
-        this.querySelectorAll('.kb-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const key = btn.dataset.key;
-                if (sharedDomKeys.includes(key) || pudDomKeys.includes(key)) {
-                    this.#onDomainKey(key);
-                } else if (promptKeys.includes(key)) {
-                    this.#onPromptKey(key);
-                }
-            });
-        });
-
-        this.addEventListener('keydown', this.#handleKeydown);
-        this.addEventListener('click', () => {
-            if (!this.#expanded) this.toggleExpanded();
-        });
-    }
-
-    disconnectedCallback() {
-        this.removeEventListener('keydown', this.#handleKeydown);
     }
 
     #setStateClass(btn, state) {

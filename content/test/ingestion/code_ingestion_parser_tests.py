@@ -5,23 +5,23 @@ from backend.asset_ingestion.ingestion_parser import IngestionParser
 
 
 def _create_open(path: str) -> str:
-    return f"{e.Delims.CREATE_FILESET_UL[1]}{path}{e.Delims.FILESET_OPEN_END_TAG[1]}"
+    return e.Delims.open("create", path)
 
 
-def _create_close(path: str) -> str:
-    return f"{e.Delims.CREATE_FILESET_BL[1]}{path}{e.Delims.FILESET_OPEN_END_TAG[1]}"
+def _create_close() -> str:
+    return e.Delims.close("create")
 
 
 def _update_open(path: str) -> str:
-    return f"{e.Delims.UPDATE_FILESET_UL[1]}{path}{e.Delims.FILESET_OPEN_END_TAG[1]}"
+    return e.Delims.open("update", path)
 
 
-def _update_close(path: str) -> str:
-    return f"{e.Delims.UPDATE_FILESET_BL[1]}{path}{e.Delims.FILESET_OPEN_END_TAG[1]}"
+def _update_close() -> str:
+    return e.Delims.close("update")
 
 
 def _delete_tag(path: str) -> str:
-    return f"{e.Delims.DELETE_FILESET_UL[1]}{path}{e.Delims.FILESET_CLOSED_END_TAG[1]}"
+    return e.Delims.self_close("delete", path)
 
 
 class TestIngestionParser(unittest.TestCase):
@@ -36,7 +36,7 @@ class TestIngestionParser(unittest.TestCase):
             "def add(a: int, b: int) -> int:",
             "    return a + b",
             "```",
-            _create_close("src/calculator.py"),
+            _create_close(),
         ])
         result = self.parser.parse(raw)
         self.assertEqual(
@@ -54,7 +54,7 @@ class TestIngestionParser(unittest.TestCase):
             "def subtract(a: int, b: int) -> int:",
             "    return a - b",
             "```",
-            _update_close("src/calculator.py"),
+            _update_close(),
         ])
         result = self.parser.parse(raw)
         self.assertEqual(result.creates, [])
@@ -100,7 +100,7 @@ class TestIngestionParser(unittest.TestCase):
             "```python",
             "x = 1",
             "```",
-            _update_close("src/foo.py"),
+            _update_close(),
         ])
         result = self.parser.parse(raw)
         self.assertEqual(result.creates, [])

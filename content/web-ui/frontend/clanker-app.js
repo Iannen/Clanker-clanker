@@ -10,7 +10,7 @@ import './sidepanel-right.js';
 const html = `
     <sidepanel-left></sidepanel-left>
     <div class="flex flex-col h-screen overflow-hidden">
-        <keyboard-bar></keyboard-bar>    
+        <keyboard-bar tabindex="0"></keyboard-bar>
         <messages-box></messages-box>
         <input-box></input-box>
     </div>
@@ -24,7 +24,12 @@ class ClankerApp extends BaseComponent {
     html = html;
     className = className;
 
-    #keyboardBar;
+    refs = {
+        inputBox: 'input-box',
+        messagesBox: 'messages-box',
+        keyboardBar: 'keyboard-bar',
+        toast: 'toast-notification',
+    };
 
     #handleGlobalKeydown = (event) => {
         if (event.shiftKey) return;
@@ -60,69 +65,39 @@ class ClankerApp extends BaseComponent {
         }
     };
 
-    #toggleKeyboardBar() {
-        if (this.#keyboardBar.isExpanded()) {
-            this.#keyboardBar.setExpanded(false);
+    listeners = [
+        { target: 'inputBox', event: 'submit', handler: (e) => { this.#generateResponse(e.detail); } },
+        { target: 'keyboardBar', event: 'prompt-selected', handler: () => {
+            this.keyboardBar.setExpanded(false);
             this.messagesBox.classList.remove('hidden');
             this.inputBox.classList.remove('hidden');
             this.inputBox.focus();
-        } else {
-            this.#keyboardBar.setExpanded(true);
-            this.messagesBox.classList.add('hidden');
-            this.inputBox.classList.add('hidden');
-            this.#keyboardBar.focus();
-        }
-    }
-
-    async onConnect() {
-        this.inputBox = this.querySelector('input-box');
-        this.messagesBox = this.querySelector('messages-box');
-        this.#keyboardBar = this.querySelector('keyboard-bar');
-        this.#keyboardBar.setExpanded(false);
-        this.toast = this.querySelector('toast-notification');
-
-        this.inputBox.addEventListener('submit', (e) => {
-            this.#generateResponse(e.detail);
-        });
-
-        this.#keyboardBar.addEventListener('prompt-selected', () => {
-            this.#keyboardBar.setExpanded(false);
-            this.messagesBox.classList.remove('hidden');
-            this.inputBox.classList.remove('hidden');
-            this.inputBox.focus();
-        });
-
-        this.#keyboardBar.addEventListener('prompt-copied', () => {
+        } },
+        { target: 'keyboardBar', event: 'prompt-copied', handler: () => {
             this.toast.show('📋 Prompt copied to clipboard');
-        });
-
-        this.addEventListener('toggle-scroll-lock', () => {
-            this.messagesBox.toggleScrollLock();
-        });
-
-        this.messagesBox.addEventListener('focus-input', () => {
+        } },
+        { target: 'self', event: 'toggle-scroll-lock', handler: () => {
+            this.messagesBox.setScrollLocked();
+        } },
+        { target: 'messagesBox', event: 'focus-input', handler: () => {
             this.inputBox.focus();
-        });
-
-        this.inputBox.addEventListener('focus-message', (e) => {
+        } },
+        { target: 'inputBox', event: 'focus-message', handler: (e) => {
             if (!this.messagesBox.hasMessages()) {
                 this.toast.show('No messages yet');
                 return;
             }
             const detail = e.detail;
             if (detail === 'first') {
-                this.messagesBox.selectFirst();
+                this.messagesBox.setSelected('focusFirst');
             } else if (detail === 'last') {
-                this.messagesBox.selectLast();
+                this.messagesBox.setSelected('focusLast');
             }
-        });
+        } },
+        { target: 'document', event: 'keydown', handler: this.#handleGlobalKeydown },
+    ];
 
-        await this.#bootSystem();
-
-        document.addEventListener('keydown', this.#handleGlobalKeydown);
-    }
-
-    async #bootSystem() {
+    async setup() {
         this.inputBox.setDisabled(true);
         try {
             const boot = await apiClient.boot();
@@ -133,7 +108,7 @@ class ClankerApp extends BaseComponent {
             } else if (boot.type === 'clankerize') {
                 this.toast.show('⚠️ Workspace needs clankerization');
             } else {
-                this.#keyboardBar.setDomains(boot.shared_domains, boot.pud_domains);
+                this.keyboardBar.setDomains(boot.shared_domains, boot.pud_domains);
                 this.messagesBox.welcomeText.textContent = "Bootstrap completed successfully";
             }
         } catch (error) {
@@ -141,6 +116,20 @@ class ClankerApp extends BaseComponent {
         }
         this.inputBox.setDisabled(false);
         this.inputBox.focus();
+    }
+
+    #toggleKeyboardBar() {
+        if (this.keyboardBar.isExpanded()) {
+            this.keyboardBar.setExpanded(false);
+            this.messagesBox.classList.remove('hidden');
+            this.inputBox.classList.remove('hidden');
+            this.inputBox.focus();
+        } else {
+            this.keyboardBar.setExpanded(true);
+            this.messagesBox.classList.add('hidden');
+            this.inputBox.classList.add('hidden');
+            this.keyboardBar.focus();
+        }
     }
 
     async #copySelected() {
@@ -202,40 +191,32 @@ class ClankerApp extends BaseComponent {
 
         const data = await this.#ingestContent(content);
         if (data?.expanded?.length) {
-            if (!this.#keyboardBar.getRenderedPromptText()) {
-                this.toast.show('❌ No prompt selected — cannot expand paths');
-            } else {
-                await this.#keyboardBar.expandPaths(data.expanded);
-            }
+            await this.keyboardBar.expandPaths(data.expanded);
         }
     }
 
     async #generateResponse(prompt) {
-        let userMsg = document.createElement('chat-message');
-        userMsg.messageRole = 'user';
+        let userMsg = document.createElement('user-message');
         userMsg.content = prompt;
         let assistantMsg;
         try {
             while (true) {
-                assistantMsg = document.createElement('chat-message');
-                assistantMsg.messageRole = 'assistant';
+                assistantMsg = document.createElement('assistant-message');
 
                 this.messagesBox.addMessages(userMsg, assistantMsg);
                 this.inputBox.setDisabled(true);
                 let prevContent = '';
                 let prevReasoning = '';
-                const fullHistory = [...this.#keyboardBar.getMsgs(), ...this.messagesBox.getHistory()];
+                const fullHistory = [...this.keyboardBar.getMsgs(), ...this.messagesBox.getHistory()];
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
-                if (!prevContent) {
-                    assistantMsg.sentChars = totalChars;
-                }
+                assistantMsg.sentChars = totalChars;
 
                 let reasoningSnapshot = '';
 
                 const result = await apiClient.streamChatCompletion({
                     messages: fullHistory,
                     onToken: (token, fullText) => {
-                        assistantMsg.updateContent(prevContent + fullText);
+                        assistantMsg.content = prevContent + fullText;
                         this.messagesBox.scrollIfLocked();
                     },
                     onReasoning: (reasoningToken, reasoningText) => {
@@ -253,11 +234,10 @@ class ClankerApp extends BaseComponent {
                 const data = await this.#ingestContent(prevContent, { silentEmpty: true });
 
                 if (!data?.expanded?.length) break;
-                const grew = await this.#keyboardBar.expandPaths(data.expanded);
+                const grew = await this.keyboardBar.expandPaths(data.expanded);
                 if (!grew) break;
 
-                userMsg = document.createElement('chat-message');
-                userMsg.messageRole = 'user';
+                userMsg = document.createElement('user-message');
                 userMsg.content = '[The actions have been carried out]';
             }
         } catch (error) {

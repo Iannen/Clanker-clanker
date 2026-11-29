@@ -53,11 +53,13 @@ class SidepanelLeft extends BaseComponent {
     html = html;
     className = className;
 
-    #modeActions = {
-        'desktop': () => apiClient.switchDesktopMode(),
-        'llama_cpp': () => apiClient.switchLlamaMode(),
-        'strata': () => apiClient.switchStrataMode()
+    refs = {
+        statusElement: '#status',
     };
+
+    listeners = [
+        { target: 'self', event: 'click', handler: (e) => { const btn = e.target.closest('[data-mode]'); if (btn) this.#switchMode(btn.dataset.mode); } },
+    ];
 
     #statusLabels = {
         desktop: 'Desktop',
@@ -65,33 +67,16 @@ class SidepanelLeft extends BaseComponent {
         strata: 'Strata'
     };
 
-    onConnect() {
-        this.statusElement = this.querySelector('#status');
-
-        this.querySelectorAll('[data-mode]').forEach(button => {
-            button.addEventListener('click', () => {
-                this.#switchMode(button.dataset.mode);
-            });
-        });
-    }
-
-    #setStatus(message) {
-        this.statusElement.textContent = message;
-    }
-
     async #switchMode(mode) {
-        const action = this.#modeActions[mode];
-
-        this.#setStatus('Switching...');
+        this.statusElement.textContent = 'Switching...';
 
         try {
-            const response = await action();
-            this.#setStatus(this.#statusLabels[response.mode] ?? response.mode);
+            const response = await apiClient.switchMode(mode);
+            this.statusElement.textContent = this.#statusLabels[response.mode] ?? response.mode;
         } catch (error) {
-            this.#setStatus(error.message || 'Error communicating with server.');
+            this.statusElement.textContent = error.message || 'Error communicating with server.';
         }
     }
-
 }
 
 register('sidepanel-left', SidepanelLeft);
