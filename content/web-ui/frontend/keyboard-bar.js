@@ -165,7 +165,6 @@ class KeyboardBar extends BaseComponent {
             this.#selectedPrompt = this.#previewPrompt;
             this.#msgs = [{ role: 'user', content: this.#previewRendered.text }];
             this.#updateHeaderLabel();
-            this.syncBindings();
             this.dispatchEvent(new CustomEvent('prompt-selected'));
             return;
         }
@@ -213,7 +212,6 @@ class KeyboardBar extends BaseComponent {
         this.#refreshAllStates();
         this.#updateHeaderLabel();
         this.#updatePreviewLabel();
-        this.syncBindings();
     }
 
     setExpanded(expanded) {
@@ -249,7 +247,6 @@ class KeyboardBar extends BaseComponent {
         const chars = response.chars ?? 0;
         this.headerStatus =
             `Prompt "${this.#selectedPrompt.name}" of "${this.#selectedDomain.name}" — ${lines} lines, ${chars} chars`;
-        this.syncBindings();
 
         return true;
     }
@@ -354,7 +351,6 @@ class KeyboardBar extends BaseComponent {
         this.#previewRendered = null;
         this.#refreshAllStates();
         this.#updatePreviewLabel();
-        this.syncBindings();
     }
 
     async #onPromptKey(key) {
@@ -388,7 +384,6 @@ class KeyboardBar extends BaseComponent {
             this.#updatePreviewLabel(
                 `${this.#previewDomain.name} → ${prompt.name} — ${lines} lines, ${chars} chars — press Enter`
             );
-            this.syncBindings();
         } catch (error) {
             this.#updatePreviewLabel('❌ ' + (error.message || 'Prompt render failed'));
         } finally {

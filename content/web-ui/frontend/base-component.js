@@ -3,11 +3,9 @@ export class BaseComponent extends HTMLElement {
     connected = false;
     refs = {};
     listeners = [];
-    dataToHtmlMappings = {};
     boundProps = {};
     hostAttrs = {};
 
-    #values = {};
     #boundValues = {};
     #bindingTokens = [];
 
@@ -29,7 +27,6 @@ export class BaseComponent extends HTMLElement {
                 this[propName] = this.querySelector(selector);
             }
 
-            this.#initMappings();
             this.#initBindings();
 
             this.initialized = true;
@@ -39,9 +36,6 @@ export class BaseComponent extends HTMLElement {
             this.#resolveTarget(target)?.addEventListener(event, handler);
         }
 
-        for (const propName of Object.keys(this.dataToHtmlMappings)) {
-            this.sync(propName);
-        }
         this.syncBindings();
 
         await this.setup();
@@ -55,38 +49,6 @@ export class BaseComponent extends HTMLElement {
     }
 
     setup() {}
-
-    sync(propName) {
-        const spec = this.dataToHtmlMappings[propName];
-        if (!spec || !this.connected) return;
-        this.#pushToHtml(spec, this.#values[propName]);
-    }
-
-    #initMappings() {
-        for (const [propName, spec] of Object.entries(this.dataToHtmlMappings)) {
-            if (!spec.target) {
-                throw new Error(`Mapping "${propName}" must specify a "target".`);
-            }
-
-            const hasPreSet = Object.prototype.hasOwnProperty.call(this, propName);
-            const startValue = hasPreSet ? this[propName] : spec.initial;
-            if (hasPreSet) delete this[propName];
-
-            this.#values[propName] = startValue;
-
-            Object.defineProperty(this, propName, {
-                configurable: true,
-                enumerable: true,
-                get: () => this.#values[propName],
-                set: (val) => {
-                    this.#values[propName] = val;
-                    if (this.connected) {
-                        this.#pushToHtml(spec, val);
-                    }
-                },
-            });
-        }
-    }
 
     #initBindings() {
         for (const [propName, spec] of Object.entries(this.boundProps)) {
@@ -153,12 +115,6 @@ export class BaseComponent extends HTMLElement {
         }
     }
 
-    #pushToHtml(spec, val) {
-        const el = this.querySelector(spec.selector);
-        if (!el) return;
-        el[spec.target] = spec.target === 'hidden' ? Boolean(val) : (val ?? '');
-    }
-
     #resolveTarget(target) {
         if (typeof target !== 'string') return target;
         if (target === 'self') return this;
@@ -166,6 +122,7 @@ export class BaseComponent extends HTMLElement {
         if (this[target] instanceof HTMLElement) return this[target];
         return this.querySelector(target);
     }
+
     syncBindings() {
         if (!this.initialized || !this.connected) return;
         this.#patchBindings();

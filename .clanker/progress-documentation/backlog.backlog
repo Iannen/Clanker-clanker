@@ -60,34 +60,6 @@ may omit the baseclass file. is this because it is not on a newline?
 
 Backlog tail, Selected item/items:
 
-Rationalize the base component: remove the dead dataToHtmlMappings pipeline and redundant syncBindings calls
-
-    [ ] 'content/web-ui/frontend/base-component.js': Remove unused dataToHtmlMappings binding pipeline
-        - Delete: dataToHtmlMappings declaration, #values, #initMappings, #pushToHtml, sync()
-        - Verified dead: no component declares dataToHtmlMappings; no component calls sync()
-        - Keep: refs, listeners, hostAttrs, boundProps (initial/derive), html, className, setup(), register(), syncBindings() — all used
-        - Do NOT remove #bindingTokens / #initBindings / #patchBindings — used by boundProps
-
-    [ ] 'content/web-ui/frontend/keyboard-bar.js': Drop redundant syncBindings() calls
-        - Redundant in setDomains, #onDomainKey, #onPromptKey, expandPaths
-        - BoundProp setters (headerStatus, previewLabel) already trigger #patchBindings, which re-evaluates derived props including rendered (derived from #previewRendered)
-        - Do NOT remove syncBindings in assistant-message — see next block
-
-    [ ] 'content/web-ui/frontend/assistant-message.js': Keep syncBindings() — do NOT remove
-        - content is NOT a boundProp (custom getter/setter); its setter manually calls syncBindings() to patch derived statsLine / statsHidden / contentLength / reasoningLength
-        - onPrefill and setPerformanceTimings set private state (#prefillData, #timings, #phase) with no setter side-effect — syncBindings() there is required
-        - Do NOT convert content to a boundProp: the manual #renderContent() + #maybeAdvancePhase() side effects are load-bearing
-
-    [ ] 'content/web-ui/frontend/keyboard-bar.js' & 'content/web-ui/frontend/messages-box.js': Consistency note — no change required
-        - keyboard-bar and messages-box querySelector() directly; assistant-message, clanker-app, input-box use refs
-        - Both patterns work; not a bug — no change to be made
-
-
-Backlog tail end
-
-
-VI. finished stuffs
-
 1. Move the declarative lifecycle mechanics into the base class; keep setup() as the async hook for clanker-app
     [x] 'content/web-ui/frontend/base-component.js': Centralize fragment creation, class application, ref resolution, listener binding (attach on connect / detach on disconnect), and init bookkeeping — subclasses declare only html, refs, listeners, className
         - Webcomponent lifecycle methods (connectedCallback / disconnectedCallback) live only in the base class; no subclass overrides them
@@ -116,7 +88,8 @@ VI. finished stuffs
         - Keep setup() with the boot logic — it is the single async hook into connectedCallback; no other async init in subclasses
     [x] 'content/web-ui/frontend/clanker-app.js' / 'messages-box.js': verify no other call sites rely on the 'chat-message' tag or .messageRole sniffing; no call sites rely on data-index
 
-Declarative State Mapping Specification (BaseComponent) — migrate the web UI frontend to declarative mapping
+
+x. Declarative State Mapping Specification (BaseComponent) — migrate the web UI frontend to declarative mapping
 
 - [x] `content/web-ui/frontend/base-component.js`: Implement the declarative state mapping mechanism
   - Add `initialized` / `connected` flags, `dataToHtmlMappings`, `sync()`, `#initMappings()`, `#pushToHtml()`
@@ -264,3 +237,30 @@ Declarative State Mapping Specification (BaseComponent) — migrate the web UI f
     [x] 'content/web-ui/frontend/clanker-app.js': trim duplicate wrapper classes and dead class
         - The wrapper div is structurally required (grid's center column) — remove duplicated h-screen and overflow-hidden (host carries those); keep flex flex-col min-h-0
         - Remove the lg:lg typo from the host className; keep lg:grid and lg:grid-cols-[260px_1fr_260px]
+
+Rationalize the base component: remove the dead dataToHtmlMappings pipeline and redundant syncBindings calls
+
+    [x] 'content/web-ui/frontend/base-component.js': Remove unused dataToHtmlMappings binding pipeline
+        - Delete: dataToHtmlMappings declaration, #values, #initMappings, #pushToHtml, sync()
+        - Verified dead: no component declares dataToHtmlMappings; no component calls sync()
+        - Keep: refs, listeners, hostAttrs, boundProps (initial/derive), html, className, setup(), register(), syncBindings() — all used
+        - Do NOT remove #bindingTokens / #initBindings / #patchBindings — used by boundProps
+
+    [x] 'content/web-ui/frontend/keyboard-bar.js': Drop redundant syncBindings() calls
+        - Redundant in setDomains, #onDomainKey, #onPromptKey, expandPaths
+        - BoundProp setters (headerStatus, previewLabel) already trigger #patchBindings, which re-evaluates derived props including rendered (derived from #previewRendered)
+        - Do NOT remove syncBindings in assistant-message — see next block
+
+    [x] 'content/web-ui/frontend/assistant-message.js': Keep syncBindings() — do NOT remove
+        - content is NOT a boundProp (custom getter/setter); its setter manually calls syncBindings() to patch derived statsLine / statsHidden / contentLength / reasoningLength
+        - onPrefill and setPerformanceTimings set private state (#prefillData, #timings, #phase) with no setter side-effect — syncBindings() there is required
+        - Do NOT convert content to a boundProp: the manual #renderContent() + #maybeAdvancePhase() side effects are load-bearing
+
+    [x] 'content/web-ui/frontend/keyboard-bar.js' & 'content/web-ui/frontend/messages-box.js': Consistency note — no change required
+        - keyboard-bar and messages-box querySelector() directly; assistant-message, clanker-app, input-box use refs
+        - Both patterns work; not a bug — no change to be made
+
+Backlog tail end
+
+
+VI. finished stuffs
