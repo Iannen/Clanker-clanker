@@ -75,25 +75,23 @@ const html = `
         }
     </style>
 
-    <div class="kb-inner p-4 flex flex-col h-full w-full">
-        <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
-            <span id="kb-glyph" class="text-xs select-none" data-bind="glyph">▸</span>
-            <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
-            <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-bind="headerStatus">Domain → Prompt</span>
-        </div>
+    <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
+        <span id="kb-glyph" class="text-xs select-none" data-bind="glyph">▸</span>
+        <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
+        <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-bind="headerStatus">Domain → Prompt</span>
+    </div>
 
-        <div id="kb-zone2" class="flex flex-col flex-1 min-h-0" data-bind-attr="hidden:collapsed">
-            ${buildRow('Shared-Dom', sharedDomKeys)}
-            ${buildRow('Pud-Dom', pudDomKeys)}
-            ${buildRow('Prompt', promptKeys)}
+    <div id="kb-zone2" class="flex flex-col flex-1 min-h-0" data-bind-attr="hidden:collapsed">
+        ${buildRow('Shared-Dom', sharedDomKeys)}
+        ${buildRow('Pud-Dom', pudDomKeys)}
+        ${buildRow('Prompt', promptKeys)}
 
-            <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-bind="previewLabel">— → —</div>
-            <div id="rendered" class="mt-1 font-mono text-sm flex-1 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-bind="rendered">No prompt rendered yet — select a domain and prompt key</div>
-        </div>
+        <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-bind="previewLabel">— → —</div>
+        <div id="rendered" class="mt-1 font-mono text-sm flex-1 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-bind="rendered">No prompt rendered yet — select a domain and prompt key</div>
     </div>
 `;
 
-const className = 'w-full bg-[#111827] overflow-hidden';
+const className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4';
 
 class KeyboardBar extends BaseComponent {
     html = html;
