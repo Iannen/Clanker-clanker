@@ -79,7 +79,7 @@ Backlog tail, Selected item/items:
 
 
 4. Migrate keyboard-bar to declarative bound-props
-    [ ] 'content/web-ui/frontend/keyboard-bar.js': Move collapsed, header status, preview label, rendered text, and glyph to bound props
+    [x] 'content/web-ui/frontend/keyboard-bar.js': Move collapsed, header status, preview label, rendered text, and glyph to bound props
         - boundProps: collapsed (regular, initial true), headerStatus (regular, initial 'Domain → Prompt'), previewLabel (regular, initial '— → —'), rendered (derive from #previewRendered: text or placeholder), glyph (derive from collapsed: '▾' expanded / '▸' collapsed)
         - Template: #kb-zone2 → data-bind-attr hidden:collapsed (drop the legacy dataToHtmlMappings collapsed entry); #kb-status → data-bind="headerStatus"; #kb-preview-label → data-bind="previewLabel"; #rendered → data-bind="rendered"; #kb-glyph → data-bind="glyph"
         - collapsed stays the single source of truth for expand state (same pattern as open from collapsed in user-message); isExpanded() keeps working off it
@@ -91,6 +91,31 @@ Backlog tail, Selected item/items:
         - Keep imperative: #refreshAllStates/#setStateClass/#setBtnLabel (the 18-button active/highlighted loop — boundProps are static-named tokens, can't address per-button state), #onDomainKey/#onPromptKey, #handleKeydown/#handleClick, #busy, #msgs, selectedDomain/selectedPrompt/previewDomain/previewPrompt/previewRendered, expandPaths, className
         - Prohibition: do not touch the button state loop, keydown/click handling, or expandPaths flow; do not migrate the other legacy dataToHtmlMappings components (input-box, messages-box, toast, sidepanel-left) in the same pass; do not change behavior (Enter/click/scroll/collapse semantics identical); keep public contract: isExpanded, getMsgs, setDomains, setExpanded, toggleExpanded, expandPaths
 
+5. Migrate remaining dataToHtmlMappings components to declarative bound-props
+    [ ] 'content/web-ui/frontend/base-component.js': Enable boolean disabled handling in #patchBindings
+        - In #patchBindings, handle attr === 'disabled' as a boolean property: `token.el.disabled = Boolean(value)` (same pattern as hidden/open)
+        - Prohibition: do NOT delete or remove the dataToHtmlMappings legacy path from this file — deferred to a later item
+    [ ] 'content/web-ui/frontend/input-box.js': Move disabled mapping to boundProps
+        - boundProps: disabled (regular, initial false)
+        - Template: <button> → data-bind-attr="disabled:disabled"; drop dataToHtmlMappings
+        - Keep imperative: keydown/submit handling, #halted, focus, #dispatchSubmit
+        - Prohibition: do not touch the disabled state beyond this mapping
+    [ ] 'content/web-ui/frontend/messages-box.js': Move welcomeHidden/welcomeText mappings to boundProps
+        - boundProps: welcomeHidden (regular, initial false), welcomeText (regular, initial 'Type a prompt below to begin chatting...')
+        - Template: .welcome-text → data-bind="welcomeText" + data-bind-attr="hidden:welcomeHidden"; drop dataToHtmlMappings
+        - Keep imperative: messages list, selection, scroll lock, addMessages, getHistory, setScrollLocked/scrollToBottom
+        - Prohibition: do not touch message selection/scroll/focus behavior
+    [ ] 'content/web-ui/frontend/toast.js': Move message mapping to boundProps
+        - boundProps: message (regular, initial '')
+        - Template: <div> → data-bind="message"; drop dataToHtmlMappings
+        - Keep imperative: show() class-toggle + timeout
+        - Prohibition: do not touch show() behavior
+    [ ] 'content/web-ui/frontend/sidepanel-left.js': Move status mapping to boundProps
+        - boundProps: status (regular, initial 'Ready')
+        - Template: #status → data-bind="status"; drop dataToHtmlMappings
+        - Keep imperative: click handler, #switchMode, #statusLabels
+        - Prohibition: do not touch mode-switch flow
+    - Note: the dataToHtmlMappings legacy path in base-component.js is NOT deleted in this pass
 
 Backlog tail end
 

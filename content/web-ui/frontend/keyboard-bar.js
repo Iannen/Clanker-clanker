@@ -77,18 +77,18 @@ const html = `
 
     <div class="kb-inner p-4 flex flex-col h-full w-full">
         <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
-            <span id="kb-glyph" class="text-xs select-none">▸</span>
+            <span id="kb-glyph" class="text-xs select-none" data-bind="glyph">▸</span>
             <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
-            <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1">Domain → Prompt</span>
+            <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-bind="headerStatus">Domain → Prompt</span>
         </div>
 
-        <div id="kb-zone2" class="flex flex-col flex-1 min-h-0">
+        <div id="kb-zone2" class="flex flex-col flex-1 min-h-0" data-bind-attr="hidden:collapsed">
             ${buildRow('Shared-Dom', sharedDomKeys)}
             ${buildRow('Pud-Dom', pudDomKeys)}
             ${buildRow('Prompt', promptKeys)}
 
-            <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none">— → —</div>
-            <div id="rendered" class="mt-1 font-mono text-sm flex-1 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]">No prompt rendered yet — select a domain and prompt key</div>
+            <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-bind="previewLabel">— → —</div>
+            <div id="rendered" class="mt-1 font-mono text-sm flex-1 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-bind="rendered">No prompt rendered yet — select a domain and prompt key</div>
         </div>
     </div>
 `;
@@ -98,14 +98,13 @@ const className = 'w-full bg-[#111827] overflow-hidden';
 class KeyboardBar extends BaseComponent {
     html = html;
     className = className;
-    refs = { statusEl: '#kb-status' };
 
-    dataToHtmlMappings = {
-        collapsed: {
-            selector: '#kb-zone2',
-            initial: true,
-            target: 'hidden',
-        },
+    boundProps = {
+        collapsed: { initial: true },
+        headerStatus: { initial: 'Domain → Prompt' },
+        previewLabel: { initial: '— → —' },
+        rendered: { derive: this.#deriveRendered },
+        glyph: { derive: this.#deriveGlyph },
     };
 
     #busy = false;
@@ -117,6 +116,14 @@ class KeyboardBar extends BaseComponent {
     #previewDomain = null;
     #previewPrompt = null;
     #previewRendered = null;
+
+    #deriveRendered() {
+        return this.#previewRendered ? this.#previewRendered.text : 'No prompt rendered yet — select a domain and prompt key';
+    }
+
+    #deriveGlyph() {
+        return this.collapsed ? '▸' : '▾';
+    }
 
     #handleKeydown = (event) => {
         if (event.ctrlKey && event.key === 'Enter') {
@@ -160,7 +167,7 @@ class KeyboardBar extends BaseComponent {
             this.#selectedPrompt = this.#previewPrompt;
             this.#msgs = [{ role: 'user', content: this.#previewRendered.text }];
             this.#updateHeaderLabel();
-            this.#refreshRendered();
+            this.syncBindings();
             this.dispatchEvent(new CustomEvent('prompt-selected'));
             return;
         }
@@ -208,20 +215,16 @@ class KeyboardBar extends BaseComponent {
         this.#refreshAllStates();
         this.#updateHeaderLabel();
         this.#updatePreviewLabel();
-        this.#refreshRendered();
+        this.syncBindings();
     }
 
     setExpanded(expanded) {
         this.collapsed = !expanded;
-        const glyph = this.querySelector('#kb-glyph');
         if (expanded) {
-            glyph.textContent = '▾';
             this.classList.add('flex-1', 'min-h-0');
         } else {
-            glyph.textContent = '▸';
             this.classList.remove('flex-1', 'min-h-0');
         }
-        this.#refreshRendered();
     }
 
     toggleExpanded() { this.setExpanded(!this.isExpanded()); }
@@ -243,52 +246,33 @@ class KeyboardBar extends BaseComponent {
 
         const response = await apiClient.renderPrompt(this.#selectedDomain, this.#selectedPrompt);
         this.#msgs[0].content = response.text;
-        this.#refreshRendered();
-        this.#updateHeaderLabel();
 
         const lines = response.lines ?? 0;
         const chars = response.chars ?? 0;
-        this.statusEl.textContent =
+        this.headerStatus =
             `Prompt "${this.#selectedPrompt.name}" of "${this.#selectedDomain.name}" — ${lines} lines, ${chars} chars`;
+        this.syncBindings();
 
         return true;
     }
 
     #updateHeaderLabel() {
-        if (!this.statusEl) return;
-
         if (!this.#selectedDomain) {
-            this.statusEl.textContent = 'Domain → Prompt';
+            this.headerStatus = 'Domain → Prompt';
         } else if (!this.#selectedPrompt) {
-            this.statusEl.textContent = `${this.#selectedDomain.name} → ?`;
+            this.headerStatus = `${this.#selectedDomain.name} → ?`;
         } else {
-            this.statusEl.textContent = `${this.#selectedDomain.name} → ${this.#selectedPrompt.name}`;
+            this.headerStatus = `${this.#selectedDomain.name} → ${this.#selectedPrompt.name}`;
         }
     }
 
     #updatePreviewLabel(msg) {
-        const el = this.querySelector('#kb-preview-label');
-        if (!el) return;
-
         if (msg) {
-            el.textContent = msg;
+            this.previewLabel = msg;
         } else {
             const d = this.#previewDomain?.name ?? '—';
             const p = this.#previewPrompt?.name ?? '—';
-            el.textContent = `${d} → ${p}`;
-        }
-    }
-
-    #refreshRendered() {
-        const pane = this.querySelector('#rendered');
-        if (!pane) return;
-
-        if (this.collapsed) return;
-
-        if (!this.#previewRendered) {
-            pane.textContent = 'No prompt rendered yet — select a domain and prompt key';
-        } else {
-            pane.textContent = this.#previewRendered.text;
+            this.previewLabel = `${d} → ${p}`;
         }
     }
 
@@ -372,7 +356,7 @@ class KeyboardBar extends BaseComponent {
         this.#previewRendered = null;
         this.#refreshAllStates();
         this.#updatePreviewLabel();
-        this.#refreshRendered();
+        this.syncBindings();
     }
 
     async #onPromptKey(key) {
@@ -406,7 +390,7 @@ class KeyboardBar extends BaseComponent {
             this.#updatePreviewLabel(
                 `${this.#previewDomain.name} → ${prompt.name} — ${lines} lines, ${chars} chars — press Enter`
             );
-            this.#refreshRendered();
+            this.syncBindings();
         } catch (error) {
             this.#updatePreviewLabel('❌ ' + (error.message || 'Prompt render failed'));
         } finally {
