@@ -70,6 +70,9 @@ const html = `
             color: #f3f4f6;
             border-color: #374151;
         }
+        #kb-zone2[hidden] {
+            display: none;
+        }
     </style>
 
     <div class="kb-inner p-4 flex flex-col h-full w-full">
@@ -79,7 +82,7 @@ const html = `
             <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1">Domain → Prompt</span>
         </div>
 
-        <div id="kb-zone2" class="hidden flex flex-col flex-1 min-h-0">
+        <div id="kb-zone2" class="flex flex-col flex-1 min-h-0">
             ${buildRow('Shared-Dom', sharedDomKeys)}
             ${buildRow('Pud-Dom', pudDomKeys)}
             ${buildRow('Prompt', promptKeys)}
@@ -97,13 +100,20 @@ class KeyboardBar extends BaseComponent {
     className = className;
     refs = { statusEl: '#kb-status' };
 
+    dataToHtmlMappings = {
+        collapsed: {
+            selector: '#kb-zone2',
+            initial: true,
+            target: 'hidden',
+        },
+    };
+
     #busy = false;
     #msgs = [];
     #selectedPrompt = null;
     #sharedDomains = [];
     #pudDomains = [];
     #selectedDomain = null;
-    #expanded = false;
     #previewDomain = null;
     #previewPrompt = null;
     #previewRendered = null;
@@ -178,11 +188,11 @@ class KeyboardBar extends BaseComponent {
 
     listeners = [
         { target: 'self', event: 'keydown', handler: this.#handleKeydown },
-        { target: 'self', event: 'click', handler: (e) => { if (!this.#expanded) this.toggleExpanded(); } },
+        { target: 'self', event: 'click', handler: (e) => { if (this.collapsed) this.toggleExpanded(); } },
         { target: 'self', event: 'click', handler: this.#handleClick },
     ];
 
-    isExpanded() { return this.#expanded; }
+    isExpanded() { return !this.collapsed; }
 
     getMsgs() { return this.#msgs; }
 
@@ -202,24 +212,19 @@ class KeyboardBar extends BaseComponent {
     }
 
     setExpanded(expanded) {
-        this.#expanded = expanded;
-        const zone2 = this.querySelector('#kb-zone2');
+        this.collapsed = !expanded;
         const glyph = this.querySelector('#kb-glyph');
-
         if (expanded) {
-            zone2.classList.remove('hidden');
             glyph.textContent = '▾';
             this.classList.add('flex-1', 'min-h-0');
         } else {
-            zone2.classList.add('hidden');
             glyph.textContent = '▸';
             this.classList.remove('flex-1', 'min-h-0');
         }
-
         this.#refreshRendered();
     }
 
-    toggleExpanded() { this.setExpanded(!this.#expanded); }
+    toggleExpanded() { this.setExpanded(!this.isExpanded()); }
 
     async expandPaths(paths) {
         if (!this.#selectedDomain || !this.#selectedPrompt) return false;
@@ -278,7 +283,7 @@ class KeyboardBar extends BaseComponent {
         const pane = this.querySelector('#rendered');
         if (!pane) return;
 
-        if (!this.#expanded) return;
+        if (this.collapsed) return;
 
         if (!this.#previewRendered) {
             pane.textContent = 'No prompt rendered yet — select a domain and prompt key';

@@ -31,6 +31,14 @@ class InputBox extends BaseComponent {
         sendBtn: 'button',
     };
 
+    dataToHtmlMappings = {
+        disabled: {
+            selector: 'button',
+            initial: false,
+            target: 'disabled',
+        },
+    };
+
     #handleKeydown = (event) => {
         if (event.ctrlKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
             event.stopPropagation();
@@ -75,7 +83,7 @@ class InputBox extends BaseComponent {
 
     setDisabled(disabled) {
         this.#halted = disabled;
-        this.sendBtn.disabled = disabled;
+        this.disabled = disabled;
     }
 
     #dispatchSubmit() {

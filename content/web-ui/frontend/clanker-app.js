@@ -109,7 +109,7 @@ class ClankerApp extends BaseComponent {
                 this.toast.show('⚠️ Workspace needs clankerization');
             } else {
                 this.keyboardBar.setDomains(boot.shared_domains, boot.pud_domains);
-                this.messagesBox.welcomeText.textContent = "Bootstrap completed successfully";
+                this.messagesBox.welcomeText = "Bootstrap completed successfully";
             }
         } catch (error) {
             this.toast.show('❌ ' + (error.message || 'Boot failed'));

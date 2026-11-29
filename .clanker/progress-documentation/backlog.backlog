@@ -39,415 +39,10 @@ II. The wishlist
 III. Items under development
 
 Backlog tail, Selected item/items:
-# Declarative State Mapping Specification (`BaseComponent` v2.1)
 
----
-
-## 1. Architecture & Layer Boundaries
-
-1. **Transport layer (`ApiClient`):** Pure async `fetch` and SSE stream parsing (`boot`, `renderPrompt`, `ingestFileChanges`, `switchMode`, `streamChatCompletion`). Emits structured data and streaming callbacks (`onToken`, `onReasoning`, `onPrefill`, `{ content, timings }`, `{ status, data }`) with no DOM awareness.
-2. **Declarative state (`dataToHtmlMappings`):** Component state properties that map directly to DOM text, formatted HTML, input values, boolean `[hidden]` state, attributes, or classes belong in `dataToHtmlMappings`.
-3. **Imperative logic:** Keep event delegation, keyboard handling, child list mutations (`#messages`), selection state, scroll lock/scrolling, focus management, multi-class selection toggles, and streaming phase/timing state (`AssistantMessage`) as explicit methods and fields on the subclass.
-4. **Single source of truth for visibility:** Use HTML `[hidden]` / `el.hidden` (or explicit class mappings) rather than combining static Tailwind `hidden` classes with `el.hidden` toggles.
-
----
-
-## 2. `dataToHtmlMappings` Schema
-
-Each entry in `dataToHtmlMappings` is keyed by the component property name (`propName`) and valued as either a **shorthand selector string** or a **mapping descriptor object**.
-
-### Shorthand Syntax
-
-```javascript
-propName: '.css-selector'
-
-```
-
-Equivalent to:
-
-```javascript
-propName: {
-    selector: '.css-selector',
-    initial: undefined,
-    target: 'textContent',
-    all: false,
-    bindEvent: null,
-}
-
-```
-
-### Descriptor Object Fields
-
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `selector` | `string` | *required* | CSS selector evaluated against `this` (`this.querySelector` or `this.querySelectorAll`). |
-| `initial` | `any` | `undefined` | Default state value when not already set on the instance prior to wiring. Ignored when `compute` is provided. |
-| `target` | `string` | `'textContent'` | How the value is applied to matched element(s). See **Section 3**. |
-| `compute` | `(comp) => any` | `undefined` | Derived-value function. Computed mappings have **no** backing `#state` slot and **no** setter; reading `this[propName]` evaluates `compute.call(this, this)`, and `syncMapping(propName)` pushes the computed result to the DOM. |
-| `all` | `boolean` | `false` | If `true`, updates all matching elements (`querySelectorAll`); otherwise updates the first match (`querySelector`). |
-| `attr` | `attribute` | `string` | `undefined` | Required when `target === 'attribute'`. Target HTML attribute name. |
-| `className` | `class` | `string` | `undefined` | Required when `target === 'class'`. CSS class name toggled on matched element(s). |
-| `bindEvent` | `string` | `null` | Optional DOM event name (`'input'`, `'change'`, etc.) for two-way syncing from form controls back into `this[propName]`. |
-
----
-
-## 3. Supported `target` Modes & `bindEvent` Rules
-
-| `target` | Behavior on matched element `el` | `bindEvent` source when triggered |
-| --- | --- | --- |
-| `'textContent'` | `el.textContent = value ?? ''` | `event.target?.textContent ?? event.currentTarget?.textContent` |
-| `'innerHTML'` | `el.innerHTML = value ?? ''` | `event.target?.innerHTML ?? event.currentTarget?.innerHTML` |
-| `'value'` | `el.value = value ?? ''` | `event.target?.value ?? event.currentTarget?.value` |
-| `'hidden'` | `el.hidden = Boolean(value)` | `Boolean(event.target?.hidden ?? event.currentTarget?.hidden)` |
-| `'attribute'` | Boolean calls `el.toggleAttribute(attr, value)`; `null`/`undefined`/`false` removes attribute; other values call `el.setAttribute(attr, String(value))` | `event.target?.getAttribute(attr) ?? event.currentTarget?.getAttribute(attr)` |
-| `'class'` | `el.classList.toggle(cls, Boolean(value))` | `Boolean(event.target?.classList?.contains(cls) ?? event.currentTarget?.classList?.contains(cls))` |
-
----
-
-## 4. Lifecycle, Re-connection & `refresh()` Contract
-
-1. **Before `connectedCallback()`:**
-* `super()` runs before subclass field initializers.
-* Pre-connection assignments (for example, `msg.content = 'Hello'`) remain on the instance until `#wireMappings()` runs.
-
-
-2. **During `connectedCallback()`:**
-* Sets `class` attribute if `this.className` is defined.
-* Stamps `this.html` once using `#domRendered` guard so re-attaching a node never duplicates child elements.
-* Resolves `this.refs` elements.
-* Calls `#wireMappings()` idempotently: preserves existing `#state` / own property values (or `config.initial`), defines getter/setter accessors on non-computed mappings once, and binds `bindEvent` listeners cleanly.
-* Attaches `this.listeners` and tracks them in `#boundListeners`.
-* Awaits `this.setup()`.
-* Sets `this.initialized = true`, runs `this.syncAllMappings()`, and invokes `this.refresh?.()` if defined on the subclass.
-
-
-3. **During `disconnectedCallback()`:**
-* Removes all listeners recorded in `#boundListeners` and resets `#boundListeners = []` and `this.initialized = false`.
-* Preserves `#state` and `#domRendered` so re-inserting the element into the DOM re-binds listeners and re-syncs state cleanly.
-
-
-
----
-
-## 5. `BaseComponent` Reference Implementation
-
-```javascript
-export class BaseComponent extends HTMLElement {
-    initialized = false;
-    refs = {};
-    listeners = [];
-    dataToHtmlMappings = {};
-
-    #state = {};
-    #mappings = {};
-    #wiredProps = new Set();
-    #boundListeners = [];
-    #domRendered = false;
-
-    async connectedCallback() {
-        if (this.className) this.setAttribute('class', this.className);
-
-        if (this.html && !this.#domRendered) {
-            const template = document.createElement('template');
-            template.innerHTML = this.html.trim();
-            this.appendChild(template.content.cloneNode(true));
-            this.#domRendered = true;
-        }
-
-        for (const [propName, selector] of Object.entries(this.refs)) {
-            this[propName] = this.querySelector(selector);
-        }
-
-        this.#wireMappings();
-
-        for (const { target, event, handler } of this.listeners) {
-            const resolved = this.#resolveTarget(target);
-            if (resolved) {
-                resolved.addEventListener(event, handler);
-                this.#boundListeners.push({ target: resolved, event, handler });
-            }
-        }
-
-        await this.setup();
-        this.initialized = true;
-        this.syncAllMappings();
-        if (typeof this.refresh === 'function') this.refresh();
-    }
-
-    disconnectedCallback() {
-        for (const { target, event, handler } of this.#boundListeners) {
-            target.removeEventListener(event, handler);
-        }
-        this.#boundListeners = [];
-        this.initialized = false;
-    }
-
-    setup() {}
-
-    #wireMappings() {
-        for (const [propName, raw] of Object.entries(this.dataToHtmlMappings)) {
-            const config = typeof raw === 'string'
-                ? { selector: raw, initial: undefined, target: 'textContent', all: false, bindEvent: null }
-                : { initial: undefined, target: 'textContent', all: false, bindEvent: null, ...raw };
-
-            this.#mappings[propName] = config;
-
-            if (typeof config.compute === 'function') {
-                if (!this.#wiredProps.has(propName)) {
-                    Object.defineProperty(this, propName, {
-                        configurable: true,
-                        enumerable: true,
-                        get: () => config.compute.call(this, this),
-                    });
-                    this.#wiredProps.add(propName);
-                }
-                continue;
-            }
-
-            const hasOwn = Object.prototype.hasOwnProperty.call(this, propName);
-            const startValue = hasOwn
-                ? this[propName]
-                : (propName in this.#state ? this.#state[propName] : config.initial);
-
-            if (hasOwn) delete this[propName];
-            this.#state[propName] = startValue;
-
-            if (!this.#wiredProps.has(propName)) {
-                Object.defineProperty(this, propName, {
-                    configurable: true,
-                    enumerable: true,
-                    get: () => this.#state[propName],
-                    set: (nextValue) => {
-                        this.#state[propName] = nextValue;
-                        this.syncMapping(propName);
-                        this.#syncComputedMappings();
-                    },
-                });
-                this.#wiredProps.add(propName);
-            }
-
-            if (config.bindEvent) {
-                const elements = this.#getTargetElements(config);
-                for (const el of elements) {
-                    const handler = (event) => {
-                        const nextVal = this.#extractBoundValue(event, config);
-                        this.#state[propName] = nextVal;
-                        this.#syncComputedMappings();
-                    };
-                    el.addEventListener(config.bindEvent, handler);
-                    this.#boundListeners.push({ target: el, event: config.bindEvent, handler });
-                }
-            }
-        }
-    }
-
-    #getTargetElements(config) {
-        if (config.all) {
-            return Array.from(this.querySelectorAll(config.selector));
-        }
-        const single = this.querySelector(config.selector);
-        return single ? [single] : [];
-    }
-
-    #extractBoundValue(event, config) {
-        const src = event.target ?? event.currentTarget;
-        const fallbackSrc = event.currentTarget ?? event.target;
-
-        switch (config.target) {
-            case 'hidden':
-                return Boolean(src?.hidden ?? fallbackSrc?.hidden);
-            case 'class': {
-                const cls = config.className ?? config.class;
-                return cls ? Boolean(src?.classList?.contains(cls) ?? fallbackSrc?.classList?.contains(cls)) : false;
-            }
-            case 'attribute': {
-                const attrName = config.attr ?? config.attribute;
-                return attrName ? (src?.getAttribute?.(attrName) ?? fallbackSrc?.getAttribute?.(attrName) ?? null) : null;
-            }
-            case 'value':
-                return src?.value ?? fallbackSrc?.value ?? '';
-            case 'innerHTML':
-                return src?.innerHTML ?? fallbackSrc?.innerHTML ?? '';
-            case 'textContent':
-            default:
-                return src?.textContent ?? fallbackSrc?.textContent ?? '';
-        }
-    }
-
-    syncMapping(propName) {
-        const config = this.#mappings[propName];
-        if (!config) return;
-
-        const elements = this.#getTargetElements(config);
-        if (elements.length === 0) return;
-
-        const value = typeof config.compute === 'function'
-            ? config.compute.call(this, this)
-            : this.#state[propName];
-
-        for (const el of elements) {
-            this.#applyToElement(el, config, value);
-        }
-    }
-
-    syncAllMappings() {
-        for (const propName of Object.keys(this.#mappings)) {
-            this.syncMapping(propName);
-        }
-    }
-
-    #syncComputedMappings() {
-        for (const [propName, config] of Object.entries(this.#mappings)) {
-            if (typeof config.compute === 'function') {
-                this.syncMapping(propName);
-            }
-        }
-    }
-
-    #applyToElement(el, config, value) {
-        switch (config.target) {
-            case 'hidden':
-                el.hidden = Boolean(value);
-                break;
-
-            case 'class': {
-                const cls = config.className ?? config.class;
-                if (cls) el.classList.toggle(cls, Boolean(value));
-                break;
-            }
-
-            case 'attribute': {
-                const attrName = config.attr ?? config.attribute;
-                if (!attrName) break;
-
-                if (typeof value === 'boolean') {
-                    el.toggleAttribute(attrName, value);
-                } else if (value === null || value === undefined || value === false) {
-                    el.removeAttribute(attrName);
-                } else {
-                    el.setAttribute(attrName, String(value));
-                }
-                break;
-            }
-
-            case 'value':
-                el.value = value ?? '';
-                break;
-
-            case 'innerHTML':
-                el.innerHTML = value ?? '';
-                break;
-
-            case 'textContent':
-            default:
-                el.textContent = value ?? '';
-                break;
-        }
-    }
-
-    #resolveTarget(target) {
-        if (typeof target !== 'string') return target;
-        if (target === 'self') return this;
-        if (target === 'document') return document;
-        return this[target];
-    }
-}
-
-export function register(tagName, klass) {
-    if (!customElements.get(tagName)) customElements.define(tagName, klass);
-}
-
-```
-
----
-
-## 6. Component-by-Component Specifications
-
-### `UserMessage` (`user-message.js`)
-
-* **Mapped properties:**
-* `content` (`selector: '.content-section .content-body'`, `initial: ''`, `target: 'textContent'`)
-* `contentSummary` (`selector: '.content-section > summary'`, `compute: () => ...`)
-* `reasoning` (`selector: '.reasoning-section .reasoning-body'`, `initial: ''`, `target: 'textContent'`)
-* `reasoningHidden` (`selector: '.reasoning-section'`, `target: 'hidden'`, `compute: () => !this.reasoning`)
-* `stats` (`selector: '.stats-footer'`, `initial: ''`, `target: 'textContent'`)
-* `statsHidden` (`selector: '.stats-footer'`, `target: 'hidden'`, `compute: () => !this.stats`)
-
-
-* **Imperative/other:** `refs` (`wrapper`, `contentElement`), `toggle` listener on `contentElement` calling `this.syncMapping('contentSummary')`, `focus()`, `toggleContent()`, `setSelected(selected)`, `scrollIntoView(options)`.
-
-### `SidepanelLeft` (`sidepanel-left.js`)
-
-* **Mapped properties:**
-* `statusText` (`selector: '#status'`, `initial: 'Ready'`, `target: 'textContent'`)
-
-
-* **Imperative/other:** Click delegation on `[data-mode]` and `#switchMode(mode)` calling `apiClient.switchMode(mode)`.
-
-### `MessagesBox` (`messages-box.js`)
-
-* **Mapped properties:**
-* `welcomeText` (`selector: '.welcome-text'`, `initial: 'Type a prompt below to begin chatting...'`, `target: 'textContent'`)
-* `welcomeHidden` (`selector: '.welcome-text'`, `target: 'hidden'`, `compute: () => this.#messages.length > 0`)
-
-
-* **Explicit sync on collection mutation:** Because `#messages` is an internal array rather than a mapped property, `addMessages(userMsg, assistantMsg)` **must** call `this.syncMapping('welcomeHidden')` after pushing messages.
-* **Imperative/other:** `#messages`, `#selectedMsg`, `#scrollLocked`, `hasMessages()`, `setSelected()`, `selectPreviousMsg()`, `selectNextMsg()`, `selectMessage()`, `getSelectedContent()`, `copySelected()`, `toggleReasoning()`, `toggleContent()`, `setScrollLocked()`, `scrollIfLocked()`, `addMessages()`, `scrollToBottom()`, `getHistory()`, and keyboard/focus/scroll listeners.
-
-### `KeyboardBar` (`keyboard-bar.js`)
-
-* **Mapped properties:**
-* `headerStatus` (`selector: '#kb-status'`, `target: 'textContent'`, `compute` from `#selectedDomain` and `#selectedPrompt`)
-* `previewLabel` (`selector: '#kb-preview-label'`, `target: 'textContent'`, `initial: '— → —'`)
-* `renderedText` (`selector: '#rendered'`, `target: 'textContent'`, `compute` from `#expanded` and `#previewRendered`)
-* `zone2Hidden` (`selector: '#kb-zone2'`, `target: 'hidden'`, `compute: () => !this.#expanded`)
-* `expandGlyph` (`selector: '#kb-glyph'`, `target: 'textContent'`, `compute: () => (this.#expanded ? '▾' : '▸')`)
-
-
-* **Imperative/other:** `#busy`, `#msgs`, `#selectedPrompt`, `#sharedDomains`, `#pudDomains`, `#selectedDomain`, `#expanded`, `#previewDomain`, `#previewPrompt`, `#previewRendered`, `#refreshAllStates()` button classes (`kb-active`, `kb-highlighted`, `kb-inactive`), `isExpanded()`, `getMsgs()`, `setDomains()`, `setExpanded()`, `toggleExpanded()`, `expandPaths()`, and `keydown` / `click` handlers.
-
-### `ClankerApp` (`clanker-app.js`)
-
-* **Mapped properties:**
-* `panelHidden` (`selector: 'messages-box, input-box'`, `all: true`, `target: 'hidden'`, `compute: () => this.keyboardBar?.isExpanded() ?? false`)
-
-
-* **Imperative/other:** `refs` (`inputBox`, `messagesBox`, `keyboardBar`, `toast`), global/child event listeners, `setup()`, `#toggleKeyboardBar()`, `#copySelected()`, `#ingestContent()`, `#ingestSelected()`, and `#generateResponse()`.
-
-### `InputBox` (`input-box.js`)
-
-* **Mapped properties:**
-* `promptText` (`selector: 'textarea'`, `initial: ''`, `target: 'value'`, `bindEvent: 'input'`)
-* `sendDisabled` (`selector: 'button'`, `initial: false`, `target: 'attribute'`, `attr: 'disabled'`)
-
-
-* **Imperative/other:** `refs` (`promptInput`, `sendBtn`), `focus()` highlight timer, `setDisabled(disabled)` updating `this.#halted` and `this.sendDisabled`, `#dispatchSubmit()` reading `this.promptText.trim()`, resetting `this.promptText = ''`, and emitting `'submit'`.
-
-### `AssistantMessage` (`assistant-message.js`) — Coalesced Markdown & Streaming Pattern
-
-To avoid XSS and prevent re-running `marked.parse` + replacing `innerHTML` on every single `onToken` event during `apiClient.streamChatCompletion`:
-
-* **Mapped properties:**
-* `content` (`selector: '.content-section .content-body'`, `initial: ''`, `target: 'textContent'` or coalesced `innerHTML` — see streaming rule below)
-* `contentSummary` (`selector: '.content-section > summary'`, `compute` from content length and `contentElement.open`)
-* `reasoning` (`selector: '.reasoning-section .reasoning-body'`, `initial: ''`, `target: 'textContent'`)
-* `reasoningHidden` (`selector: '.reasoning-section'`, `target: 'hidden'`, `compute: () => !this.reasoning`)
-* `reasoningSummary` (`selector: '.reasoning-section > summary'`, `compute` from reasoning length and `reasoningElement.open`)
-* `statsText` (`selector: '.stats-footer'`, `initial: ''`, `target: 'textContent'`)
-* `statsHidden` (`selector: '.stats-footer'`, `target: 'hidden'`, `compute: () => !this.#phase`)
-
-
-* **Streaming render coalescing rule:** Keep `this.content` holding the raw markdown string so external callers (`getHistory()`, `#ingestContent()`, `copySelected()`) always read raw markdown. Coalesce `marked.parse(escapeHtml(this.content), { breaks: true })` onto `requestAnimationFrame` while streaming tokens, and flush synchronously when streaming finishes (`setPerformanceTimings`) or on `appendError()`. Keep `.markdown-body` class on `.content-body` and toggle error styling via a dedicated method or `class` mapping (`isError`).
-
----
-
-## 7. Implementation Checklist
-
-* [ ] Replace static Tailwind `hidden` classes with HTML `hidden` attributes on elements driven by `target: 'hidden'`.
-* [ ] Call `this.syncMapping(...)` or `this.syncAllMappings()` after mutating non-mapped internal collections (`#messages` in `MessagesBox`).
-* [ ] Coalesce `marked.parse(escapeHtml(...))` updates in `AssistantMessage` via `requestAnimationFrame` during token streaming, with a synchronous flush on completion/error.
-* [ ] Verify `disconnectedCallback` and re-insertion keep `#domRendered` true while cleanly re-attaching `#boundListeners` and syncing mapped state.
 Backlog tail end
+
+
 VI. finished stuffs
 
 1. Move the declarative lifecycle mechanics into the base class; keep setup() as the async hook for clanker-app
@@ -477,3 +72,56 @@ VI. finished stuffs
         - In the auto-ingest loop, replace the second userMsg createElement the same way
         - Keep setup() with the boot logic — it is the single async hook into connectedCallback; no other async init in subclasses
     [x] 'content/web-ui/frontend/clanker-app.js' / 'messages-box.js': verify no other call sites rely on the 'chat-message' tag or .messageRole sniffing; no call sites rely on data-index
+
+Declarative State Mapping Specification (BaseComponent) — migrate the web UI frontend to declarative mapping
+
+- [x] `content/web-ui/frontend/base-component.js`: Implement the declarative state mapping mechanism
+  - Add `initialized` / `connected` flags, `dataToHtmlMappings`, `sync()`, `#initMappings()`, `#pushToHtml()`
+  - html stamping, refs resolution, and `#initMappings()` only when `!this.initialized`
+  - Attach/detach listeners on every connect/disconnect; await `setup()` on every connect
+  - `sync()` for every mapped property on every connection
+  - `#pushToHtml`: `Boolean(val)` when `target === 'hidden'`, otherwise `val ?? ''`
+  - Remove `refresh()` — state pushing is handled by `sync()`
+  - Plain fields (`counter`, `content`, `sentChars`, etc.) untouched
+
+- [x] `content/web-ui/frontend/clanker-app.js`: Align with the new base; no mapped state
+  - No `dataToHtmlMappings` — all behavior stays imperative
+  - Fix call site: `this.messagesBox.welcomeText = "Bootstrap completed successfully"` (replaces removed `welcomeText` ref)
+  - No `refresh()` — never relied on it
+
+- [x] `content/web-ui/frontend/input-box.js`: Map send button disabled state
+  - `disabled` → `button.disabled` (initial `false`)
+  - `#halted` private submission guard retained
+  - `promptInput.value` not mapped (user-edited directly)
+
+- [x] `content/web-ui/frontend/messages-box.js`: Map welcome visibility and text
+  - `welcomeHidden` → `.welcome-text` `hidden` (initial `false`)
+  - `welcomeText` → `.welcome-text` `textContent` (initial literal placeholder)
+  - Remove `welcomeText` ref
+  - `addMessages()` sets `welcomeHidden = true`
+  - Message collection, selection, scroll logic remain imperative
+
+- [x] `content/web-ui/frontend/user-message.js`: Drop `refresh()`; re-render in `setup()`
+  - `content` stays imperative getter/setter
+  - `setup()` re-renders content body + summary
+
+- [x] `content/web-ui/frontend/assistant-message.js`: Drop `refresh()`; re-render in `setup()`
+  - `content` / `reasoning` stay imperative; stats/phase logic remains imperative
+  - `setup()` re-renders content, summaries, reasoning
+
+- [x] `content/web-ui/frontend/keyboard-bar.js`: Map collapsed state
+  - `collapsed` → `#kb-zone2` `hidden` (initial `true`); `isExpanded()` inverts
+  - `#kb-zone2[hidden] { display: none; }` specificity guard — Tailwind `flex` would otherwise override the UA `hidden` rule
+  - Remove static `hidden` class from `#kb-zone2` markup
+  - Domain/prompt selection, preview, async render logic remain imperative
+
+- [x] `content/web-ui/frontend/sidepanel-left.js`: Map status text
+  - `status` → `#status` `textContent` (initial `'Ready'`)
+
+- [x] `content/web-ui/frontend/sidepanel-right.js`: No declarative state — unchanged
+
+- [x] `content/web-ui/frontend/toast.js`: Map message text
+  - `message` → `div` `textContent` (initial `''`)
+  - Opacity fade stays imperative (`hidden` attribute would kill the transition)
+
+- [x] `content/web-ui/frontend/index.html`: No declarative state — unchanged

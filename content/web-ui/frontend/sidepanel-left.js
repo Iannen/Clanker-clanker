@@ -53,8 +53,12 @@ class SidepanelLeft extends BaseComponent {
     html = html;
     className = className;
 
-    refs = {
-        statusElement: '#status',
+    dataToHtmlMappings = {
+        status: {
+            selector: '#status',
+            initial: 'Ready',
+            target: 'textContent',
+        },
     };
 
     listeners = [
@@ -68,13 +72,13 @@ class SidepanelLeft extends BaseComponent {
     };
 
     async #switchMode(mode) {
-        this.statusElement.textContent = 'Switching...';
+        this.status = 'Switching...';
 
         try {
             const response = await apiClient.switchMode(mode);
-            this.statusElement.textContent = this.#statusLabels[response.mode] ?? response.mode;
+            this.status = this.#statusLabels[response.mode] ?? response.mode;
         } catch (error) {
-            this.statusElement.textContent = error.message || 'Error communicating with server.';
+            this.status = error.message || 'Error communicating with server.';
         }
     }
 }

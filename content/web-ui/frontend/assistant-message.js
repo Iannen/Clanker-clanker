@@ -85,7 +85,7 @@ class AssistantMessage extends BaseComponent {
         }
     }
 
-    refresh() {
+    async setup() {
         this.updateReasoning(this.#reasoning);
         if (this.#content) {
             this.#renderContent();

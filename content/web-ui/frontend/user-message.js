@@ -47,7 +47,7 @@ class UserMessage extends BaseComponent {
         }
     }
 
-    refresh() {
+    async setup() {
         this.#renderContent();
         this.#renderSummary();
     }

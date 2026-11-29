@@ -14,8 +14,17 @@ class MessagesBox extends BaseComponent {
     html = html;
     className = className;
 
-    refs = {
-        welcomeText: '.welcome-text',
+    dataToHtmlMappings = {
+        welcomeHidden: {
+            selector: '.welcome-text',
+            initial: false,
+            target: 'hidden',
+        },
+        welcomeText: {
+            selector: '.welcome-text',
+            initial: 'Type a prompt below to begin chatting...',
+            target: 'textContent',
+        },
     };
 
     #handleKeydown = (event) => {
@@ -160,10 +169,7 @@ class MessagesBox extends BaseComponent {
     }
 
     addMessages(userMsg, assistantMsg) {
-        if (this.welcomeText) {
-            this.welcomeText.remove();
-            this.welcomeText = null;
-        }
+        this.welcomeHidden = true;
 
         const base = this.#messages.length;
         userMsg.counter = base;
