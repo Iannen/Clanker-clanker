@@ -4,12 +4,19 @@ export class BaseComponent extends HTMLElement {
     refs = {};
     listeners = [];
     dataToHtmlMappings = {};
+    boundProps = {};
+    hostAttrs = {};
 
     #values = {};
+    #boundValues = {};
+    #bindingTokens = [];
 
     async connectedCallback() {
         this.connected = true;
         if (this.className) this.setAttribute('class', this.className);
+        for (const [key, val] of Object.entries(this.hostAttrs)) {
+            this.setAttribute(key, val);
+        }
 
         if (!this.initialized) {
             if (this.html) {
@@ -23,6 +30,7 @@ export class BaseComponent extends HTMLElement {
             }
 
             this.#initMappings();
+            this.#initBindings();
 
             this.initialized = true;
         }
@@ -34,6 +42,7 @@ export class BaseComponent extends HTMLElement {
         for (const propName of Object.keys(this.dataToHtmlMappings)) {
             this.sync(propName);
         }
+        this.syncBindings();
 
         await this.setup();
     }
@@ -79,6 +88,67 @@ export class BaseComponent extends HTMLElement {
         }
     }
 
+    #initBindings() {
+        for (const [propName, spec] of Object.entries(this.boundProps)) {
+            if (spec.derive) {
+                Object.defineProperty(this, propName, {
+                    configurable: true,
+                    enumerable: true,
+                    get: () => spec.derive.call(this),
+                    set: () => {
+                        throw new Error(`Cannot set derived bound prop "${propName}"`);
+                    },
+                });
+                continue;
+            }
+
+            const hasPreSet = Object.prototype.hasOwnProperty.call(this, propName);
+            const startValue = hasPreSet ? this[propName] : spec.initial;
+            if (hasPreSet) delete this[propName];
+
+            this.#boundValues[propName] = startValue;
+
+            Object.defineProperty(this, propName, {
+                configurable: true,
+                enumerable: true,
+                get: () => this.#boundValues[propName],
+                set: (val) => {
+                    this.#boundValues[propName] = val;
+                    if (this.connected) this.#patchBindings();
+                },
+            });
+        }
+
+        this.#bindingTokens = [];
+        for (const el of this.querySelectorAll('[data-bind], [data-bind-attr]')) {
+            const bind = el.getAttribute('data-bind')?.trim();
+            if (bind) this.#bindingTokens.push({ kind: 'bind', prop: bind, el });
+
+            const bindAttr = el.getAttribute('data-bind-attr')?.trim();
+            if (bindAttr) {
+                const [attr, prop] = bindAttr.split(':').map(part => part.trim());
+                if (attr && prop) this.#bindingTokens.push({ kind: 'attr', attr, prop, el });
+            }
+        }
+
+        this.#patchBindings();
+    }
+
+    #patchBindings() {
+        for (const token of this.#bindingTokens) {
+            const value = this[token.prop];
+            if (token.kind === 'bind') {
+                token.el.textContent = value ?? '';
+            } else if (token.attr === 'hidden') {
+                token.el.hidden = Boolean(value);
+            } else if (token.attr === 'open') {
+                token.el.toggleAttribute('open', Boolean(value));
+            } else {
+                token.el.setAttribute(token.attr, value ?? '');
+            }
+        }
+    }
+
     #pushToHtml(spec, val) {
         const el = this.querySelector(spec.selector);
         if (!el) return;
@@ -89,7 +159,12 @@ export class BaseComponent extends HTMLElement {
         if (typeof target !== 'string') return target;
         if (target === 'self') return this;
         if (target === 'document') return document;
-        return this[target];
+        if (this[target] instanceof HTMLElement) return this[target];
+        return this.querySelector(target);
+    }
+    syncBindings() {
+        if (!this.initialized || !this.connected) return;
+        this.#patchBindings();
     }
 }
 

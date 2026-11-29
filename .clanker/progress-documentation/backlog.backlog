@@ -40,6 +40,24 @@ III. Items under development
 
 Backlog tail, Selected item/items:
 
+1. Increase baseclass responsibilities — make user-message declarative
+    [x] content/web-ui/frontend/base-component.js: Add declarative bound-prop binding and host-level support
+        - Add hostAttrs support: attributes applied to the host element at connect
+        - Add boundProps: initial/derive props with data-bind / data-bind-attr tokens and #patchBindings
+        - Add syncBindings() and call it on connect so boundProps updated while detached apply when re-attached
+        - Derived-prop setter throws; open is derived from collapsed (single source of truth) (use regular methods for derive functions so this binds to the instance)
+        - Extend #resolveTarget to accept selector strings (querySelector) for listener targets
+        - Keep dataToHtmlMappings as a legacy path for slow rollout; delete it once all components migrate
+    [x] content/web-ui/frontend/user-message.js: Convert to declarative bound-props component
+        - Drop dead reasoning-section and stats-footer markup (user messages have neither)
+        - Replace imperative #renderContent/#renderSummary with bindings: content, collapsed, open, length, icon
+        - tabindex="-1" via hostAttrs; className stays on the host
+        - Toggle listener syncs native open <-> collapsed; collapsed is the single source of truth
+        - Focus inherited natively (host is focusable via tabindex); scrollIntoView overridden locally via super.scrollIntoView (smooth, block: nearest)
+        - Preserve the public contract: content getter/setter, counter, setSelected, toggleContent, focus, scrollIntoView
+
+The above has been implemented, it appears successfully. Familiarize yourself with it and the current state of assistantmessage.
+
 Backlog tail end
 
 
