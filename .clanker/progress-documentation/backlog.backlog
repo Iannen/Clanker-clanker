@@ -50,23 +50,29 @@ III. Bugs under investigation:
 
 Backlog tail, Selected item/items:
 
+3. Two-way binding in the base component, replacing manual DOM→instance sync listeners in subclasses
+    [ ] 'content/web-ui/frontend/base-component.js': Auto-wire two-way sync for writable props bound to interactive elements
+        - For each writable bound prop (spec without derive), attach an event listener to its bound element(s)
+        - Element→value mapping: details → toggle → el.open; checkbox/radio → change → el.checked; text/textarea/select → input/change → el.value
+        - Handler reads the element's current state and writes the prop only when it differs (idempotency guard, breaking patch→toggle feedback loops)
+        - Track handlers per prop and remove them in disconnectedCallback
+        - Derived props remain one-way by construction (getter-only, nothing to sync back)
+        - No twoWay flag in the spec; writable + interactive element = two-way by default
+    [ ] 'content/web-ui/frontend/assistant-message.js': Drop the manual toggle listeners, keep programmatic flippers
+        - Remove the two .reasoning-section / .content-section toggle listeners
+        - reasonContentExpand / messageContentExpand stay initial-only (false / true)
+        - toggleReasoning() / toggleContent() remain as programmatic writes
+        - Verify icon / length / hidden derivations re-render after a DOM-driven toggle
 
-```
-1. Consolidate open/collapsed pairs into single bools per section; keep the lambdas
-    [x] 'content/web-ui/frontend/assistant-message.js': Replace the collapsed/open pairs with one bool per section
-        - Rename to reasonContentExpand / messageContentExpand
-        - Initial value: true (expanded by default; matches current collapsed=false behavior)
-        - Update reasoningIcon / contentIcon derivations to read the single prop
-        - Template bindings become open:reasonContentExpand / open:messageContentExpand
-        - Keep the two toggle lambdas; update them to sync against the new prop (reasonContentExpand !== e.target.open)
-        - toggleReasoning / toggleContent remain pure state flippers, flipping the single prop
-    [ ] 'content/web-ui/frontend/assistant-message.js': Hide content until content exists; collapse reasoning by default
-        - Add contentHidden derive (!this.content) and bind hidden:contentHidden on .content-section (mirror reasoningHidden)
-        - Set reasonContentExpand initial to false; keep messageContentExpand initial true (overrides the "true" default above)
-        - Keep reasoningHidden derive / hidden bind unchanged; keep toggles and icon/length derivations as-is
-        - No changes to phase logic, stats line, or toggle handlers
-```
-
+4. Consolidate open/collapsed pair into a single bool in user-message.js and let two-way binding replace the manual listener
+    [ ] 'content/web-ui/frontend/user-message.js': Replace the collapsed/open pair with one bool
+        - Rename to open (initial true; matches current collapsed=false behavior)
+        - Template binds open:open on .content-section
+        - Drop the collapsed prop
+        - Update length / icon derivations to read the single prop (icon: this.open ? '▼' : '▶')
+        - Remove the .content-section toggle listener; auto-wired two-way binding handles DOM→instance sync
+        - toggleContent() remains as a pure flipper, flipping open
+        - Verify icon / length re-render after a DOM-driven toggle
 
 Backlog tail end
 
@@ -152,3 +158,35 @@ n. Standardize AssistantMessage rendering on BaseComponent bindings
         - Own the .markdown-body stylesheet as a constant, injected once eagerly at module load (append <style> to document.head at import time)
         - Do not reference the global marked; the component's derive becomes a single renderMarkdown call
     [x] Verification: confirm DOMPurify.sanitize(...) preserves the custom code block <div>/<pre>/<code> Tailwind classes and attributes under marked@18.3.0 + dompurify@3.5.0 (render a code block, table, and inline formatting; check classes survive)
+
+1. Consolidate open/collapsed pairs into single bools per section; keep the lambdas
+    [x] 'content/web-ui/frontend/assistant-message.js': Replace the collapsed/open pairs with one bool per section
+        - Rename to reasonContentExpand / messageContentExpand
+        - Initial value: true (expanded by default; matches current collapsed=false behavior)
+        - Update reasoningIcon / contentIcon derivations to read the single prop
+        - Template bindings become open:reasonContentExpand / open:messageContentExpand
+        - Keep the two toggle lambdas; update them to sync against the new prop (reasonContentExpand !== e.target.open)
+        - toggleReasoning / toggleContent remain pure state flippers, flipping the single prop
+    [x] 'content/web-ui/frontend/assistant-message.js': Hide content until content exists; collapse reasoning by default
+        - Add contentHidden derive (!this.content) and bind hidden:contentHidden on .content-section (mirror reasoningHidden)
+        - Set reasonContentExpand initial to false; keep messageContentExpand initial true (overrides the "true" default above)
+        - Keep reasoningHidden derive / hidden bind unchanged; keep toggles and icon/length derivations as-is
+        - No changes to phase logic, stats line, or toggle handlers
+
+1. Consolidate open/collapsed pairs into single bools per section; keep the lambdas
+    [x] 'content/web-ui/frontend/assistant-message.js': Replace the collapsed/open pairs with one bool per section
+        - Rename to reasonContentExpand / messageContentExpand
+        - Initial value: true (expanded by default; matches current collapsed=false behavior)
+        - Update reasoningIcon / contentIcon derivations to read the single prop
+        - Template bindings become open:reasonContentExpand / open:messageContentExpand
+        - Keep the two toggle lambdas; update them to sync against the new prop (reasonContentExpand !== e.target.open)
+        - toggleReasoning / toggleContent remain pure state flippers, flipping the single prop
+
+
+1. Consolidate open/collapsed pairs into a single bool in user-message.js
+    [x] 'content/web-ui/frontend/user-message.js': Replace the collapsed/open pair with one prop
+        - Rename to contentExpanded; initial: true (expanded by default; matches current collapsed=false behavior)
+        - Update the icon derive to read the single prop (contentExpanded ? '▼' : '▶')
+        - Template binding becomes open:contentExpanded
+        - Keep the toggle listener; update it to sync against the new prop (contentExpanded !== e.target.open)
+        - toggleContent remains a pure state flipper, flipping the single prop

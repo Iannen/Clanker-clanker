@@ -1,7 +1,7 @@
 import { BaseComponent, register } from './base-component.js';
 
 const html = `
-    <details class="content-section mb-2 rounded-2xl max-w-[70%] w-full text-[#e5e7eb]" data-bind-attr="open:open">
+    <details class="content-section mb-2 rounded-2xl max-w-[70%] w-full text-[#e5e7eb]" data-bind-attr="open:contentExpanded">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
             (<span data-bind="icon"></span>, ctrl+2) Content: <span data-bind="length"></span> characters
         </summary>
@@ -21,21 +21,20 @@ class UserMessage extends BaseComponent {
 
     boundProps = {
         content: { initial: '' },
-        collapsed: { initial: false },
-        open: { derive: () => !this.collapsed },
+        contentExpanded: { initial: true },
         length: { derive: () => this.content?.length ?? 0 },
-        icon: { derive: () => this.open ? '▼' : '▶' },
+        icon: { derive: () => this.contentExpanded ? '▼' : '▶' },
     };
 
     listeners = [
         { target: '.content-section', event: 'toggle', handler: (e) => {
             const open = e.target.open;
-            if (this.collapsed !== !open) this.collapsed = !open;
+            if (this.contentExpanded !== open) this.contentExpanded = open;
         } },
     ];
 
     toggleContent() {
-        this.collapsed = !this.collapsed;
+        this.contentExpanded = !this.contentExpanded;
     }
 
     setSelected(selected) {
