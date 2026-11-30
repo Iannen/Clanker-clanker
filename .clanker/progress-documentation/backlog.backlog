@@ -47,21 +47,9 @@ III. Bugs under investigation:
  
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
+
 Backlog tail, Selected item/items:
 
-1. Move markdown renderer styles and parser CDN into a dedicated module
-    [ ] 'content/web-ui/frontend/assistant-message.js': Remove the <style> block and the inline markdown-body rules
-- Task: remove the <style> block entirely
-- Task: remove the marked.use(...) top-level call and the escapeHtml / marked.parse logic
-- Task: component keeps only the container div (wrapper Tailwind classes), refs, and a one-line derive call into the renderer
-    [ ] 'content/web-ui/frontend/index.html': Drop the marked CDN script tag
-- Task: keep Tailwind and the clanker-app entry module only
-    [ ] 'content/web-ui/frontend/markdown-renderer.js' (new file): Own the render pipeline
-- Task: static ESM import of marked from 'https://cdn.jsdelivr.net/npm/marked@18.3.0/lib/marked.esm.js' (named export `import { marked } from ...`)
-- Task: export renderMarkdown(text) — escapeHtml + marked.parse(text, { breaks: true })
-- Task: contain marked.use({ renderer: { code({ text, lang }) ... } }) here instead of at component top level (removes the global side effect; token-object signature matches marked v18.3.0)
-- Task: own the .markdown-body stylesheet as a constant, injected once eagerly at module load (not per-token)
-- Note: verify exact package.json `exports` mapping and custom code block HTML/Tailwind output under marked@18.3.0 during implementation
 
 Backlog tail end
 
@@ -131,3 +119,19 @@ n. Standardize AssistantMessage rendering on BaseComponent bindings
 - Toggles (reasoning/content sections): no nested patch loop; phase state unchanged.
 - Prefill → reasoning → content transitions: phase advances via derive; stats line reflects current phase.
 - `appendError`: red class applied; error text in rendered body.
+
+1. Move markdown renderer styles and parser CDN into a dedicated module
+    [x] 'content/web-ui/frontend/assistant-message.js': Remove the <style> block, inline markdown-body rules, and markdown pipeline
+        - Remove the <style> block entirely (styles move into markdown-renderer.js)
+        - Remove escapeHtml, the marked.parse call, and the marked.use(...) top-level call
+        - Remove the marked/escapeHtml imports; keep only the wrapper Tailwind classes, refs, and a one-line derive calling renderMarkdown(this.content)
+        - The component must not import marked or DOMPurify itself
+    [x] 'content/web-ui/frontend/index.html': Drop the marked CDN script tag
+        - Keep only Tailwind and the clanker-app entry module
+    [x] 'content/web-ui/frontend/markdown-renderer.js' (new file): Own the render pipeline
+        - Static ESM imports: `import { marked } from 'https://cdn.jsdelivr.net/npm/marked@18.3.0/lib/marked.esm.js'` (verify exact exports during implementation) and DOMPurify from a pinned dompurify@3.5.0 ESM URL (e.g., jsDelivr /+esm or esm.sh — verify exact entry path during implementation)
+        - Call marked.use({ renderer: { code({ text, lang }) ... } }) inside the module — token-object signature matches marked v18.3.0; no global side effects on a shared marked instance
+        - Export renderMarkdown(text): escapeHtml(text) inside the custom code renderer, then marked.parse(text, { breaks: true }), then DOMPurify.sanitize(...) — no whole-input pre-escaping
+        - Own the .markdown-body stylesheet as a constant, injected once eagerly at module load (append <style> to document.head at import time)
+        - Do not reference the global marked; the component's derive becomes a single renderMarkdown call
+    [x] Verification: confirm DOMPurify.sanitize(...) preserves the custom code block <div>/<pre>/<code> Tailwind classes and attributes under marked@18.3.0 + dompurify@3.5.0 (render a code block, table, and inline formatting; check classes survive)
