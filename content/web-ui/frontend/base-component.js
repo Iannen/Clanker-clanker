@@ -82,9 +82,12 @@ export class BaseComponent extends HTMLElement {
         }
 
         this.#bindingTokens = [];
-        for (const el of this.querySelectorAll('[data-bind], [data-bind-attr]')) {
+        for (const el of this.querySelectorAll('[data-bind], [data-bind-attr], [data-bind-html]')) {
             const bind = el.getAttribute('data-bind')?.trim();
             if (bind) this.#bindingTokens.push({ kind: 'bind', prop: bind, el });
+
+            const bindHtml = el.getAttribute('data-bind-html')?.trim();
+            if (bindHtml) this.#bindingTokens.push({ kind: 'html', prop: bindHtml, el });
 
             const bindAttr = el.getAttribute('data-bind-attr')?.trim();
             if (bindAttr) {
@@ -103,6 +106,8 @@ export class BaseComponent extends HTMLElement {
             const value = this[token.prop];
             if (token.kind === 'bind') {
                 token.el.textContent = value ?? '';
+            } else if (token.kind === 'html') {
+                token.el.innerHTML = value ?? '';
             } else if (token.attr === 'hidden') {
                 token.el.hidden = Boolean(value);
             } else if (token.attr === 'open') {

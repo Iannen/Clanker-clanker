@@ -39,40 +39,29 @@ II. The wishlist
 - polystrata provider
 - <show/> content temporal fix
 - assistantmsg content unfuck
-- frontend tokenmeter on relevant content bearing elements
+- frontend tokenmeter on relevant content bearing elements, instead of charcounter
 
 III. Items under development
 
 III. Bugs under investigation:
+ 
+ - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 Backlog tail, Selected item/items:
 
-Works cleanly. Putting `#maybeAdvancePhase()` inside `renderedContent`'s `derive` gives you this:
-
-```js
-boundProps = {
-    content: { initial: '' },
-    renderedContent: {
-        derive: () => {
-            this.#maybeAdvancePhase();
-            return this.content
-                ? marked.parse(escapeHtml(this.content), { breaks: true })
-                : '';
-        }
-    },
-    // ...rest of boundProps
-};
-
-```
-
-With `#content` and the custom `get content()` / `set content()` removed, the full flow is:
-
-1. `this.content = ...` hits `BaseComponent`'s generated setter and calls `#patchBindings()` (when connected).
-2. `#patchBindings()` reads `this.renderedContent`, invoking the `derive` lambda, which runs `this.#maybeAdvancePhase()` and returns the parsed HTML string.
-3. The `data-bind-html="renderedContent"` handler assigns that string to `token.el.innerHTML`.
-4. Subsequent `this.syncBindings()` calls in `#maybeAdvancePhase()` re-run `#patchBindings()`, updating `statsLine` and other bound properties with the new phase/timestamps.
-
-One minor detail to check: in `#maybeAdvancePhase()`, make sure any references to `this.#content` are updated to `this.content` (and same in `#buildStatsLine`, `setup`, and `appendError`).
+1. Move markdown renderer styles and parser CDN into a dedicated module
+    [ ] 'content/web-ui/frontend/assistant-message.js': Remove the <style> block and the inline markdown-body rules
+- Task: remove the <style> block entirely
+- Task: remove the marked.use(...) top-level call and the escapeHtml / marked.parse logic
+- Task: component keeps only the container div (wrapper Tailwind classes), refs, and a one-line derive call into the renderer
+    [ ] 'content/web-ui/frontend/index.html': Drop the marked CDN script tag
+- Task: keep Tailwind and the clanker-app entry module only
+    [ ] 'content/web-ui/frontend/markdown-renderer.js' (new file): Own the render pipeline
+- Task: static ESM import of marked from 'https://cdn.jsdelivr.net/npm/marked@18.3.0/lib/marked.esm.js' (named export `import { marked } from ...`)
+- Task: export renderMarkdown(text) — escapeHtml + marked.parse(text, { breaks: true })
+- Task: contain marked.use({ renderer: { code({ text, lang }) ... } }) here instead of at component top level (removes the global side effect; token-object signature matches marked v18.3.0)
+- Task: own the .markdown-body stylesheet as a constant, injected once eagerly at module load (not per-token)
+- Note: verify exact package.json `exports` mapping and custom code block HTML/Tailwind output under marked@18.3.0 during implementation
 
 Backlog tail end
 
@@ -98,3 +87,47 @@ VI. finished stuffs
     [x] 'content/test/ingestion/code_ingestion_service_tests.py': Service tests
         - Existing rejection cases unchanged
         - New: previously-silent drop now surfaces as expanded/error rather than vanishing
+
+**1. Standardize AssistantMessage rendering on BaseComponent bindings**
+
+*Goal:* Move `AssistantMessage`'s markdown body from bespoke `#content` / `#renderContent()` / custom `get`/`set content` onto `data-bind-html` + `boundProps` + `derive`, and keep `#maybeAdvancePhase()` working without nested binding patches.
+
+Context (verified against the repo):
+
+- `BaseComponent` supports `data-bind` (`textContent`) and `data-bind-attr` (special-cased `hidden`/`open`/`disabled`, else `setAttribute`). No `data-bind-html` support yet.
+- `AssistantMessage` holds `#content` with custom `get content()` / `set content(value)`. The setter renders the body via `#renderContent()` (sets className + innerHTML), calls `#maybeAdvancePhase()`, and calls `syncBindings()`.
+- `#maybeAdvancePhase()` mutates `#phase` and calls `syncBindings()`. Called from the content setter, `updateReasoning()`, and `setup()`.
+- `#buildStatsLine()` uses `#content` / `#phase` / `performance.now()`; it is a derive evaluated on every patch.
+- `UserMessage` already uses `content: { initial: '' }` with `data-bind="content"` (`textContent` — correct for user text). No changes expected.
+
+```
+n. Standardize AssistantMessage rendering on BaseComponent bindings
+    [x] content/web-ui/frontend/base-component.js: Add data-bind-html support
+        - task: #initBindings() queries [data-bind], [data-bind-attr], [data-bind-html]; collect kind: 'html' tokens when data-bind-html is present
+        - task: #patchBindings() handles kind: 'html' by setting token.el.innerHTML = value ?? ''
+        - prohibition: do NOT special-case html like hidden/open/disabled — plain innerHTML
+    [x] content/web-ui/frontend/assistant-message.js: Remove bespoke content rendering
+        - task: Template — add `markdown-body text-sm text-[#f3f4f6]` classes directly onto .content-body; add data-bind-html="renderedContent"
+        - task: boundProps — add content: { initial: '' }
+        - task: boundProps — add renderedContent derive: calls this.#maybeAdvancePhase(); returns this.content ? marked.parse(escapeHtml(this.content), { breaks: true }) : ''
+        - task: Remove #content, get content(), set content(value), #renderContent(), and the contentBody.className assignment
+        - task: Remove syncBindings() from #maybeAdvancePhase() — causes a nested patch pass; the phase transition must be visible to statsLine in the same pass
+        - task: Replace this.#content with this.content in: #maybeAdvancePhase() (this.content.length > 0), #buildStatsLine() (this.content / this.content.length), setup() (if (this.content)), appendError() (this.content += ...)
+        - task: setup() — drop the explicit #renderContent() call (syncBindings runs in connectedCallback before setup()); keep updateReasoning(this.reasoning)
+        - task: appendError() — keep contentBody.classList manipulation (remove text-[#f3f4f6], add text-[#f87171])
+        - info (load-bearing): ordering — .content-section (renderedContent) precedes .stats-footer in template order; statsLine must see the phase transition in the same pass. Record this in a comment/backlog entry.
+        - info: renderedContent's derive is side-effecting but bounded/idempotent (phase transitions only fire forward). A purer design (explicit hook in BaseComponent) is a larger change — not required for now.
+        - info: marked.parse re-runs on every binding patch (toggles, prefill ticks). Acceptable for now; memoize by content string only if profiling shows it.
+        - prohibition: do NOT re-add syncBindings() inside #maybeAdvancePhase()
+    [x] content/web-ui/frontend/user-message.js: Verify no changes required
+        - task: Confirm content: { initial: '' } + data-bind="content" (textContent — correct for user text)
+        - prohibition: do NOT "fix" anything here without a concrete reason
+```
+
+**Verification checklist:**
+- Empty content renders `''`; `statsHidden` true.
+- Content set before connected: renders on `connectedCallback`.
+- Content set after connected: markdown rendered, phase advanced, stats line shows content phase.
+- Toggles (reasoning/content sections): no nested patch loop; phase state unchanged.
+- Prefill → reasoning → content transitions: phase advances via derive; stats line reflects current phase.
+- `appendError`: red class applied; error text in rendered body.

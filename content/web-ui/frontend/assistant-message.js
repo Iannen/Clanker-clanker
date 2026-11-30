@@ -30,7 +30,7 @@ const html = `
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
             (<span data-bind="contentIcon"></span>, ctrl+2) Content: <span data-bind="contentLength"></span> characters
         </summary>
-        <div class="content-body w-full text-left leading-[1.6] py-2 px-3"></div>
+        <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-bind-html="renderedContent"></div>
     </details>
 
     <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-bind="statsLine" data-bind-attr="hidden:statsHidden"></div>
@@ -66,8 +66,11 @@ class AssistantMessage extends BaseComponent {
         } },
     ];
 
+    // .content-section (renderedContent) precedes .stats-footer (statsLine) in template order,
+    // so the phase transition fired by renderedContent's derive is visible to statsLine in the same patch pass.
     boundProps = {
         reasoning: { initial: '' },
+        content: { initial: '' },
         contentCollapsed: { initial: false },
         reasoningCollapsed: { initial: false },
         reasoningOpen: { derive: () => !this.reasoningCollapsed },
@@ -77,11 +80,14 @@ class AssistantMessage extends BaseComponent {
         reasoningLength: { derive: () => this.reasoning?.length ?? 0 },
         contentLength: { derive: () => this.content?.length ?? 0 },
         reasoningHidden: { derive: () => !this.reasoning },
+        renderedContent: { derive: () => {
+            this.#maybeAdvancePhase();
+            return this.content ? marked.parse(escapeHtml(this.content), { breaks: true }) : '';
+        } },
         statsHidden: { derive: () => this.#phase === null },
         statsLine: { derive: () => this.#buildStatsLine() },
     };
 
-    #content = '';
     #timings = null;
     #phase = null;
     #charsPerToken = null;
@@ -91,35 +97,13 @@ class AssistantMessage extends BaseComponent {
     #reasoningEnd = null;
     #contentStart = null;
 
-    get content() { return this.#content; }
-
-    set content(value) {
-        this.#content = String(value ?? '');
-        if (this.initialized) {
-            this.#renderContent();
-            this.#maybeAdvancePhase();
-            this.syncBindings();
-        }
-    }
-
     async setup() {
         this.updateReasoning(this.reasoning);
-        if (this.#content) {
-            this.#renderContent();
-            this.#maybeAdvancePhase();
-            this.syncBindings();
-        }
     }
 
     toggleReasoning() { this.reasoningCollapsed = !this.reasoningCollapsed; }
 
     toggleContent() { this.contentCollapsed = !this.contentCollapsed; }
-
-    #renderContent() {
-        if (!this.contentBody) return;
-        this.contentBody.className = 'markdown-body text-sm text-[#f3f4f6]';
-        this.contentBody.innerHTML = this.#content ? marked.parse(escapeHtml(this.#content), { breaks: true }) : '';
-    }
 
     updateReasoning(text) {
         this.reasoning = String(text ?? '');
@@ -147,14 +131,12 @@ class AssistantMessage extends BaseComponent {
         if (this.#phase === 'prefill' && this.reasoning.length > 0) {
             this.#phase = 'reasoning';
             this.#reasoningStart = performance.now();
-            this.syncBindings();
         }
 
-        if (this.#phase === 'reasoning' && this.#content.length > 0) {
+        if (this.#phase === 'reasoning' && this.content.length > 0) {
             this.#reasoningEnd = performance.now();
             this.#phase = 'content';
             this.#contentStart = performance.now();
-            this.syncBindings();
         }
     }
 
@@ -197,7 +179,7 @@ class AssistantMessage extends BaseComponent {
 
         if (this.#phase === 'final' && this.#timings) {
             const t = this.#timings;
-            const totalGen = this.reasoning.length + this.#content.length;
+            const totalGen = this.reasoning.length + this.content.length;
             if (t.predicted_n > 0 && totalGen > 0) {
                 const rTok = Math.round(t.predicted_n * (this.reasoning.length / totalGen));
                 const cTok = t.predicted_n - rTok;
@@ -228,9 +210,9 @@ class AssistantMessage extends BaseComponent {
         if (this.#phase === 'content') {
             const elapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
             const estTok = this.#charsPerToken
-                ? `~${Math.round(this.#content.length / this.#charsPerToken)}`
-                : `~${this.#content.length} chars`;
-            parts.push(`Content: ${estTok} (${this.#content.length} chars) · ${elapsed}s`);
+                ? `~${Math.round(this.content.length / this.#charsPerToken)}`
+                : `~${this.content.length} chars`;
+            parts.push(`Content: ${estTok} (${this.content.length} chars) · ${elapsed}s`);
         }
 
         return parts.join(' │ ');
