@@ -29,7 +29,7 @@ marked.use({
             return `
                 <div tabindex="-1" class="my-3 rounded-lg border border-[#1f2937] bg-[#030712] overflow-hidden">
                     <div class="bg-[#111827] px-3 py-1 text-xs text-[#6ee7b7] font-mono border-b border-[#1f2937] flex justify-between items-center">
-                        <span>${escapeHtml(lang || 'code')}</span>
+                        <span>${lang || 'code'}</span>
                         <span class="text-[10px] text-[#6b7280]">custom renderer</span>
                     </div>
                     <pre class="p-3 whitespace-pre-wrap text-sm text-[#f3f4f6] font-mono"><code>${text}</code></pre>

@@ -2,14 +2,14 @@ import { BaseComponent, register } from './base-component.js';
 import { renderMarkdown } from './markdown-renderer.js';
 
 const html = `
-    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-bind-attr="open:reasoningOpen, hidden:reasoningHidden">
+    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-bind-attr="open:reasonContentExpand, hidden:reasoningHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
             (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters
         </summary>
         <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-bind="reasoning"></div>
     </details>
 
-    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-bind-attr="open:contentOpen">
+    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-bind-attr="open:messageContentExpand, hidden:contentHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
             (<span data-bind="contentIcon"></span>, ctrl+2) Content: <span data-bind="contentLength"></span> characters
         </summary>
@@ -37,11 +37,11 @@ class AssistantMessage extends BaseComponent {
     listeners = [
         { target: '.reasoning-section', event: 'toggle', handler: (e) => {
             const open = e.target.open;
-            if (this.reasoningCollapsed !== !open) this.reasoningCollapsed = !open;
+            if (this.reasonContentExpand !== open) this.reasonContentExpand = open;
         } },
         { target: '.content-section', event: 'toggle', handler: (e) => {
             const open = e.target.open;
-            if (this.contentCollapsed !== !open) this.contentCollapsed = !open;
+            if (this.messageContentExpand !== open) this.messageContentExpand = open;
         } },
     ];
 
@@ -50,15 +50,14 @@ class AssistantMessage extends BaseComponent {
     boundProps = {
         reasoning: { initial: '' },
         content: { initial: '' },
-        contentCollapsed: { initial: false },
-        reasoningCollapsed: { initial: false },
-        reasoningOpen: { derive: () => !this.reasoningCollapsed },
-        contentOpen: { derive: () => !this.contentCollapsed },
-        reasoningIcon: { derive: () => this.reasoningOpen ? '▼' : '▶' },
-        contentIcon: { derive: () => this.contentOpen ? '▼' : '▶' },
+        reasonContentExpand: { initial: false },
+        messageContentExpand: { initial: true },
+        reasoningIcon: { derive: () => this.reasonContentExpand ? '▼' : '▶' },
+        contentIcon: { derive: () => this.messageContentExpand ? '▼' : '▶' },
         reasoningLength: { derive: () => this.reasoning?.length ?? 0 },
         contentLength: { derive: () => this.content?.length ?? 0 },
         reasoningHidden: { derive: () => !this.reasoning },
+        contentHidden: { derive: () => !this.content },
         renderedContent: { derive: () => {
             this.#maybeAdvancePhase();
             return this.content ? renderMarkdown(this.content) : '';
@@ -76,9 +75,9 @@ class AssistantMessage extends BaseComponent {
     #reasoningEnd = null;
     #contentStart = null;
 
-    toggleReasoning() { this.reasoningCollapsed = !this.reasoningCollapsed; }
+    toggleReasoning() { this.reasonContentExpand = !this.reasonContentExpand; }
 
-    toggleContent() { this.contentCollapsed = !this.contentCollapsed; }
+    toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
 
     updateReasoning(text) {
         this.reasoning = String(text ?? '');

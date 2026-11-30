@@ -51,6 +51,23 @@ III. Bugs under investigation:
 Backlog tail, Selected item/items:
 
 
+```
+1. Consolidate open/collapsed pairs into single bools per section; keep the lambdas
+    [x] 'content/web-ui/frontend/assistant-message.js': Replace the collapsed/open pairs with one bool per section
+        - Rename to reasonContentExpand / messageContentExpand
+        - Initial value: true (expanded by default; matches current collapsed=false behavior)
+        - Update reasoningIcon / contentIcon derivations to read the single prop
+        - Template bindings become open:reasonContentExpand / open:messageContentExpand
+        - Keep the two toggle lambdas; update them to sync against the new prop (reasonContentExpand !== e.target.open)
+        - toggleReasoning / toggleContent remain pure state flippers, flipping the single prop
+    [ ] 'content/web-ui/frontend/assistant-message.js': Hide content until content exists; collapse reasoning by default
+        - Add contentHidden derive (!this.content) and bind hidden:contentHidden on .content-section (mirror reasoningHidden)
+        - Set reasonContentExpand initial to false; keep messageContentExpand initial true (overrides the "true" default above)
+        - Keep reasoningHidden derive / hidden bind unchanged; keep toggles and icon/length derivations as-is
+        - No changes to phase logic, stats line, or toggle handlers
+```
+
+
 Backlog tail end
 
 
