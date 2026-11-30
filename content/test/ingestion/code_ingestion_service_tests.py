@@ -82,7 +82,7 @@ class TestIngestionServiceRejection(unittest.TestCase):
                 self.assertEqual(l, [], "Error list should be empty when no errors")
 
     def test_reject_parse_error(self):
-        """Subtask 1: unclosed <create> bookend → parse_errors, no disk ops."""
+        """Subtask 1: unclosed <create> bookend -> parse_errors, no disk ops."""
         raw = "\n".join([
             _create_open("src/foo.py"),
             "```python",
@@ -103,7 +103,7 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.unexpected_paths, [])
 
     def test_reject_create_on_existing_path(self):
-        """Subtask 2: create a file that already exists → unexpected_paths, no disk ops."""
+        """Subtask 2: create a file that already exists -> unexpected_paths, no disk ops."""
         tokenized = "<PUD>/src/calculator.py"
         self.files = MockDiskPort(existing_paths={tokenized})
         self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
@@ -126,7 +126,7 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.missing_paths, [])
 
     def test_reject_update_on_missing_path(self):
-        """Subtask 3: update a file that does not exist → missing_paths, no disk ops."""
+        """Subtask 3: update a file that does not exist -> missing_paths, no disk ops."""
         raw = "\n".join([
             _update_open("src/ghost.py"),
             "```python",
@@ -145,7 +145,7 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.unexpected_paths, [])
 
     def test_reject_delete_on_missing_path(self):
-        """Subtask 4: delete a file that does not exist → missing_paths, no disk ops."""
+        """Subtask 4: delete a file that does not exist -> missing_paths, no disk ops."""
         raw = _delete_tag("src/phantom.py")
         result = self.service.apply_file_changes(raw)
 
@@ -156,3 +156,47 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.deleted, [])
         self.assertEqual(result.parse_errors, [])
         self.assertEqual(result.unexpected_paths, [])
+
+
+class TestIngestionServiceProseAdjacency(unittest.TestCase):
+    """Previously-silent drops now surface as expanded/error rather than vanishing."""
+
+    def setUp(self):
+        self.files = MockDiskPort()
+        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
+
+    def test_prose_adjacent_show_surfaces(self):
+        raw = 'Some prose <show path="src/foo.py"/>'
+        result = self.service.apply_file_changes(raw)
+        self.assertEqual(result.expanded, ["src/foo.py"])
+        self.assertEqual(result.parse_errors, [])
+        self.assertEqual(result.created, [])
+        self.assertEqual(result.deleted, [])
+
+    def test_prose_adjacent_create_surfaces(self):
+        raw = "\n".join([
+            'Some prose <create path="src/foo.py">',
+            "x = 1",
+            _create_close(),
+        ])
+        result = self.service.apply_file_changes(raw)
+        self.assertEqual(result.created, ["src/foo.py"])
+        self.assertEqual(result.parse_errors, [])
+        self.assertEqual(result.expanded, [])
+
+    def test_prose_adjacent_delete_surfaces(self):
+        tokenized = "<PUD>/src/foo.py"
+        self.files = MockDiskPort(existing_paths={tokenized})
+        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
+        raw = 'Some prose <delete path="src/foo.py"/>'
+        result = self.service.apply_file_changes(raw)
+        self.assertEqual(result.deleted, ["src/foo.py"])
+        self.assertEqual(result.parse_errors, [])
+
+    def test_malformed_known_verb_tag_surfaces(self):
+        raw = '<create path="src/foo.py"'
+        result = self.service.apply_file_changes(raw)
+        self.assertEqual(len(result.parse_errors), 1)
+        self.assertIn("create", result.parse_errors[0])
+        self.assertEqual(result.created, [])
+        self.assertEqual(result.expanded, [])

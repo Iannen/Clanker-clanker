@@ -36,32 +36,65 @@ I. Thoughdump
 
 II. The wishlist
 
+- polystrata provider
+- <show/> content temporal fix
+- assistantmsg content unfuck
+- frontend tokenmeter on relevant content bearing elements
+
 III. Items under development
 
 III. Bugs under investigation:
 
-ingestion parsing bug?
-llm reply on the format of 
-```
-I'll pull in the frontend files to analyse the baseclass. Let me start with the baseclass and the components.<show path="content/web-ui/frontend/base-component.js"/>
-<show path="content/web-ui/frontend/api-client.js"/>
-<show path="content/web-ui/frontend/assistant-message.js"/>
-<show path="content/web-ui/frontend/clanker-app.js"/>
-<show path="content/web-ui/frontend/index.html"/>
-<show path="content/web-ui/frontend/input-box.js"/>
-<show path="content/web-ui/frontend/keyboard-bar.js"/>
-<show path="content/web-ui/frontend/messages-box.js"/>
-<show path="content/web-ui/frontend/sidepanel-left.js"/>
-<show path="content/web-ui/frontend/sidepanel-right.js"/>
-<show path="content/web-ui/frontend/toast.js"/>
-<show path="content/web-ui/frontend/user-message.js"/>
-```
-may omit the baseclass file. is this because it is not on a newline?
-
 Backlog tail, Selected item/items:
 
+Works cleanly. Putting `#maybeAdvancePhase()` inside `renderedContent`'s `derive` gives you this:
+
+```js
+boundProps = {
+    content: { initial: '' },
+    renderedContent: {
+        derive: () => {
+            this.#maybeAdvancePhase();
+            return this.content
+                ? marked.parse(escapeHtml(this.content), { breaks: true })
+                : '';
+        }
+    },
+    // ...rest of boundProps
+};
+
+```
+
+With `#content` and the custom `get content()` / `set content()` removed, the full flow is:
+
+1. `this.content = ...` hits `BaseComponent`'s generated setter and calls `#patchBindings()` (when connected).
+2. `#patchBindings()` reads `this.renderedContent`, invoking the `derive` lambda, which runs `this.#maybeAdvancePhase()` and returns the parsed HTML string.
+3. The `data-bind-html="renderedContent"` handler assigns that string to `token.el.innerHTML`.
+4. Subsequent `this.syncBindings()` calls in `#maybeAdvancePhase()` re-run `#patchBindings()`, updating `statsLine` and other bound properties with the new phase/timestamps.
+
+One minor detail to check: in `#maybeAdvancePhase()`, make sure any references to `this.#content` are updated to `this.content` (and same in `#buildStatsLine`, `setup`, and `appendError`).
 
 Backlog tail end
 
 
 VI. finished stuffs
+
+1. Rework the ingestion parser: structural scan + structural fence handling
+    [x] 'content/backend/asset_ingestion/ingestion_parser.py': Parser rewrite
+        - Tags matched anywhere in a line (fixes silent drop of prose-adjacent <show>/<create>/<update>/<delete> — the baseclass case); prose before a tag on its line is dropped
+        - Known-verb tag-like text that fails to parse → error, never silently skipped (scoped to known verbs; other <...> is content)
+        - Close tag terminates the block only when it is the entire stripped line (current semantics; content containing the close tag rejected by structure, not by the parser)
+        - Pass 2: strip leading/trailing blank lines from captured content
+        - Fenced block: first line opens a fence (info string ignored, not preserved) + last line is a bare fence → strip both lines; middle lines are content. Requires ≥2 fence lines (opening + closing) — a single fence line is ambiguous → error
+        - Fenced block with zero content lines (opening + closing fence, nothing between) → allowed (empty file)
+        - Unfenced block: neither edge fenced → content as-is; empty content allowed (empty file)
+        - One-sided fence (opening only, or bare closing without opening) → error, block excluded
+        - Closing fence must be bare — ```python as the last line is not a fence → error
+        - Fences inside content are preserved untouched at clean edges; one-sided nested-fence shapes error (documented, postponed)
+        - Contract unchanged: parse(raw_text) -> IngestionParseResult; parser-internal changes only
+    [x] 'content/test/ingestion/code_ingestion_parser_tests.py': Parser tests
+        - Keep existing happy-path and error tests passing (regression check)
+        - New: prose-adjacent <show> and <create> parse; malformed known-verb tag errors; <div> is content; fenced with language string strips; fenced with zero content lines allowed; single-line fence errors; empty unfenced content allowed; one-sided fence errors; closing fence with language string errors; nested fence preserved at clean edges; empty content allowed
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Service tests
+        - Existing rejection cases unchanged
+        - New: previously-silent drop now surfaces as expanded/error rather than vanishing
