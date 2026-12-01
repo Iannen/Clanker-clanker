@@ -35,6 +35,7 @@ class AssistantMessage extends BaseComponent {
     };
 
     boundProps = {
+        content: { initial: '' },
         reasoning: { initial: '' },
         prefillData: { initial: null },
         timings: { initial: null },
@@ -52,21 +53,9 @@ class AssistantMessage extends BaseComponent {
         charsPerToken: { derive: () => this.#deriveCharsPerToken() },
     };
 
-    #content = '';
     #reasoningStart = null;
     #reasoningEnd = null;
     #contentStart = null;
-
-    get content() { return this.#content; }
-    set content(v) {
-        const prev = this.#content;
-        this.#content = String(v ?? '');
-        if (this.#content.length > 0 && prev.length === 0) {
-            if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
-            this.#contentStart = performance.now();
-        }
-        if (this.connected) this.syncBindings();
-    }
 
     #derivePhase() {
         if (this.timings) return 'final';
@@ -87,9 +76,18 @@ class AssistantMessage extends BaseComponent {
 
     toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
 
-    updateReasoning(text) {
+    updateContent(fullText) {
+        const prev = this.content;
+        this.content = String(fullText ?? '');
+        if (this.content.length > 0 && prev.length === 0) {
+            if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
+            this.#contentStart = performance.now();
+        }
+    }
+
+    updateReasoning(reasoningText) {
         const prev = this.reasoning;
-        this.reasoning = String(text ?? '');
+        this.reasoning = String(reasoningText ?? '');
         if (this.reasoning.length > 0 && prev.length === 0) {
             this.#reasoningStart = performance.now();
         }
