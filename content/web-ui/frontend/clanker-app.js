@@ -209,7 +209,7 @@ class ClankerApp extends BaseComponent {
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
                 assistantMsg.sentChars = totalChars;
 
-                const result = await apiClient.streamChatCompletion({
+                await apiClient.streamChatCompletion({
                     messages: fullHistory,
                     onToken: (token) => {
                         assistantMsg.updateContent(token);
@@ -220,8 +220,8 @@ class ClankerApp extends BaseComponent {
                         this.messagesBox.scrollIfLocked();
                     },
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),
+                    onTimings: (t) => assistantMsg.setPerformanceTimings(t),
                 });
-                assistantMsg.setPerformanceTimings(result.timings);
 
                 const data = await this.#ingestContent(assistantMsg.content, { silentEmpty: true });
 
