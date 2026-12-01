@@ -34,19 +34,6 @@ class AssistantMessage extends BaseComponent {
         contentBody: '.content-section .content-body',
     };
 
-    listeners = [
-        { target: '.reasoning-section', event: 'toggle', handler: (e) => {
-            const open = e.target.open;
-            if (this.reasonContentExpand !== open) this.reasonContentExpand = open;
-        } },
-        { target: '.content-section', event: 'toggle', handler: (e) => {
-            const open = e.target.open;
-            if (this.messageContentExpand !== open) this.messageContentExpand = open;
-        } },
-    ];
-
-    // .content-section (renderedContent) precedes .stats-footer (statsLine) in template order,
-    // so the phase transition fired by renderedContent's derive is visible to statsLine in the same patch pass.
     boundProps = {
         reasoning: { initial: '' },
         content: { initial: '' },
@@ -58,10 +45,13 @@ class AssistantMessage extends BaseComponent {
         contentLength: { derive: () => this.content?.length ?? 0 },
         reasoningHidden: { derive: () => !this.reasoning },
         contentHidden: { derive: () => !this.content },
+        renderedContent: { derive: () => renderMarkdown(this.content) },
+        /*
         renderedContent: { derive: () => {
             this.#maybeAdvancePhase();
             return this.content ? renderMarkdown(this.content) : '';
         } },
+         */
         statsHidden: { derive: () => this.#phase === null },
         statsLine: { derive: () => this.#buildStatsLine() },
     };

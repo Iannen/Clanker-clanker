@@ -50,35 +50,16 @@ III. Bugs under investigation:
 
 Backlog tail, Selected item/items:
 
-3. Two-way binding in the base component, replacing manual DOM→instance sync listeners in subclasses
-    [ ] 'content/web-ui/frontend/base-component.js': Auto-wire two-way sync for writable props bound to interactive elements
-        - For each writable bound prop (spec without derive), attach an event listener to its bound element(s)
-        - Element→value mapping: details → toggle → el.open; checkbox/radio → change → el.checked; text/textarea/select → input/change → el.value
-        - Handler reads the element's current state and writes the prop only when it differs (idempotency guard, breaking patch→toggle feedback loops)
-        - Track handlers per prop and remove them in disconnectedCallback
-        - Derived props remain one-way by construction (getter-only, nothing to sync back)
-        - No twoWay flag in the spec; writable + interactive element = two-way by default
-    [ ] 'content/web-ui/frontend/assistant-message.js': Drop the manual toggle listeners, keep programmatic flippers
-        - Remove the two .reasoning-section / .content-section toggle listeners
-        - reasonContentExpand / messageContentExpand stay initial-only (false / true)
-        - toggleReasoning() / toggleContent() remain as programmatic writes
-        - Verify icon / length / hidden derivations re-render after a DOM-driven toggle
-
-4. Consolidate open/collapsed pair into a single bool in user-message.js and let two-way binding replace the manual listener
-    [ ] 'content/web-ui/frontend/user-message.js': Replace the collapsed/open pair with one bool
-        - Rename to open (initial true; matches current collapsed=false behavior)
-        - Template binds open:open on .content-section
-        - Drop the collapsed prop
-        - Update length / icon derivations to read the single prop (icon: this.open ? '▼' : '▶')
-        - Remove the .content-section toggle listener; auto-wired two-way binding handles DOM→instance sync
-        - toggleContent() remains as a pure flipper, flipping open
-        - Verify icon / length re-render after a DOM-driven toggle
+```
+1. Assistant message footer should always be visible
+    [ ] 'content/web-ui/frontend/assistant-message.js': Remove hidden-by-default behavior on the stats footer
+        - Remove the `hidden:statsHidden` binding from the footer element
+        - Leave `statsLine` as-is so the footer renders empty until timing data arrives
+```
 
 Backlog tail end
 
-
 VI. finished stuffs
-
 1. Rework the ingestion parser: structural scan + structural fence handling
     [x] 'content/backend/asset_ingestion/ingestion_parser.py': Parser rewrite
         - Tags matched anywhere in a line (fixes silent drop of prose-adjacent <show>/<create>/<update>/<delete> — the baseclass case); prose before a tag on its line is dropped
@@ -190,3 +171,26 @@ n. Standardize AssistantMessage rendering on BaseComponent bindings
         - Template binding becomes open:contentExpanded
         - Keep the toggle listener; update it to sync against the new prop (contentExpanded !== e.target.open)
         - toggleContent remains a pure state flipper, flipping the single prop
+
+```
+3. Auto-wire two-way binding in base-component and apply it to both message classes, replacing manual DOM→instance sync listeners
+    [x] 'content/web-ui/frontend/base-component.js': Auto-wire writable bound props to interactive bound elements
+        - For each writable bound prop (spec without derive), find its bound element(s) via #bindingTokens and attach a listener
+        - Skip props with no interactive bound element (e.g. plain divs bound to reasoning/content) — writable + interactive element = two-way by default, otherwise one-way
+        - Event map: details → toggle → el.open; checkbox/radio → change → el.checked; text/textarea → input → el.value; select → change → el.value
+        - Handler reads element state and writes the prop only when it differs (idempotency guard, breaks patch→toggle feedback loops)
+        - Derived props remain one-way by construction (getter-only)
+        - Track handlers per prop; add on connected, remove on disconnectedCallback (mirror this.listeners lifecycle, not #initBindings)
+    [x] 'content/web-ui/frontend/assistant-message.js': Drop the manual toggle listeners
+        - Remove the .reasoning-section and .content-section toggle listeners; reasonContentExpand / messageContentExpand remain initial-only (false / true)
+        - Keep toggleReasoning() / toggleContent() as programmatic flippers
+        - Verify icon / length / hidden derivations re-render after a DOM-driven toggle
+    [x] 'content/web-ui/frontend/user-message.js': Consolidate the pair into a single open bool
+        - Rename contentExpanded → open (initial true, matches current collapsed=false behavior)
+        - Template binds open:open on .content-section; drop the contentExpanded binding
+        - Update length / icon derivations to read this.open
+        - Remove the .content-section toggle listener; auto-wired two-way binding handles DOM→instance sync
+        - Keep toggleContent() as a pure flipper flipping open
+        - Verify icon / length re-render after a DOM-driven toggle
+```
+
