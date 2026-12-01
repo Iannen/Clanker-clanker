@@ -52,11 +52,28 @@ Backlog tail, Selected item/items:
 
 ```
 1. Assistant message footer should always be visible
-    [ ] 'content/web-ui/frontend/assistant-message.js': Remove hidden-by-default behavior on the stats footer
+    [x] 'content/web-ui/frontend/assistant-message.js': Remove hidden-by-default behavior on the stats footer
         - Remove the `hidden:statsHidden` binding from the footer element
         - Leave `statsLine` as-is so the footer renders empty until timing data arrives
+    [x] 'content/web-ui/frontend/assistant-message.js': Remove dead `statsHidden` binding
+        - `statsHidden: { derive: () => this.#phase === null }` remains in `boundProps` but is no longer referenced by any element
+        - Delete the unused derive (no other changes needed)
 ```
-
+```
+1. Make prefill/timings bound props and derive phase in assistant-message.js
+    [ ] 'content/web-ui/frontend/assistant-message.js': Convert #prefillData and #timings to bound props
+        - Add `prefillData` and `timings` to boundProps (initial: null)
+        - Update onPrefill() to set this.prefillData instead of #prefillData; drop explicit syncBindings()
+        - Update setPerformanceTimings() to set this.timings instead of #timings; drop explicit syncBindings()
+    [ ] 'content/web-ui/frontend/assistant-message.js': Derive #phase instead of storing it
+        - Replace #phase with a derived bound prop: final if timings set, content if content.length > 0, reasoning if reasoning.length > 0, prefill if prefillData set, else null
+        - Remove #maybeAdvancePhase() and its call sites (renderedContent derive, updateReasoning)
+        - Keep timestamp capture (#reasoningStart/#reasoningEnd/#contentStart) in updateReasoning()/content setter
+        - Update #buildStatsLine() to read the derived phase
+    [ ] 'content/web-ui/frontend/assistant-message.js': Derive #charsPerToken
+        - Replace #charsPerToken with a derive: sentChars / prefillData.total (when both available)
+        - Remove the assignment in onPrefill()
+```
 Backlog tail end
 
 VI. finished stuffs

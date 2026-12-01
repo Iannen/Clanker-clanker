@@ -16,7 +16,7 @@ const html = `
         <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-bind-html="renderedContent"></div>
     </details>
 
-    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-bind="statsLine" data-bind-attr="hidden:statsHidden"></div>
+    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-bind="statsLine"></div>
 `;
 
 const className = 'flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4';
@@ -45,14 +45,14 @@ class AssistantMessage extends BaseComponent {
         contentLength: { derive: () => this.content?.length ?? 0 },
         reasoningHidden: { derive: () => !this.reasoning },
         contentHidden: { derive: () => !this.content },
-        renderedContent: { derive: () => renderMarkdown(this.content) },
-        /*
         renderedContent: { derive: () => {
             this.#maybeAdvancePhase();
             return this.content ? renderMarkdown(this.content) : '';
         } },
+        
+        /*
+        renderedContent: { derive: () => renderMarkdown(this.content) },
          */
-        statsHidden: { derive: () => this.#phase === null },
         statsLine: { derive: () => this.#buildStatsLine() },
     };
 
