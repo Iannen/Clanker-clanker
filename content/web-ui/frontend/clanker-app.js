@@ -211,12 +211,12 @@ class ClankerApp extends BaseComponent {
 
                 const result = await apiClient.streamChatCompletion({
                     messages: fullHistory,
-                    onToken: (token, fullText) => {
-                        assistantMsg.updateContent(fullText);
+                    onToken: (token) => {
+                        assistantMsg.updateContent(token);
                         this.messagesBox.scrollIfLocked();
                     },
-                    onReasoning: (reasoningToken, reasoningText) => {
-                        assistantMsg.updateReasoning(reasoningText);
+                    onReasoning: (reasoningToken) => {
+                        assistantMsg.updateReasoning(reasoningToken);
                         this.messagesBox.scrollIfLocked();
                     },
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),

@@ -49,6 +49,43 @@ III. Bugs under investigation:
 
 
 Backlog tail, Selected item/items:
+
+1. Move token accumulation from the API into assistant-message
+    [x] 'content/web-ui/frontend/api-client.js': Stop accumulating content/reasoning; emit raw tokens
+        - Remove fullResponse/fullReasoning accumulation
+        - onToken(token) / onReasoning(reasoningToken) — raw token only
+        - Return { timings } instead of { content, timings }
+        - toDeltaString stays as-is
+    [x] 'content/web-ui/frontend/assistant-message.js': Accumulate tokens in the component
+        - updateContent(token): append instead of replace
+        - updateReasoning(token): append instead of replace
+        - Keep empty→non-empty transitions (#contentStart, #reasoningStart, #reasoningEnd) keyed off prev.length === 0
+        - Everything else unchanged (phase, stats, renderedContent, appendError)
+    [x] 'content/web-ui/frontend/clanker-app.js': Pass raw tokens through the wrappers
+        - onToken: (token) => { assistantMsg.updateContent(token); this.messagesBox.scrollIfLocked(); }
+        - onReasoning: (reasoningToken) => { assistantMsg.updateReasoning(reasoningToken); this.messagesBox.scrollIfLocked(); }
+        - onPrefill unchanged
+        - result.timings still used; result.content no longer exists (nothing consumes it)
+        - Ingestion still reads assistantMsg.content — unchanged
+
+2. Pass timings via callback instead of return value
+    [ ] 'content/web-ui/frontend/api-client.js': Fire onTimings callback at end of stream
+        - Add onTimings to the options object (required, not optional)
+        - Keep timings in scope during the loop; overwrite on each arrival (last wins)
+        - After the loop, if timings is set, call onTimings(timings) — no guard
+        - Return nothing (promise resolves with undefined)
+        - Drop the ?. / typeof guards on onToken, onReasoning, onPrefill, onTimings — all required
+        - toDeltaString unchanged
+    [ ] 'content/web-ui/frontend/clanker-app.js': Pass onTimings through the wrapper
+        - onTimings: (t) => assistantMsg.setPerformanceTimings(t)
+        - Remove result.timings consumption; result no longer exists
+        - Ingestion still reads assistantMsg.content — unchanged
+    [ ] 'content/web-ui/frontend/assistant-message.js': No changes needed
+        - setPerformanceTimings already exists; called via the callback
+        - Stats line flips to final phase after the stream ends (same timing as today)
+
+
 Backlog tail end
 
 VI. finished stuffs
+

@@ -81,8 +81,6 @@ export class ApiClient {
         };
 
         let buffer = '';
-        let fullResponse = '';
-        let fullReasoning = '';
         let timings = null;
 
         const processLine = (line) => {
@@ -111,17 +109,13 @@ export class ApiClient {
                     toDeltaString(delta.reasoning);
 
                 if (reasoningToken) {
-                    fullReasoning += reasoningToken;
-
-                    if (typeof onReasoning === 'function') onReasoning(reasoningToken, fullReasoning);
+                    if (typeof onReasoning === 'function') onReasoning(reasoningToken);
                 }
 
                 const token = toDeltaString(delta.content);
 
                 if (token) {
-                    fullResponse += token;
-
-                    if (typeof onToken === 'function') onToken(token, fullResponse);
+                    if (typeof onToken === 'function') onToken(token);
                 }
             } catch {}
         };
@@ -146,7 +140,6 @@ export class ApiClient {
         if (buffer) processLine(buffer);
 
         return {
-            content: fullResponse,
             timings
         };
     }
