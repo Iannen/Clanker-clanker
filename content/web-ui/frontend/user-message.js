@@ -21,21 +21,13 @@ class UserMessage extends BaseComponent {
 
     boundProps = {
         content: { initial: '' },
-        collapsed: { initial: false },
-        open: { derive: () => !this.collapsed },
+        open: { initial: true },
         length: { derive: () => this.content?.length ?? 0 },
         icon: { derive: () => this.open ? '▼' : '▶' },
     };
 
-    listeners = [
-        { target: '.content-section', event: 'toggle', handler: (e) => {
-            const open = e.target.open;
-            if (this.collapsed !== !open) this.collapsed = !open;
-        } },
-    ];
-
     toggleContent() {
-        this.collapsed = !this.collapsed;
+        this.open = !this.open;
     }
 
     setSelected(selected) {

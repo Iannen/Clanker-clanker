@@ -2132,3 +2132,46 @@ CCXXXXII: BaseComponent rationalization
     - Refs vs. querySelector consistency: no change needed
     Reflection: A step on the way — still there are issues, in particular those concerning assistant replycontent living in innerHTML which complicated matters.
     - BaseComponent is lean — boundProps only; dead code eliminated
+
+CCXXXXIII: INGESTION PARSER REWORK
+    Purpose: Increase robustness of the ingestion parser — improve it
+    - Tags matched anywhere in a line; known-verb tag-like text that fails to parse → error; fenced block handling (strip opening/closing fence lines, require ≥2 fence lines); pass 2 strips blank lines; one-sided fence → error; closing fence must be bare
+    Actions: Parser rewrite, parser tests, service tests
+    - Tags matched anywhere in a line (fixes silent drop of prose-adjacent <show>/<create>/<update>/<delete>)
+    - Known-verb tag-like text that fails to parse → error, never silently skipped
+    - Fenced block: first line opens a fence + last line is a bare fence → strip both lines; middle lines are content; requires ≥2 fence lines
+    - Pass 2: strip leading/trailing blank lines from captured content
+    - One-sided fence → error, block excluded
+    - Closing fence must be bare — ```python as the last line is not a fence → error
+    - Fences inside content preserved untouched at clean edges
+    Reflection: Should probably move towards something AST/statemachine based to truly be solid; but it's a step forward
+
+CCXXXXIV: ASSISTANTMESSAGE RENDERING ON BASECOMPONENT BINDINGS
+    Purpose: Move AssistantMessage's markdown body onto data-bind-html + boundProps + derive
+    - data-bind-html support in base-component; remove bespoke content rendering; markdown renderer module; prefill/timings bound props + derived phase; content as bound prop
+    Actions: data-bind-html support, bespoke content rendering removal, markdown-renderer.js extraction, prefill/timings bound props, derived phase, derived charsPerToken, content bound prop
+    - data-bind-html support in base-component (initBindings, patchBindings, plain innerHTML)
+    - Remove bespoke content rendering: content as bound prop, renderedContent derive, stats line derive
+    - Markdown renderer module: markdown-renderer.js owns render pipeline (marked.use inside module, DOMPurify sanitize, styles injected at module load); index.html drops marked CDN
+    - Prefill/timings bound props + derived phase: prefillData/timings bound props, derived phase (remove #maybeAdvancePhase), derived charsPerToken
+    - Content as bound prop: content bound prop, sentChars stays plain, callers verified
+    Reflection: Big LoC drop and more clarity now that we use the basecomponent more; markdown rendering as a module of its own brings clarity to assistantmsg
+
+CCXXXXV: OPEN/CLOSED PAIR CONSOLIDATION + TWO-WAY BINDING AUTO-WIRING
+    Purpose: Consolidate open/collapsed pairs into single bools; auto-wire two-way binding
+    - assistant-message reasonContentExpand/messageContentExpand; user-message open; base-component auto-wire writable bound props to interactive bound elements; drop manual toggle listeners
+    Actions: assistant-message reasonContentExpand/messageContentExpand; user-message open; base-component auto-wire; drop manual toggle listeners
+    - assistant-message: reasonContentExpand/messageContentExpand single bools; hide content until content exists; collapse reasoning by default
+    - user-message: contentExpanded → open single bool
+    - base-component: auto-wire writable bound props to interactive bound elements (details/checkbox/radio/text/select); track handlers per prop; add on connected, remove on disconnected
+    - assistant-message: drop manual toggle listeners
+    - user-message: drop manual toggle listener
+    Reflection: Reduces boilerplate and indirection in affected files
+
+CCXXXXVI: ASSISTANT MESSAGE FOOTER ALWAYS VISIBLE
+    Purpose: First step in a revision of the footer and display of streamed data — no point having it invisible until first drop of data came in
+    - Remove hidden-by-default on stats footer; remove dead statsHidden binding
+    Actions: Remove hidden-by-default on stats footer; remove dead statsHidden binding
+    - Remove the hidden:statsHidden binding from the footer element
+    - Delete the unused statsHidden derive
+    Reflection: As-of-now we don't have any text to display to user before first data — but that will come

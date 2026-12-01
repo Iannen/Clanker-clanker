@@ -205,33 +205,25 @@ class ClankerApp extends BaseComponent {
 
                 this.messagesBox.addMessages(userMsg, assistantMsg);
                 this.inputBox.setDisabled(true);
-                let prevContent = '';
-                let prevReasoning = '';
                 const fullHistory = [...this.keyboardBar.getMsgs(), ...this.messagesBox.getHistory()];
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
                 assistantMsg.sentChars = totalChars;
 
-                let reasoningSnapshot = '';
-
                 const result = await apiClient.streamChatCompletion({
                     messages: fullHistory,
                     onToken: (token, fullText) => {
-                        assistantMsg.content = prevContent + fullText;
+                        assistantMsg.updateContent(fullText);
                         this.messagesBox.scrollIfLocked();
                     },
                     onReasoning: (reasoningToken, reasoningText) => {
-                        reasoningSnapshot = reasoningText;
-                        assistantMsg.updateReasoning(prevReasoning + reasoningText);
+                        assistantMsg.updateReasoning(reasoningText);
                         this.messagesBox.scrollIfLocked();
                     },
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),
                 });
                 assistantMsg.setPerformanceTimings(result.timings);
 
-                prevContent = assistantMsg.content;
-                prevReasoning += reasoningSnapshot;
-
-                const data = await this.#ingestContent(prevContent, { silentEmpty: true });
+                const data = await this.#ingestContent(assistantMsg.content, { silentEmpty: true });
 
                 if (!data?.expanded?.length) break;
                 const grew = await this.keyboardBar.expandPaths(data.expanded);

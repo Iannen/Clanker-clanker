@@ -1,47 +1,26 @@
 import { BaseComponent, register } from './base-component.js';
+import { renderMarkdown } from './markdown-renderer.js';
 
 const html = `
-    <style>
-        .markdown-body h1 { font-size: 1.5rem; font-weight: bold; margin-top: 1rem; margin-bottom: 0.5rem; color: #f9fafb; }
-        .markdown-body h2 { font-size: 1.25rem; font-weight: bold; margin-top: 1rem; margin-bottom: 0.5rem; color: #f9fafb; }
-        .markdown-body h3 { font-size: 1.1rem; font-weight: bold; margin-top: 0.75rem; margin-bottom: 0.25rem; color: #f9fafb; }
-        .markdown-body p { margin-bottom: 0.75rem; line-height: 1.5; }
-        .markdown-body ul { list-style-type: disc; padding-left: 1.5rem; margin-bottom: 0.75rem; }
-        .markdown-body ol { list-style-type: decimal; padding-left: 1.5rem; margin-bottom: 0.75rem; }
-        .markdown-body li { margin-bottom: 0.25rem; }
-        .markdown-body blockquote { border-left: 4px solid #374151; padding-left: 1rem; color: #9ca3af; margin-bottom: 0.75rem; font-style: italic; }
-        .markdown-body hr { border-color: #1f2937; margin: 1.5rem 0; }
-        .markdown-body table { width: 100%; border-collapse: collapse; margin-bottom: 1rem; }
-        .markdown-body th, .markdown-body td { border: 1px solid #1f2937; padding: 0.5rem 0.75rem; text-align: left; }
-        .markdown-body th { background-color: #111827; color: #6ee7b7; font-weight: 600; }
-        .markdown-body tr:nth-child(even) { background-color: rgba(17, 24, 39, 0.4); }
-        .markdown-body code:not(pre code) { background-color: #111827; color: #6ee7b7; padding: 0.15rem 0.35rem; border-radius: 0.25rem; font-family: monospace; font-size: 0.875rem; border: 1px solid #1f2937; }
-        .markdown-body a { color: #6ee7b7; text-decoration: underline; }
-    </style>
-
-    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-bind-attr="open:reasoningOpen, hidden:reasoningHidden">
+    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-bind-attr="open:reasonContentExpand, hidden:reasoningHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
             (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters
         </summary>
         <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-bind="reasoning"></div>
     </details>
 
-    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-bind-attr="open:contentOpen">
+    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-bind-attr="open:messageContentExpand, hidden:contentHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
             (<span data-bind="contentIcon"></span>, ctrl+2) Content: <span data-bind="contentLength"></span> characters
         </summary>
-        <div class="content-body w-full text-left leading-[1.6] py-2 px-3"></div>
+        <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-bind-html="renderedContent"></div>
     </details>
 
-    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-bind="statsLine" data-bind-attr="hidden:statsHidden"></div>
+    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-bind="statsLine"></div>
 `;
 
 const className = 'flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4';
 const hostAttrs = { tabindex: '-1' };
-
-function escapeHtml(s) {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
 
 class AssistantMessage extends BaseComponent {
     html = html;
@@ -55,127 +34,89 @@ class AssistantMessage extends BaseComponent {
         contentBody: '.content-section .content-body',
     };
 
-    listeners = [
-        { target: '.reasoning-section', event: 'toggle', handler: (e) => {
-            const open = e.target.open;
-            if (this.reasoningCollapsed !== !open) this.reasoningCollapsed = !open;
-        } },
-        { target: '.content-section', event: 'toggle', handler: (e) => {
-            const open = e.target.open;
-            if (this.contentCollapsed !== !open) this.contentCollapsed = !open;
-        } },
-    ];
-
     boundProps = {
+        content: { initial: '' },
         reasoning: { initial: '' },
-        contentCollapsed: { initial: false },
-        reasoningCollapsed: { initial: false },
-        reasoningOpen: { derive: () => !this.reasoningCollapsed },
-        contentOpen: { derive: () => !this.contentCollapsed },
-        reasoningIcon: { derive: () => this.reasoningOpen ? '▼' : '▶' },
-        contentIcon: { derive: () => this.contentOpen ? '▼' : '▶' },
+        prefillData: { initial: null },
+        timings: { initial: null },
+        reasonContentExpand: { initial: false },
+        messageContentExpand: { initial: true },
+        reasoningIcon: { derive: () => this.reasonContentExpand ? '▼' : '▶' },
+        contentIcon: { derive: () => this.messageContentExpand ? '▼' : '▶' },
         reasoningLength: { derive: () => this.reasoning?.length ?? 0 },
         contentLength: { derive: () => this.content?.length ?? 0 },
         reasoningHidden: { derive: () => !this.reasoning },
-        statsHidden: { derive: () => this.#phase === null },
+        contentHidden: { derive: () => !this.content },
+        renderedContent: { derive: () => this.content ? renderMarkdown(this.content) : '' },
         statsLine: { derive: () => this.#buildStatsLine() },
+        phase: { derive: () => this.#derivePhase() },
+        charsPerToken: { derive: () => this.#deriveCharsPerToken() },
     };
 
-    #content = '';
-    #timings = null;
-    #phase = null;
-    #charsPerToken = null;
-    #prefillStart = null;
-    #prefillData = null;
     #reasoningStart = null;
     #reasoningEnd = null;
     #contentStart = null;
 
-    get content() { return this.#content; }
+    #derivePhase() {
+        if (this.timings) return 'final';
+        if (this.content.length > 0) return 'content';
+        if (this.reasoning.length > 0) return 'reasoning';
+        if (this.prefillData) return 'prefill';
+        return null;
+    }
 
-    set content(value) {
-        this.#content = String(value ?? '');
-        if (this.initialized) {
-            this.#renderContent();
-            this.#maybeAdvancePhase();
-            this.syncBindings();
+    #deriveCharsPerToken() {
+        if (this.sentChars > 0 && this.prefillData?.total > 0) {
+            return this.sentChars / this.prefillData.total;
+        }
+        return null;
+    }
+
+    toggleReasoning() { this.reasonContentExpand = !this.reasonContentExpand; }
+
+    toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
+
+    updateContent(fullText) {
+        const prev = this.content;
+        this.content = String(fullText ?? '');
+        if (this.content.length > 0 && prev.length === 0) {
+            if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
+            this.#contentStart = performance.now();
         }
     }
 
-    async setup() {
-        this.updateReasoning(this.reasoning);
-        if (this.#content) {
-            this.#renderContent();
-            this.#maybeAdvancePhase();
-            this.syncBindings();
-        }
-    }
-
-    toggleReasoning() { this.reasoningCollapsed = !this.reasoningCollapsed; }
-
-    toggleContent() { this.contentCollapsed = !this.contentCollapsed; }
-
-    #renderContent() {
-        if (!this.contentBody) return;
-        this.contentBody.className = 'markdown-body text-sm text-[#f3f4f6]';
-        this.contentBody.innerHTML = this.#content ? marked.parse(escapeHtml(this.#content), { breaks: true }) : '';
-    }
-
-    updateReasoning(text) {
-        this.reasoning = String(text ?? '');
-        if (this.initialized) {
-            this.#maybeAdvancePhase();
+    updateReasoning(reasoningText) {
+        const prev = this.reasoning;
+        this.reasoning = String(reasoningText ?? '');
+        if (this.reasoning.length > 0 && prev.length === 0) {
+            this.#reasoningStart = performance.now();
         }
     }
 
     onPrefill(pp) {
-        if (this.#phase === null) {
-            this.#phase = 'prefill';
-            this.#prefillStart = performance.now();
-            if (this.sentChars > 0 && pp.total > 0) {
-                this.#charsPerToken = this.sentChars / pp.total;
-            }
-        }
-
-        this.#prefillData = pp;
-        this.syncBindings();
-    }
-
-    #maybeAdvancePhase() {
-        if (this.#phase === 'final') return;
-
-        if (this.#phase === 'prefill' && this.reasoning.length > 0) {
-            this.#phase = 'reasoning';
-            this.#reasoningStart = performance.now();
-            this.syncBindings();
-        }
-
-        if (this.#phase === 'reasoning' && this.#content.length > 0) {
-            this.#reasoningEnd = performance.now();
-            this.#phase = 'content';
-            this.#contentStart = performance.now();
-            this.syncBindings();
-        }
+        this.prefillData = pp;
     }
 
     setPerformanceTimings(timings) {
-        this.#timings = timings;
-        this.#phase = 'final';
-        if (this.initialized) this.syncBindings();
+        this.timings = timings;
     }
 
     #buildStatsLine() {
         const parts = [];
+        const phase = this.phase;
+        const charsPerToken = this.charsPerToken;
+        const prefillData = this.prefillData;
+        const timings = this.timings;
 
-        if (this.#prefillData) {
-            const pd = this.#prefillData;
-            if (this.#phase === 'final' && this.#timings) {
-                const t = this.#timings;
+        if (prefillData) {
+            const pd = prefillData;
+            if (phase === 'final' && timings) {
+                const t = timings;
                 parts.push(`Prefill: ${t.prompt_n} tok · ${Number(t.prompt_per_second).toFixed(2)} tok/s`);
                 if (t.cache_n != null && t.prompt_n > 0) {
                     parts.push(`cache: ${Math.round((t.cache_n / t.prompt_n) * 100)}%`);
                 }
-            } else if (this.#phase === 'prefill') {
+            } else if (phase === 'prefill') {
                 const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
                 const pct = pd.total > 0 ? Math.round((pd.processed / pd.total) * 100) : 0;
                 let tps = '';
@@ -195,9 +136,9 @@ class AssistantMessage extends BaseComponent {
             }
         }
 
-        if (this.#phase === 'final' && this.#timings) {
-            const t = this.#timings;
-            const totalGen = this.reasoning.length + this.#content.length;
+        if (phase === 'final' && timings) {
+            const t = timings;
+            const totalGen = this.reasoning.length + this.content.length;
             if (t.predicted_n > 0 && totalGen > 0) {
                 const rTok = Math.round(t.predicted_n * (this.reasoning.length / totalGen));
                 const cTok = t.predicted_n - rTok;
@@ -209,28 +150,28 @@ class AssistantMessage extends BaseComponent {
                 const mtpPct = Math.round((t.draft_n_accepted / t.draft_n) * 100);
                 parts.push(`mtp ${mtpPct}%`);
             }
-        } else if (this.#phase === 'reasoning' || (this.#phase === 'content' && this.reasoning.length > 0)) {
-            if (this.#phase === 'reasoning') {
+        } else if (phase === 'reasoning' || (phase === 'content' && this.reasoning.length > 0)) {
+            if (phase === 'reasoning') {
                 const elapsed = ((performance.now() - this.#reasoningStart) / 1000).toFixed(1);
-                const estTok = this.#charsPerToken
-                    ? `~${Math.round(this.reasoning.length / this.#charsPerToken)} tok`
+                const estTok = charsPerToken
+                    ? `~${Math.round(this.reasoning.length / charsPerToken)} tok`
                     : `~${this.reasoning.length} chars`;
                 parts.push(`Reasoning: ${estTok} (${this.reasoning.length} chars) · ${elapsed}s`);
             } else {
                 const rElapsed = ((this.#reasoningEnd - this.#reasoningStart) / 1000).toFixed(1);
-                const rTok = this.#charsPerToken
-                    ? `~${Math.round(this.reasoning.length / this.#charsPerToken)}`
+                const rTok = charsPerToken
+                    ? `~${Math.round(this.reasoning.length / charsPerToken)}`
                     : this.reasoning.length;
                 parts.push(`Reasoning: ~${rTok} tok · ${rElapsed}s`);
             }
         }
 
-        if (this.#phase === 'content') {
+        if (phase === 'content') {
             const elapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-            const estTok = this.#charsPerToken
-                ? `~${Math.round(this.#content.length / this.#charsPerToken)}`
-                : `~${this.#content.length} chars`;
-            parts.push(`Content: ${estTok} (${this.#content.length} chars) · ${elapsed}s`);
+            const estTok = charsPerToken
+                ? `~${Math.round(this.content.length / charsPerToken)}`
+                : `~${this.content.length} chars`;
+            parts.push(`Content: ${estTok} (${this.content.length} chars) · ${elapsed}s`);
         }
 
         return parts.join(' │ ');
@@ -251,19 +192,3 @@ class AssistantMessage extends BaseComponent {
 }
 
 register('assistant-message', AssistantMessage);
-
-marked.use({
-    renderer: {
-        code({ text, lang }) {
-            return `
-                <div tabindex="-1" class="my-3 rounded-lg border border-[#1f2937] bg-[#030712] overflow-hidden">
-                    <div class="bg-[#111827] px-3 py-1 text-xs text-[#6ee7b7] font-mono border-b border-[#1f2937] flex justify-between items-center">
-                        <span>${lang || 'code'}</span>
-                        <span class="text-[10px] text-[#6b7280]">custom renderer</span>
-                    </div>
-                    <pre class="p-3 whitespace-pre-wrap text-sm text-[#f3f4f6] font-mono"><code>${text}</code></pre>
-                </div>
-            `;
-        }
-    }
-});

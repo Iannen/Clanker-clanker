@@ -13,40 +13,46 @@ class IngestionParseResult:
     expanded: list[str] = field(default_factory=list)
 
 
-_OPEN_VERBS = ("create", "update")
-_SELF_CLOSE_VERBS = ("delete",)
-_CLOSE_VERBS = ("create", "update")
+# Known-verb tags. Any other <...> text is content, not an error.
+_TAG_RE = re.compile(
+    "(?P<show_open><show\\s+path=\"(?P<show_path>.+?)\"\\s*/>)"
+    "|(?P<create_open><create\\s+path=\"(?P<create_path>.+?)\"\\s*>)"
+    "|(?P<update_open><update\\s+path=\"(?P<update_path>.+?)\"\\s*>)"
+    "|(?P<delete_open><delete\\s+path=\"(?P<delete_path>.+?)\"\\s*/>)"
+)
+
+_KNOWN_VERB_RE = re.compile(r"<(create|update|delete|show)")
+
+_CLOSE_RE = re.compile(
+    "^(?:"
+    + "|".join(
+        f"(?P<{v}_close>{re.escape(e.Delims.close(v))})"
+        for v in ("create", "update")
+    )
+    + ")$"
+)
 
 
 class IngestionParser:
-    _show_re = re.compile(
-        r'^<show\s+path="(?P<path>[^"]+)"\s*/>\s*$'
-    )
+    """Structural scan parser.
 
-    _open_re = re.compile(
-        "^(?:"
-        + "|".join(
-            [
-                f"(?P<{v}_open>{re.escape(e.Delims.open_prefix(v))}(?P<{v}_path>.+?){re.escape(e.Delims.open_suffix(v))})"
-                for v in _OPEN_VERBS
-            ]
-            +
-            [
-                f"(?P<{v}_open>{re.escape(e.Delims.self_close_prefix(v))}(?P<{v}_path>.+?){re.escape(e.Delims.self_close_suffix(v))})"
-                for v in _SELF_CLOSE_VERBS
-            ]
-        )
-        + ")$"
-    )
-
-    _close_re = re.compile(
-        "^(?:"
-        + "|".join(
-            f"(?P<{v}_close>{re.escape(e.Delims.close(v))})"
-            for v in _CLOSE_VERBS
-        )
-        + ")$"
-    )
+    - Tags are matched anywhere in a line; prose around a tag on its line is dropped.
+    - Known-verb tag-like text that fails to parse -> error, never silently skipped.
+    - Close tags terminate the block only when they are the entire stripped line;
+      content containing the close tag is rejected by structure (unclosed error).
+    - Pass 2: leading/trailing blank lines are stripped from captured content.
+    - Fence handling:
+        * first line opens a fence (info string ignored, not preserved) and the last
+          line is a bare fence -> both lines stripped; middle lines are content.
+          Requires >= 2 fence lines; a single fence line is ambiguous -> error.
+        * fenced block with zero content lines -> allowed (empty file).
+        * unfenced block (neither edge fenced) -> content as-is; empty content allowed.
+        * one-sided fence (opening only, or bare closing without opening) -> error.
+        * closing fence must be bare; ```python as the last line is not a fence -> error.
+        * fences inside content are preserved untouched at clean edges;
+          one-sided nested-fence shapes error (documented, postponed).
+    - Contract unchanged: parse(raw_text) -> IngestionParseResult.
+    """
 
     def parse(self, raw_text: str) -> IngestionParseResult:
         lines = raw_text.splitlines()
@@ -60,63 +66,65 @@ class IngestionParser:
         n = len(lines)
 
         while i < n:
-            line = lines[i].strip()
+            line = lines[i]
 
-            show_match = self._show_re.match(line)
-            if show_match:
-                expanded.append(show_match.group("path").strip())
+            m = _TAG_RE.search(line)
+            if m is not None:
+                if m.group("show_open") is not None:
+                    expanded.append(m.group("show_path").strip())
+                    i += 1
+                    continue
+                if m.group("delete_open") is not None:
+                    deletes.append(m.group("delete_path").strip())
+                    i += 1
+                    continue
+
+                if m.group("create_open") is not None:
+                    action = "create"
+                    path = m.group("create_path").strip()
+                    close_group = "create_close"
+                else:
+                    action = "update"
+                    path = m.group("update_path").strip()
+                    close_group = "update_close"
+
+                # Scan forward for the matching closing bookend.
+                # The close tag terminates the block only when it is the
+                # entire stripped line; anything else is content.
+                j = i + 1
+                content_lines: list[str] = []
+                found = False
+                while j < n:
+                    cm = _CLOSE_RE.match(lines[j].strip())
+                    if cm and cm.group(close_group) is not None:
+                        found = True
+                        break
+                    content_lines.append(lines[j])
+                    j += 1
+
+                if not found:
+                    errors.append(f"Unclosed bookend for {action} '{path}'")
+                    i += 1
+                    continue
+
+                content, error = self._finalize_content(content_lines, action, path)
+                if error is not None:
+                    errors.append(error)
+                else:
+                    if action == "create":
+                        creates.append((path, content))
+                    else:
+                        updates.append((path, content))
+                i = j + 1
+                continue
+
+            known = _KNOWN_VERB_RE.search(line)
+            if known is not None:
+                errors.append(f"Malformed {known.group(1)} tag: '{line.strip()}'")
                 i += 1
                 continue
 
-            m = self._open_re.match(line)
-
-            if m is None:
-                i += 1
-                continue
-
-            if m.group("delete_open") is not None:
-                deletes.append(m.group("delete_path").strip())
-                i += 1
-                continue
-
-            if m.group("create_open") is not None:
-                action = "create"
-                path = m.group("create_path").strip()
-                close_group = "create_close"
-            else:
-                action = "update"
-                path = m.group("update_path").strip()
-                close_group = "update_close"
-
-            # Scan forward for the matching closing bookend.
-            j = i + 1
-            content_lines: list[str] = []
-            found = False
-
-            while j < n:
-                cm = self._close_re.match(lines[j].strip())
-                if (
-                    cm
-                    and cm.group(close_group) is not None
-                ):
-                    found = True
-                    break
-                content_lines.append(lines[j])
-                j += 1
-
-            if not found:
-                errors.append(f"Unclosed bookend for {action} '{path}'")
-                i += 1
-                continue
-
-            content = self._strip_triple_backticks("\n".join(content_lines))
-
-            if action == "create":
-                creates.append((path, content))
-            else:
-                updates.append((path, content))
-
-            i = j + 1
+            i += 1
 
         return IngestionParseResult(
             creates=creates,
@@ -127,22 +135,29 @@ class IngestionParser:
         )
 
     @staticmethod
-    def _strip_triple_backticks(content: str) -> str:
-        lines = content.splitlines()
-
+    def _finalize_content(content_lines, action, path):
+        # Pass 2: strip leading/trailing blank lines
         start = 0
-        for idx, line in enumerate(lines):
-            if line.strip().startswith("```"):
-                start = idx + 1
-                break
+        while start < len(content_lines) and content_lines[start].strip() == "":
+            start += 1
+        end = len(content_lines)
+        while end > start and content_lines[end - 1].strip() == "":
+            end -= 1
+        lines = content_lines[start:end]
 
-        end = len(lines)
-        for idx in range(len(lines) - 1, -1, -1):
-            if lines[idx].strip().startswith("```"):
-                end = idx
-                break
+        if not lines:
+            return "", None
 
-        if start < end:
-            lines = lines[start:end]
+        first = lines[0].strip()
+        last = lines[-1].strip()
+        first_fence = first.startswith("```")
+        last_bare_fence = last == "```"
 
-        return "\n".join(lines)
+        if first_fence or last_bare_fence:
+            if len(lines) < 2:
+                return None, f"Malformed fence block for {action} '{path}': ambiguous single fence line"
+            if first_fence and last_bare_fence:
+                return "\n".join(lines[1:-1]), None
+            return None, f"Malformed fence block for {action} '{path}': one-sided fence"
+
+        return "\n".join(lines), None

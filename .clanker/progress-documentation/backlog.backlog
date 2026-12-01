@@ -36,32 +36,19 @@ I. Thoughdump
 
 II. The wishlist
 
+- polystrata provider
+- <show/> content temporal fix
+- assistantmsg content unfuck
+- frontend tokenmeter on relevant content bearing elements, instead of charcounter
+
 III. Items under development
 
 III. Bugs under investigation:
+ 
+ - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
-ingestion parsing bug?
-llm reply on the format of 
-```
-I'll pull in the frontend files to analyse the baseclass. Let me start with the baseclass and the components.<show path="content/web-ui/frontend/base-component.js"/>
-<show path="content/web-ui/frontend/api-client.js"/>
-<show path="content/web-ui/frontend/assistant-message.js"/>
-<show path="content/web-ui/frontend/clanker-app.js"/>
-<show path="content/web-ui/frontend/index.html"/>
-<show path="content/web-ui/frontend/input-box.js"/>
-<show path="content/web-ui/frontend/keyboard-bar.js"/>
-<show path="content/web-ui/frontend/messages-box.js"/>
-<show path="content/web-ui/frontend/sidepanel-left.js"/>
-<show path="content/web-ui/frontend/sidepanel-right.js"/>
-<show path="content/web-ui/frontend/toast.js"/>
-<show path="content/web-ui/frontend/user-message.js"/>
-```
-may omit the baseclass file. is this because it is not on a newline?
 
 Backlog tail, Selected item/items:
-
-
 Backlog tail end
-
 
 VI. finished stuffs
