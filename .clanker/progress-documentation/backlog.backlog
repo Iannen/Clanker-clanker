@@ -60,19 +60,38 @@ Backlog tail, Selected item/items:
         - Delete the unused derive (no other changes needed)
 ```
 ```
-1. Make prefill/timings bound props and derive phase in assistant-message.js
-    [ ] 'content/web-ui/frontend/assistant-message.js': Convert #prefillData and #timings to bound props
+2. Make prefill/timings bound props and derive phase in assistant-message.js
+    [x] 'content/web-ui/frontend/assistant-message.js': Convert #prefillData and #timings to bound props
         - Add `prefillData` and `timings` to boundProps (initial: null)
         - Update onPrefill() to set this.prefillData instead of #prefillData; drop explicit syncBindings()
         - Update setPerformanceTimings() to set this.timings instead of #timings; drop explicit syncBindings()
-    [ ] 'content/web-ui/frontend/assistant-message.js': Derive #phase instead of storing it
+    [x] 'content/web-ui/frontend/assistant-message.js': Derive #phase instead of storing it
         - Replace #phase with a derived bound prop: final if timings set, content if content.length > 0, reasoning if reasoning.length > 0, prefill if prefillData set, else null
         - Remove #maybeAdvancePhase() and its call sites (renderedContent derive, updateReasoning)
         - Keep timestamp capture (#reasoningStart/#reasoningEnd/#contentStart) in updateReasoning()/content setter
         - Update #buildStatsLine() to read the derived phase
-    [ ] 'content/web-ui/frontend/assistant-message.js': Derive #charsPerToken
+    [x] 'content/web-ui/frontend/assistant-message.js': Derive #charsPerToken
         - Replace #charsPerToken with a derive: sentChars / prefillData.total (when both available)
         - Remove the assignment in onPrefill()
+```
+
+```
+3. Make content and sentChars bound props in assistant-message.js
+    [ ] 'content/web-ui/frontend/assistant-message.js': Convert #content to a bound prop
+        - Add `content` to boundProps (initial: '')
+        - Remove the private #content field, getter/setter, and manual syncBindings() call
+        - Preserve timestamp capture (#contentStart, #reasoningEnd) — move it into the bound-prop setter path or a derive/updateReasoning hook
+        - Keep the content setter's empty→non-empty transition logic (reasoningEnd + contentStart)
+    [ ] 'content/web-ui/frontend/assistant-message.js': Convert sentChars to a bound prop
+        - Add `sentChars` to boundProps (initial: 0)
+        - Remove the plain instance property
+        - Keep the derive chain (charsPerToken) reading this.sentChars
+    [ ] 'content/web-ui/frontend/assistant-message.js': Verify callers still work
+        - Confirm messages-box.js (getSelectedContent, getHistory, copySelected) and clanker-app.js (content setter, sentChars assignment, appendError) still function
+    Adjacent files to pull in:
+        - content/web-ui/frontend/base-component.js (boundProps mechanics, #patchBindings, auto-binding)
+        - content/web-ui/frontend/messages-box.js (content/counter/sentChars consumers)
+        - content/web-ui/frontend/clanker-app.js (content/sentChars writers, appendError, updateReasoning, onPrefill, setPerformanceTimings)
 ```
 Backlog tail end
 
