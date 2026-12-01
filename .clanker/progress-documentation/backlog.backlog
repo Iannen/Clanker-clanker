@@ -50,8 +50,6 @@ III. Bugs under investigation:
 
 Backlog tail, Selected item/items:
 
-3. ...
-
 Backlog tail end
 
 VI. finished stuffs
@@ -91,3 +89,40 @@ VI. finished stuffs
         - Stats line flips to final phase after the stream ends (same timing as today)
 
 
+```
+3. Move scroll-locking out of the stream callbacks into a delegated listener on messages-box
+    [x] 'content/web-ui/frontend/assistant-message.js': Dispatch a bubbling 'message-updated' event from updateContent and updateReasoning
+        - dispatch with bubbles: true so the event reaches the messages box
+        - no payload needed; the messages box only needs to know something changed
+    [x] 'content/web-ui/frontend/messages-box.js': Add a delegated 'message-updated' listener that calls scrollIfLocked()
+        - target: 'self', handler: () => this.scrollIfLocked()
+        - one listener on the messages box, not per assistant message
+    [x] 'content/web-ui/frontend/clanker-app.js': Remove the scrollIfLocked() calls from the onToken / onReasoning lambdas
+        - lambdas become single-expression arrows: (token) => assistantMsg.updateContent(token)
+        - lambdas still needed to preserve the receiver (this)
+
+4. Consolidate message selection into a single selectMsg(action) method
+    [x] 'content/web-ui/frontend/messages-box.js': Replace setSelected / selectPreviousMsg / selectNextMsg / selectMessage with selectMsg(action)
+        - action: 'first' | 'last' | 'prev' | 'next'
+        - switch on action inside the method; return boolean (moved or not)
+        - inline the apply-selection logic (deselect old, select new, focus, scrollIntoView)
+        - remove selectMessage entirely
+    [x] 'content/web-ui/frontend/messages-box.js': Update internal callers
+        - #handleKeydown: selectPreviousMsg() → selectMsg('prev'), selectNextMsg() → selectMsg('next')
+    [x] 'content/web-ui/frontend/clanker-app.js': Update external callers
+        - setSelected('focusFirst') → selectMsg('first')
+        - setSelected('focusLast') → selectMsg('last')
+
+5. Expose the selected message to clanker-app; remove passthrough methods from messages-box
+    [x] 'content/web-ui/frontend/messages-box.js': Add getSelectedMsg()
+        - returns this.#selectedMsg (or null)
+    [x] 'content/web-ui/frontend/messages-box.js': Remove passthrough methods
+        - getSelectedContent() — app reads selectedMsg.content directly
+        - toggleReasoning() / toggleContent() — app calls selectedMsg.toggleReasoning() / toggleContent() directly
+        - copySelected() — clipboard logic moves to clanker-app
+    [x] 'content/web-ui/frontend/clanker-app.js': Update callers
+        - #handleGlobalKeydown: toggleReasoning() → selectedMsg.toggleReasoning(); toggleContent() → selectedMsg.toggleContent()
+        - #copySelected: inline clipboard logic (navigator.clipboard.writeText, structured result)
+        - #ingestSelected: getSelectedContent() → selectedMsg.content
+        - guard: if no selected message, toast 'No message selected'
+```

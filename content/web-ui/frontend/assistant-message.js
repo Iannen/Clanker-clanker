@@ -83,6 +83,7 @@ class AssistantMessage extends BaseComponent {
             if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
             this.#contentStart = performance.now();
         }
+        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
     updateReasoning(token) {
@@ -91,6 +92,7 @@ class AssistantMessage extends BaseComponent {
         if (this.reasoning.length > 0 && prev.length === 0) {
             this.#reasoningStart = performance.now();
         }
+        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
     onPrefill(pp) {

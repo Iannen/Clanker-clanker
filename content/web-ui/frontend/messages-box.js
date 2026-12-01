@@ -29,8 +29,8 @@ class MessagesBox extends BaseComponent {
             event.stopPropagation();
             event.preventDefault();
             const moved = event.key === 'ArrowUp'
-                ? this.selectPreviousMsg()
-                : this.selectNextMsg();
+                ? this.selectMsg('prev')
+                : this.selectMsg('next');
             if (!moved) this.dispatchEvent(new CustomEvent('focus-input'));
             return;
         }
@@ -90,6 +90,7 @@ class MessagesBox extends BaseComponent {
         { target: 'self', event: 'focusin', handler: this.#handleUnlockScroll },
         { target: 'self', event: 'wheel', handler: this.#handleUnlockScroll },
         { target: 'self', event: 'scroll', handler: this.#handleScroll },
+        { target: 'self', event: 'message-updated', handler: () => this.scrollIfLocked() },
     ];
 
     #messages = [];
@@ -98,61 +99,33 @@ class MessagesBox extends BaseComponent {
 
     hasMessages() { return this.#messages.length > 0; }
 
-    setSelected(action) {
+    getSelectedMsg() { return this.#selectedMsg; }
+
+    selectMsg(action) {
         if (!this.hasMessages()) return false;
-        if (action === 'focusFirst') this.selectMessage(this.#messages[0]);
-        else if (action === 'focusLast') this.selectMessage(this.#messages.at(-1));
-        return true;
-    }
-
-    selectPreviousMsg() {
-        const pos = this.#messages.indexOf(this.#selectedMsg);
-        if (pos <= 0) return false;
-        this.selectMessage(this.#messages[pos - 1]);
-        return true;
-    }
-
-    selectNextMsg() {
-        const pos = this.#messages.indexOf(this.#selectedMsg);
-        if (pos >= this.#messages.length - 1) return false;
-        this.selectMessage(this.#messages[pos + 1]);
-        return true;
-    }
-
-    selectMessage(msg) {
+        let target;
+        if (action === 'first') {
+            target = this.#messages[0];
+        } else if (action === 'last') {
+            target = this.#messages.at(-1);
+        } else if (action === 'prev') {
+            const pos = this.#messages.indexOf(this.#selectedMsg);
+            if (pos <= 0) return false;
+            target = this.#messages[pos - 1];
+        } else if (action === 'next') {
+            const pos = this.#messages.indexOf(this.#selectedMsg);
+            if (pos >= this.#messages.length - 1) return false;
+            target = this.#messages[pos + 1];
+        } else {
+            return false;
+        }
         if (this.#selectedMsg) this.#selectedMsg.setSelected(false);
-        this.#selectedMsg = msg;
-        msg.setSelected(true);
-        msg.focus();
-        msg.scrollIntoView();
+        this.#selectedMsg = target;
+        target.setSelected(true);
+        target.focus();
+        target.scrollIntoView();
+        return true;
     }
-
-    getSelectedContent() {
-        if (!this.#selectedMsg) return null;
-        return this.#selectedMsg.content || null;
-    }
-
-    async copySelected() {
-        if (!this.#selectedMsg) return { success: false, reason: 'nothing-selected' };
-
-        const rawText = this.#selectedMsg.content;
-        if (!rawText) return { success: false, reason: 'empty-content' };
-
-        try {
-            await navigator.clipboard.writeText(rawText);
-            return { success: true, counter: this.#selectedMsg.counter ?? 0 };
-        } catch (error) {
-            return { success: false, reason: 'clipboard-error', error };
-        }
-    }
-
-    toggleReasoning() {
-        if (this.#selectedMsg && typeof this.#selectedMsg.toggleReasoning === 'function') {
-            this.#selectedMsg.toggleReasoning();
-        }
-    }
-
-    toggleContent() { if (this.#selectedMsg) this.#selectedMsg.toggleContent(); }
 
     setScrollLocked(locked = undefined) {
         if (locked === undefined) locked = !this.#scrollLocked;

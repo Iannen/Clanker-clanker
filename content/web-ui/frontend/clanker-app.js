@@ -54,13 +54,13 @@ class ClankerApp extends BaseComponent {
 
         if (event.ctrlKey && event.key === '1') {
             event.preventDefault();
-            this.messagesBox.toggleReasoning();
+            this.messagesBox.getSelectedMsg()?.toggleReasoning();
             return;
         }
 
         if (event.ctrlKey && event.key === '2') {
             event.preventDefault();
-            this.messagesBox.toggleContent();
+            this.messagesBox.getSelectedMsg()?.toggleContent();
             return;
         }
     };
@@ -89,9 +89,9 @@ class ClankerApp extends BaseComponent {
             }
             const detail = e.detail;
             if (detail === 'first') {
-                this.messagesBox.setSelected('focusFirst');
+                this.messagesBox.selectMsg('first');
             } else if (detail === 'last') {
-                this.messagesBox.setSelected('focusLast');
+                this.messagesBox.selectMsg('last');
             }
         } },
         { target: 'document', event: 'keydown', handler: this.#handleGlobalKeydown },
@@ -133,13 +133,15 @@ class ClankerApp extends BaseComponent {
     }
 
     async #copySelected() {
-        const result = await this.messagesBox.copySelected();
-
-        if (result.success) {
-            this.toast.show(`📋 Copied message #${result.counter + 1} (raw markdown)!`);
-        } else if (result.reason === 'no-messages') {
-            this.toast.show('No messages yet');
-        } else {
+        const msg = this.messagesBox.getSelectedMsg();
+        if (!msg || !msg.content) {
+            this.toast.show('No message selected');
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(msg.content);
+            this.toast.show(`📋 Copied message #${msg.counter + 1} (raw markdown)!`);
+        } catch (error) {
             this.toast.show('❌ Failed to copy to clipboard');
         }
     }
@@ -183,13 +185,13 @@ class ClankerApp extends BaseComponent {
     }
 
     async #ingestSelected() {
-        const content = this.messagesBox.getSelectedContent();
-        if (!content) {
-            this.toast.show('No message selected to ingest');
+        const msg = this.messagesBox.getSelectedMsg();
+        if (!msg || !msg.content) {
+            this.toast.show('No message selected');
             return;
         }
 
-        const data = await this.#ingestContent(content);
+        const data = await this.#ingestContent(msg.content);
         if (data?.expanded?.length) {
             await this.keyboardBar.expandPaths(data.expanded);
         }
@@ -211,14 +213,8 @@ class ClankerApp extends BaseComponent {
 
                 await apiClient.streamChatCompletion({
                     messages: fullHistory,
-                    onToken: (token) => {
-                        assistantMsg.updateContent(token);
-                        this.messagesBox.scrollIfLocked();
-                    },
-                    onReasoning: (reasoningToken) => {
-                        assistantMsg.updateReasoning(reasoningToken);
-                        this.messagesBox.scrollIfLocked();
-                    },
+                    onToken: (token) => assistantMsg.updateContent(token),
+                    onReasoning: (reasoningToken) => assistantMsg.updateReasoning(reasoningToken),
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),
                     onTimings: (t) => assistantMsg.setPerformanceTimings(t),
                 });
