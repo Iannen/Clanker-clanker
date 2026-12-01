@@ -36,7 +36,8 @@ class AssistantMessage extends BaseComponent {
 
     boundProps = {
         reasoning: { initial: '' },
-        content: { initial: '' },
+        prefillData: { initial: null },
+        timings: { initial: null },
         reasonContentExpand: { initial: false },
         messageContentExpand: { initial: true },
         reasoningIcon: { derive: () => this.reasonContentExpand ? '▼' : '▶' },
@@ -45,83 +46,79 @@ class AssistantMessage extends BaseComponent {
         contentLength: { derive: () => this.content?.length ?? 0 },
         reasoningHidden: { derive: () => !this.reasoning },
         contentHidden: { derive: () => !this.content },
-        renderedContent: { derive: () => {
-            this.#maybeAdvancePhase();
-            return this.content ? renderMarkdown(this.content) : '';
-        } },
-        
-        /*
-        renderedContent: { derive: () => renderMarkdown(this.content) },
-         */
+        renderedContent: { derive: () => this.content ? renderMarkdown(this.content) : '' },
         statsLine: { derive: () => this.#buildStatsLine() },
+        phase: { derive: () => this.#derivePhase() },
+        charsPerToken: { derive: () => this.#deriveCharsPerToken() },
     };
 
-    #timings = null;
-    #phase = null;
-    #charsPerToken = null;
-    #prefillStart = null;
-    #prefillData = null;
+    #content = '';
     #reasoningStart = null;
     #reasoningEnd = null;
     #contentStart = null;
+
+    get content() { return this.#content; }
+    set content(v) {
+        const prev = this.#content;
+        this.#content = String(v ?? '');
+        if (this.#content.length > 0 && prev.length === 0) {
+            if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
+            this.#contentStart = performance.now();
+        }
+        if (this.connected) this.syncBindings();
+    }
+
+    #derivePhase() {
+        if (this.timings) return 'final';
+        if (this.content.length > 0) return 'content';
+        if (this.reasoning.length > 0) return 'reasoning';
+        if (this.prefillData) return 'prefill';
+        return null;
+    }
+
+    #deriveCharsPerToken() {
+        if (this.sentChars > 0 && this.prefillData?.total > 0) {
+            return this.sentChars / this.prefillData.total;
+        }
+        return null;
+    }
 
     toggleReasoning() { this.reasonContentExpand = !this.reasonContentExpand; }
 
     toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
 
     updateReasoning(text) {
+        const prev = this.reasoning;
         this.reasoning = String(text ?? '');
-        if (this.initialized) {
-            this.#maybeAdvancePhase();
+        if (this.reasoning.length > 0 && prev.length === 0) {
+            this.#reasoningStart = performance.now();
         }
     }
 
     onPrefill(pp) {
-        if (this.#phase === null) {
-            this.#phase = 'prefill';
-            this.#prefillStart = performance.now();
-            if (this.sentChars > 0 && pp.total > 0) {
-                this.#charsPerToken = this.sentChars / pp.total;
-            }
-        }
-
-        this.#prefillData = pp;
-        this.syncBindings();
-    }
-
-    #maybeAdvancePhase() {
-        if (this.#phase === 'final') return;
-
-        if (this.#phase === 'prefill' && this.reasoning.length > 0) {
-            this.#phase = 'reasoning';
-            this.#reasoningStart = performance.now();
-        }
-
-        if (this.#phase === 'reasoning' && this.content.length > 0) {
-            this.#reasoningEnd = performance.now();
-            this.#phase = 'content';
-            this.#contentStart = performance.now();
-        }
+        this.prefillData = pp;
     }
 
     setPerformanceTimings(timings) {
-        this.#timings = timings;
-        this.#phase = 'final';
-        if (this.initialized) this.syncBindings();
+        this.timings = timings;
     }
 
     #buildStatsLine() {
         const parts = [];
+        const phase = this.phase;
+        const charsPerToken = this.charsPerToken;
+        const prefillData = this.prefillData;
+        const timings = this.timings;
 
-        if (this.#prefillData) {
-            const pd = this.#prefillData;
-            if (this.#phase === 'final' && this.#timings) {
-                const t = this.#timings;
+        if (prefillData) {
+            const pd = prefillData;
+            if (phase === 'final' && timings) {
+                const t = timings;
                 parts.push(`Prefill: ${t.prompt_n} tok · ${Number(t.prompt_per_second).toFixed(2)} tok/s`);
                 if (t.cache_n != null && t.prompt_n > 0) {
                     parts.push(`cache: ${Math.round((t.cache_n / t.prompt_n) * 100)}%`);
                 }
-            } else if (this.#phase === 'prefill') {
+            } else if (phase === 'prefill') {
                 const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
                 const pct = pd.total > 0 ? Math.round((pd.processed / pd.total) * 100) : 0;
                 let tps = '';
@@ -141,8 +138,8 @@ class AssistantMessage extends BaseComponent {
             }
         }
 
-        if (this.#phase === 'final' && this.#timings) {
-            const t = this.#timings;
+        if (phase === 'final' && timings) {
+            const t = timings;
             const totalGen = this.reasoning.length + this.content.length;
             if (t.predicted_n > 0 && totalGen > 0) {
                 const rTok = Math.round(t.predicted_n * (this.reasoning.length / totalGen));
@@ -155,26 +152,26 @@ class AssistantMessage extends BaseComponent {
                 const mtpPct = Math.round((t.draft_n_accepted / t.draft_n) * 100);
                 parts.push(`mtp ${mtpPct}%`);
             }
-        } else if (this.#phase === 'reasoning' || (this.#phase === 'content' && this.reasoning.length > 0)) {
-            if (this.#phase === 'reasoning') {
+        } else if (phase === 'reasoning' || (phase === 'content' && this.reasoning.length > 0)) {
+            if (phase === 'reasoning') {
                 const elapsed = ((performance.now() - this.#reasoningStart) / 1000).toFixed(1);
-                const estTok = this.#charsPerToken
-                    ? `~${Math.round(this.reasoning.length / this.#charsPerToken)} tok`
+                const estTok = charsPerToken
+                    ? `~${Math.round(this.reasoning.length / charsPerToken)} tok`
                     : `~${this.reasoning.length} chars`;
                 parts.push(`Reasoning: ${estTok} (${this.reasoning.length} chars) · ${elapsed}s`);
             } else {
                 const rElapsed = ((this.#reasoningEnd - this.#reasoningStart) / 1000).toFixed(1);
-                const rTok = this.#charsPerToken
-                    ? `~${Math.round(this.reasoning.length / this.#charsPerToken)}`
+                const rTok = charsPerToken
+                    ? `~${Math.round(this.reasoning.length / charsPerToken)}`
                     : this.reasoning.length;
                 parts.push(`Reasoning: ~${rTok} tok · ${rElapsed}s`);
             }
         }
 
-        if (this.#phase === 'content') {
+        if (phase === 'content') {
             const elapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-            const estTok = this.#charsPerToken
-                ? `~${Math.round(this.content.length / this.#charsPerToken)}`
+            const estTok = charsPerToken
+                ? `~${Math.round(this.content.length / charsPerToken)}`
                 : `~${this.content.length} chars`;
             parts.push(`Content: ${estTok} (${this.content.length} chars) · ${elapsed}s`);
         }
