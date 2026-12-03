@@ -64,7 +64,7 @@ class TestPromptContentShaper(unittest.TestCase):
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^middle", up_to=None)
         file = e.File(name="t.output-template", truncation_spec=spec)
         result = self.shaper.process(content, file)
-        self.assertEqual(result, "middle\n</file>")
+        self.assertEqual(result, "</file>")
 
     def test_up_to_on_template(self):
         content = "§file, open, start§\nmiddle\n§file, close§"
@@ -72,3 +72,10 @@ class TestPromptContentShaper(unittest.TestCase):
         file = e.File(name="t.output-template", truncation_spec=spec)
         result = self.shaper.process(content, file)
         self.assertEqual(result, '<file path="start">')
+
+    def test_from_line_and_up_to_strictly_between(self):
+        content = "§file, open, start§\nmiddle\nend\n§file, close§"
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^middle", up_to=r"^</file>")
+        file = e.File(name="t.output-template", truncation_spec=spec)
+        result = self.shaper.process(content, file)
+        self.assertEqual(result, "end")

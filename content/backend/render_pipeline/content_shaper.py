@@ -43,7 +43,7 @@ class PromptContentShaper:
         if spec.from_line:
             idx = self._find_match_idx(lines, spec.from_line)
             if idx is not None:
-                lines = lines[idx:]
+                lines = lines[idx + 1:]
 
         if spec.up_to:
             idx = self._find_match_idx(lines, spec.up_to)

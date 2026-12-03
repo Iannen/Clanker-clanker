@@ -49,9 +49,57 @@ III. Bugs under investigation:
 
 
 Backlog tail, Selected item/items:
-lets change the multidoc resolvers to / from line functionality to not include the from line 
-so it gets the content in between the two marker lines
 
+1. Exclude from/up_to marker lines in multidoc truncation
+    [x] 'content/backend/render_pipeline/content_shaper.py': Change apply_truncation so the from_line match is not included in the output
+        - When spec.from_line matches, slice lines starting at idx + 1 instead of idx
+        - Keep up_to line excluded (already the behavior)
+        - Result is content strictly between the two marker lines
+
+2. Backend: ingest endpoint accepts domain, prompt, and content
+    [x] 'content/backend/controller.py': Update /api/ingest to accept { domain, prompt, content }
+        - If domain and prompt are present, deserialize them into entities via the ingestion service (same pattern as /api/render-prompt) and pass them to the service for document_edit resolution
+        - Surface document_edit errors to the frontend in the same style as existing ingestion errors
+    [x] 'content/backend/asset_ingestion/ingestion_service.py': Extend apply_file_changes signature
+        - apply_file_changes(raw_text, domain=None, prompt=None) — optional, matching the frontend's "null when nothing is selected" behavior
+        - Pass domain/prompt through to document_edit resolution
+
+3. Frontend: ingest request always carries domain, prompt, and content
+    [x] 'content/web-ui/frontend/api-client.js': Update ingestFileChanges to always send { domain, prompt, content }
+        - domain and prompt are null when nothing is selected
+        - content is the assistant reply / selected message content as before
+    [x] 'content/web-ui/frontend/clanker-app.js': Pass domain and prompt through the ingest flow
+        - Carry the selected domain/prompt (or null) alongside content in both #ingestSelected and #generateResponse paths
+
+4. Add document_edit tag for targeted file rewrites
+    [x] 'content/backend/asset_ingestion/ingestion_parser.py': Parse <document_edit name="..."> blocks
+        - New tag shape: <document_edit name="backlog.backlog">...</document_edit>
+        - Follow the existing create/update tag pattern (scan for close tag, finalize content)
+        - Add document_edits: list[tuple[str, str]] (name, content) to IngestionParseResult
+    [x] 'content/backend/asset_ingestion/ingestion_service.py': Handle document_edit work orders
+        - Resolve the target file by name via the domain/prompt context (MultiDocResolver files only)
+        - Read the full file content
+        - Apply the file's truncation spec to get the isolated piece
+        - Require the isolated piece to be non-empty and occur exactly once in the file — else error
+        - Do a text replacement of the isolated piece with the new content
+        - Markers remain in the file (they are not part of the replaced text)
+        - No special handling for tail_lines or other spec particulars — apply the spec as-is
+        - Add document_edits: list[str] (names of documents successfully edited) and document_edit_errors: list[str] to IngestApplyResult
+        - Validate document_edit work orders against the same all-or-nothing pre-flight as creates/updates/deletes
+        - Missing/ambiguous target or uniqueness-guard failure → document_edit_errors, no disk ops
+
+5. Expand test coverage
+    [x] 'content/test/render/render_contentshaper_tests.py': Update truncation tests for from_line exclusion
+        - Update existing from_line expectations (from line now excluded)
+        - Add test for content strictly between from_line and up_to
+    [x] 'content/test/ingestion/code_ingestion_parser_tests.py': Add document_edit parser tests
+        - Parse <document_edit name="..."> blocks into work orders
+        - Close-tag scanning, content finalization, malformed/unclosed blocks
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Add document_edit service tests
+        - Uniqueness guard: exactly one occurrence required, else error
+        - Empty isolated piece rejected
+        - Markers remain in the file after replacement
+        - Happy path: creates/updates/deletes applied, expanded returned
 Backlog tail end
 
 VI. finished stuffs

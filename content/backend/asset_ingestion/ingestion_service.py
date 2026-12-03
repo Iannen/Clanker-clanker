@@ -1,6 +1,7 @@
 from backend.stdlib import dataclass, StrEnum
 from backend.core import entities as e
 from backend.core import engine_deps as d
+from backend.render_pipeline.content_shaper import PromptContentShaper
 
 from . import ErrorCollector, ItemClassifier, Assembler, ClassificationResult
 from .ingestion_parser import IngestionParser
@@ -11,6 +12,9 @@ from .extractors.map_extractor2 import Numap
 class IngestionServiceImpl(d.IngestionService):
     files: d.DiskPort
     cfg_ingestor: d.ConfigParserPort
+
+    def __post_init__(self) -> None:
+        self.shaper = PromptContentShaper()
 
     def _get_asset_pack(self, token: str, roots: list[str] | None = None) -> e.AssetPack | d.Missing:
         try: return e.AssetPack(token, self.files.get_dir_manifest(token, roots))
@@ -67,7 +71,7 @@ class IngestionServiceImpl(d.IngestionService):
             self.files.copy_file(from_path=from_path, to_path=to_path)
         return self.get_runtime_config()
 
-    def apply_file_changes(self, raw_text: str) -> d.IngestApplyResult:
+    def apply_file_changes(self, raw_text: str, domain: e.Domain | None = None, prompt: e.Prompt | None = None) -> d.IngestApplyResult:
         parsed = IngestionParser().parse(raw_text)
 
         # Pre-flight: reject on parse errors
@@ -77,6 +81,7 @@ class IngestionServiceImpl(d.IngestionService):
                 missing_paths=[], unexpected_paths=[],
                 parse_errors=list(parsed.errors),
                 expanded=list(parsed.expanded),
+                document_edits=[], document_edit_errors=[],
             )
 
         # Pre-flight: create paths must NOT exist
@@ -106,19 +111,45 @@ class IngestionServiceImpl(d.IngestionService):
             except d.NoSuchFile:
                 missing_paths.append(path)
 
-        if unexpected_paths or missing_paths:
+        # Pre-flight: document_edit work orders
+        document_edit_errors: list[str] = []
+        resolved_edits: list[tuple[str, str, e.File, str, str]] = []
+        for name, content in parsed.document_edits:
+            err, file_obj = self._resolve_document_edit(name, domain, prompt)
+            if err is not None:
+                document_edit_errors.append(err)
+                continue
+            try:
+                raw = self.files.get_file_contents(file_obj.path)
+            except Exception as ex:
+                document_edit_errors.append(f"Document edit '{name}': cannot read file: {ex}")
+                continue
+            isolated = self.shaper.apply_truncation(raw, file_obj.truncation_spec)
+            if not isolated:
+                document_edit_errors.append(f"Document edit '{name}': isolated piece is empty")
+                continue
+            count = raw.count(isolated)
+            if count != 1:
+                document_edit_errors.append(f"Document edit '{name}': isolated piece occurs {count} times (expected exactly 1)")
+                continue
+            resolved_edits.append((name, content, file_obj, raw, isolated))
+
+        if unexpected_paths or missing_paths or document_edit_errors:
             return d.IngestApplyResult(
                 created=[], updated=[], deleted=[],
                 missing_paths=missing_paths,
                 unexpected_paths=unexpected_paths,
                 parse_errors=[],
                 expanded=list(parsed.expanded),
+                document_edits=[],
+                document_edit_errors=document_edit_errors,
             )
 
         # All checks passed – perform disk operations
         created: list[str] = []
         updated: list[str] = []
         deleted: list[str] = []
+        document_edits_done: list[str] = []
 
         for path, content in parsed.creates:
             tokenized = self._prefix_path(path)
@@ -144,11 +175,40 @@ class IngestionServiceImpl(d.IngestionService):
             except Exception as ex:
                 raise RuntimeError(f"Delete failed for {path}: {ex}") from ex
 
+        for name, content, file_obj, raw, isolated in resolved_edits:
+            new_content = raw.replace(isolated, content, 1)
+            try:
+                self.files.write_file(file_obj.path, new_content)
+                document_edits_done.append(name)
+            except Exception as ex:
+                raise RuntimeError(f"Document edit failed for {name}: {ex}") from ex
+
         return d.IngestApplyResult(
             created=created, updated=updated, deleted=deleted,
             missing_paths=[], unexpected_paths=[], parse_errors=[],
             expanded=list(parsed.expanded),
+            document_edits=document_edits_done,
+            document_edit_errors=[],
         )
+
+    def _resolve_document_edit(self, name: str, domain: e.Domain | None, prompt: e.Prompt | None):
+        if domain is None or prompt is None:
+            return f"Document edit '{name}': no domain/prompt context", None
+        resolvers: list[e.Resolver] = []
+        if prompt.render.inherit_domain:
+            resolvers.extend(domain.resolvers)
+        resolvers.extend(prompt.render.resolvers)
+        matches: list[e.File] = []
+        for res in resolvers:
+            if isinstance(res, e.MultiDocResolver):
+                for f in res.files.files:
+                    if f.name == name:
+                        matches.append(f)
+        if not matches:
+            return f"Document edit '{name}': no matching MultiDocResolver file", None
+        if len(matches) > 1:
+            return f"Document edit '{name}': ambiguous target ({len(matches)} matches)", None
+        return None, matches[0]
 
     def deserialize_domain_prompt(self, data: dict) -> tuple[e.Domain, e.Prompt]:
         if not isinstance(data, dict):

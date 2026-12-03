@@ -11,6 +11,7 @@ class IngestionParseResult:
     deletes: list[str]
     errors: list[str]
     expanded: list[str] = field(default_factory=list)
+    document_edits: list[tuple[str, str]] = field(default_factory=list)
 
 
 # Known-verb tags. Any other <...> text is content, not an error.
@@ -19,15 +20,16 @@ _TAG_RE = re.compile(
     "|(?P<create_open><create\\s+path=\"(?P<create_path>.+?)\"\\s*>)"
     "|(?P<update_open><update\\s+path=\"(?P<update_path>.+?)\"\\s*>)"
     "|(?P<delete_open><delete\\s+path=\"(?P<delete_path>.+?)\"\\s*/>)"
+    "|(?P<document_edit_open><document_edit\\s+name=\"(?P<document_edit_name>.+?)\"\\s*>)"
 )
 
-_KNOWN_VERB_RE = re.compile(r"<(create|update|delete|show)")
+_KNOWN_VERB_RE = re.compile(r"<(create|update|delete|show|document_edit)")
 
 _CLOSE_RE = re.compile(
     "^(?:"
     + "|".join(
         f"(?P<{v}_close>{re.escape(e.Delims.close(v))})"
-        for v in ("create", "update")
+        for v in ("create", "update", "document_edit")
     )
     + ")$"
 )
@@ -60,6 +62,7 @@ class IngestionParser:
         updates: list[tuple[str, str]] = []
         deletes: list[str] = []
         expanded: list[str] = []
+        document_edits: list[tuple[str, str]] = []
         errors: list[str] = []
 
         i = 0
@@ -83,10 +86,14 @@ class IngestionParser:
                     action = "create"
                     path = m.group("create_path").strip()
                     close_group = "create_close"
-                else:
+                elif m.group("update_open") is not None:
                     action = "update"
                     path = m.group("update_path").strip()
                     close_group = "update_close"
+                else:
+                    action = "document_edit"
+                    path = m.group("document_edit_name").strip()
+                    close_group = "document_edit_close"
 
                 # Scan forward for the matching closing bookend.
                 # The close tag terminates the block only when it is the
@@ -113,8 +120,10 @@ class IngestionParser:
                 else:
                     if action == "create":
                         creates.append((path, content))
-                    else:
+                    elif action == "update":
                         updates.append((path, content))
+                    else:
+                        document_edits.append((path, content))
                 i = j + 1
                 continue
 
@@ -132,6 +141,7 @@ class IngestionParser:
             deletes=deletes,
             errors=errors,
             expanded=expanded,
+            document_edits=document_edits,
         )
 
     @staticmethod

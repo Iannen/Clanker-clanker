@@ -58,11 +58,18 @@ class ClankController:
     @POST("/api/ingest")
     def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
         try:
-            result = self.ingestion.apply_file_changes(body["content"])
+            content = body["content"]
+            domain = None
+            prompt = None
+            if body.get("domain") is not None and body.get("prompt") is not None:
+                domain, prompt = self.ingestion.deserialize_domain_prompt({"domain": body["domain"], "prompt": body["prompt"]})
+            result = self.ingestion.apply_file_changes(content, domain=domain, prompt=prompt)
+        except ValueError as ex:
+            return (400, "text/plain", str(ex))
         except Exception as ex:
             return (500, "text/plain", f"Ingest failed: {ex}")
 
-        has_errors = bool(result.missing_paths or result.unexpected_paths or result.parse_errors)
+        has_errors = bool(result.missing_paths or result.unexpected_paths or result.parse_errors or result.document_edit_errors)
         status = 400 if has_errors else 200
         return (status, "application/json", asdict(result))
 

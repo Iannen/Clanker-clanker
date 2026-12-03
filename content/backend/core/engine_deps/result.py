@@ -1,4 +1,3 @@
-
 from backend.stdlib import dataclass, ABC, abstractmethod, Any, Field, StrEnum
 from dataclasses import field
 from backend.core import entities as e
@@ -75,6 +74,8 @@ class IngestApplyResult:
     unexpected_paths: list[str]
     parse_errors: list[str]
     expanded: list[str] = field(default_factory=list)
+    document_edits: list[str] = field(default_factory=list)
+    document_edit_errors: list[str] = field(default_factory=list)
 
 
 class IngestionService(ABC):

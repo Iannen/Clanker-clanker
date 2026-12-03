@@ -38,6 +38,39 @@ class MockDiskPort(d.DiskPort):
         return set()
 
 
+class ContentDiskPort(d.DiskPort):
+    def __init__(self, contents: dict[str, str]):
+        self._contents = contents
+        self._writes: list[tuple[str, str]] = []
+
+    def get_file_contents(self, tokenized_path: str) -> str:
+        if tokenized_path in self._contents:
+            return self._contents[tokenized_path]
+        raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
+
+    def create_dir(self, tokenized_path: str) -> None:
+        pass
+
+    def copy_file(self, from_path: str, to_path: str) -> None:
+        pass
+
+    def write_file(self, tokenized_path: str, content: str) -> None:
+        self._writes.append((tokenized_path, content))
+        self._contents[tokenized_path] = content
+
+    def delete_file(self, tokenized_path: str) -> None:
+        pass
+
+    def is_cwd_script_dir(self) -> bool:
+        return False
+
+    def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
+        return set()
+
+    def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
+        return set()
+
+
 class StubConfigParserPort(d.ConfigParserPort):
     def get_as_dict(self, raw_text: str) -> dict:
         return {}
@@ -63,6 +96,14 @@ def _delete_tag(path: str) -> str:
     return e.Delims.self_close("delete", path)
 
 
+def _document_edit_open(name: str) -> str:
+    return f'<document_edit name="{name}">'
+
+
+def _document_edit_close() -> str:
+    return '</document_edit>'
+
+
 class TestIngestionServiceRejection(unittest.TestCase):
 
     def setUp(self):
@@ -70,9 +111,9 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
 
     def _assert_all_or_nothing(self, result: d.IngestApplyResult) -> None:
-        error_lists = [result.parse_errors, result.missing_paths, result.unexpected_paths]
+        error_lists = [result.parse_errors, result.missing_paths, result.unexpected_paths, result.document_edit_errors]
         has_errors = any(len(l) > 0 for l in error_lists)
-        happy_lists = [result.created, result.updated, result.deleted]
+        happy_lists = [result.created, result.updated, result.deleted, result.document_edits]
 
         if has_errors:
             for l in happy_lists:
@@ -82,13 +123,11 @@ class TestIngestionServiceRejection(unittest.TestCase):
                 self.assertEqual(l, [], "Error list should be empty when no errors")
 
     def test_reject_parse_error(self):
-        """Subtask 1: unclosed <create> bookend -> parse_errors, no disk ops."""
         raw = "\n".join([
             _create_open("src/foo.py"),
             "```python",
             "x = 1",
             "```",
-            # no matching closing tag
         ])
         result = self.service.apply_file_changes(raw)
 
@@ -103,7 +142,6 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.unexpected_paths, [])
 
     def test_reject_create_on_existing_path(self):
-        """Subtask 2: create a file that already exists -> unexpected_paths, no disk ops."""
         tokenized = "<PUD>/src/calculator.py"
         self.files = MockDiskPort(existing_paths={tokenized})
         self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
@@ -126,7 +164,6 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.missing_paths, [])
 
     def test_reject_update_on_missing_path(self):
-        """Subtask 3: update a file that does not exist -> missing_paths, no disk ops."""
         raw = "\n".join([
             _update_open("src/ghost.py"),
             "```python",
@@ -145,7 +182,6 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.unexpected_paths, [])
 
     def test_reject_delete_on_missing_path(self):
-        """Subtask 4: delete a file that does not exist -> missing_paths, no disk ops."""
         raw = _delete_tag("src/phantom.py")
         result = self.service.apply_file_changes(raw)
 
@@ -159,7 +195,6 @@ class TestIngestionServiceRejection(unittest.TestCase):
 
 
 class TestIngestionServiceProseAdjacency(unittest.TestCase):
-    """Previously-silent drops now surface as expanded/error rather than vanishing."""
 
     def setUp(self):
         self.files = MockDiskPort()
@@ -200,3 +235,125 @@ class TestIngestionServiceProseAdjacency(unittest.TestCase):
         self.assertIn("create", result.parse_errors[0])
         self.assertEqual(result.created, [])
         self.assertEqual(result.expanded, [])
+
+
+class TestDocumentEditService(unittest.TestCase):
+
+    def _make_domain_prompt(self, file_obj):
+        filelist = e.Filelist(name="fl", files=[file_obj])
+        resolver = e.MultiDocResolver(anchor="docs", files=filelist)
+        prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
+        domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
+        return domain, prompt
+
+    def test_happy_path(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "line1\nmarker\nold\nmarker\nend"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker")
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = "\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close(),
+        ])
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edit_errors, [])
+        self.assertEqual(result.created, [])
+        self.assertEqual(result.updated, [])
+        self.assertEqual(result.deleted, [])
+        self.assertEqual(files._contents[path], "line1\nmarker\nnew content\nmarker\nend")
+
+    def test_markers_remain(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "start\nmarker\nold\nmarker\nend"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker")
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = "\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close(),
+        ])
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertIn("marker", files._contents[path])
+
+    def test_uniqueness_guard_fails(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "a\nb\nc\nd"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None)
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = "\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close(),
+        ])
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.document_edit_errors), 1)
+        self.assertIn("occurs", result.document_edit_errors[0])
+
+    def test_empty_isolated_piece_rejected(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: ""})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None)
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = "\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close(),
+        ])
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.document_edit_errors), 1)
+        self.assertIn("empty", result.document_edit_errors[0])
+
+    def test_missing_target_errors(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "content"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None)
+        file_obj = e.File(name="other.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = "\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close(),
+        ])
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.document_edit_errors), 1)
+        self.assertIn("no matching", result.document_edit_errors[0])
+
+    def test_no_domain_prompt_errors(self):
+        files = ContentDiskPort({"<PUD>/.clanker/progress-documentation/backlog.backlog": "content"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+
+        raw = "\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close(),
+        ])
+        result = service.apply_file_changes(raw)
+
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.document_edit_errors), 1)
+        self.assertIn("no domain/prompt context", result.document_edit_errors[0])

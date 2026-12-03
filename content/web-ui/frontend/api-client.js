@@ -29,13 +29,13 @@ export class ApiClient {
         });
     }
 
-    async ingestFileChanges(content) {
+    async ingestFileChanges(content, domain = null, prompt = null) {
         const response = await fetch('/api/ingest', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ content })
+            body: JSON.stringify({ domain, prompt, content })
         });
 
         const data = await response.json().catch(() => null);
