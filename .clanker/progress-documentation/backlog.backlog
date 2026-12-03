@@ -49,80 +49,9 @@ III. Bugs under investigation:
 
 
 Backlog tail, Selected item/items:
+lets change the multidoc resolvers to / from line functionality to not include the from line 
+so it gets the content in between the two marker lines
 
 Backlog tail end
 
 VI. finished stuffs
-
-1. Move token accumulation from the API into assistant-message
-    [x] 'content/web-ui/frontend/api-client.js': Stop accumulating content/reasoning; emit raw tokens
-        - Remove fullResponse/fullReasoning accumulation
-        - onToken(token) / onReasoning(reasoningToken) — raw token only
-        - Return { timings } instead of { content, timings }
-        - toDeltaString stays as-is
-    [x] 'content/web-ui/frontend/assistant-message.js': Accumulate tokens in the component
-        - updateContent(token): append instead of replace
-        - updateReasoning(token): append instead of replace
-        - Keep empty→non-empty transitions (#contentStart, #reasoningStart, #reasoningEnd) keyed off prev.length === 0
-        - Everything else unchanged (phase, stats, renderedContent, appendError)
-    [x] 'content/web-ui/frontend/clanker-app.js': Pass raw tokens through the wrappers
-        - onToken: (token) => { assistantMsg.updateContent(token); this.messagesBox.scrollIfLocked(); }
-        - onReasoning: (reasoningToken) => { assistantMsg.updateReasoning(reasoningToken); this.messagesBox.scrollIfLocked(); }
-        - onPrefill unchanged
-        - result.timings still used; result.content no longer exists (nothing consumes it)
-        - Ingestion still reads assistantMsg.content — unchanged
-
-2. Pass timings via callback instead of return value 
-    [x] 'content/web-ui/frontend/api-client.js': Fire onTimings callback at end of stream
-        - Add onTimings to the options object (required, not optional) 
-        - Keep timings in scope during the loop; overwrite on each arrival (last wins)
-        - After the loop, if timings is set, call onTimings(timings) — no guard
-        - Return nothing 
-        - Drop the ?. / typeof guards on onToken, onReasoning, onPrefill, onTimings — all required
-        - toDeltaString unchanged 
-    [x] 'content/web-ui/frontend/clanker-app.js': Pass onTimings through the wrapper
-        - onTimings: (t) => assistantMsg.setPerformanceTimings(t) 
-        - Remove result.timings consumption; result no longer exists
-        - Ingestion still reads assistantMsg.content — unchanged 
-    [x] 'content/web-ui/frontend/assistant-message.js': No changes needed
-        - setPerformanceTimings already exists; called via the callback
-        - Stats line flips to final phase after the stream ends (same timing as today)
-
-
-```
-3. Move scroll-locking out of the stream callbacks into a delegated listener on messages-box
-    [x] 'content/web-ui/frontend/assistant-message.js': Dispatch a bubbling 'message-updated' event from updateContent and updateReasoning
-        - dispatch with bubbles: true so the event reaches the messages box
-        - no payload needed; the messages box only needs to know something changed
-    [x] 'content/web-ui/frontend/messages-box.js': Add a delegated 'message-updated' listener that calls scrollIfLocked()
-        - target: 'self', handler: () => this.scrollIfLocked()
-        - one listener on the messages box, not per assistant message
-    [x] 'content/web-ui/frontend/clanker-app.js': Remove the scrollIfLocked() calls from the onToken / onReasoning lambdas
-        - lambdas become single-expression arrows: (token) => assistantMsg.updateContent(token)
-        - lambdas still needed to preserve the receiver (this)
-
-4. Consolidate message selection into a single selectMsg(action) method
-    [x] 'content/web-ui/frontend/messages-box.js': Replace setSelected / selectPreviousMsg / selectNextMsg / selectMessage with selectMsg(action)
-        - action: 'first' | 'last' | 'prev' | 'next'
-        - switch on action inside the method; return boolean (moved or not)
-        - inline the apply-selection logic (deselect old, select new, focus, scrollIntoView)
-        - remove selectMessage entirely
-    [x] 'content/web-ui/frontend/messages-box.js': Update internal callers
-        - #handleKeydown: selectPreviousMsg() → selectMsg('prev'), selectNextMsg() → selectMsg('next')
-    [x] 'content/web-ui/frontend/clanker-app.js': Update external callers
-        - setSelected('focusFirst') → selectMsg('first')
-        - setSelected('focusLast') → selectMsg('last')
-
-5. Expose the selected message to clanker-app; remove passthrough methods from messages-box
-    [x] 'content/web-ui/frontend/messages-box.js': Add getSelectedMsg()
-        - returns this.#selectedMsg (or null)
-    [x] 'content/web-ui/frontend/messages-box.js': Remove passthrough methods
-        - getSelectedContent() — app reads selectedMsg.content directly
-        - toggleReasoning() / toggleContent() — app calls selectedMsg.toggleReasoning() / toggleContent() directly
-        - copySelected() — clipboard logic moves to clanker-app
-    [x] 'content/web-ui/frontend/clanker-app.js': Update callers
-        - #handleGlobalKeydown: toggleReasoning() → selectedMsg.toggleReasoning(); toggleContent() → selectedMsg.toggleContent()
-        - #copySelected: inline clipboard logic (navigator.clipboard.writeText, structured result)
-        - #ingestSelected: getSelectedContent() → selectedMsg.content
-        - guard: if no selected message, toast 'No message selected'
-```

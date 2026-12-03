@@ -2175,3 +2175,26 @@ CCXXXXVI: ASSISTANT MESSAGE FOOTER ALWAYS VISIBLE
     - Remove the hidden:statsHidden binding from the footer element
     - Delete the unused statsHidden derive
     Reflection: As-of-now we don't have any text to display to user before first data — but that will come
+
+CCXXXXVII: STREAM HANDLING CONSOLIDATION
+    Purpose: Move token accumulation, timings delivery, and scroll-locking out of the API client and into the components, so the stream layer stays a thin transport and the UI owns its own state
+    - Raw tokens emitted via onToken/onReasoning; no accumulation in api-client
+    - Timings delivered via onTimings callback after the stream ends; no return value
+    - Scroll-locking delegated to a single message-updated listener on messages-box
+    Actions: Move token accumulation from the API into assistant-message; pass timings via callback instead of return value; move scroll-locking out of the stream callbacks into a delegated listener on messages-box
+    - assistant-message dispatches bubbling message-updated from updateContent/updateReasoning
+    - messages-box adds one delegated message-updated listener calling scrollIfLocked()
+    - clanker-app lambdas become single-expression arrows
+    Reflection: The API client is now a pure transport layer; the component owns accumulation, phase derivation, and scroll behavior
+    - Trade-off: onToken/onReasoning/onPrefill/onTimings are still destructured with a default {}, so "required" isn't enforced — a small gap worth noting
+
+CCXXXXVIII: MESSAGE SELECTION CONSOLIDATION
+    Purpose: Debloat the message-selection surface — collapse multiple selection methods and passthrough methods into a single selectMsg(action) and a single getSelectedMsg(), so the app reads state directly instead of through indirection
+    - selectMsg(action) with first/last/prev/next; boolean return; inline apply-selection logic
+    - getSelectedMsg() added; passthrough methods (getSelectedContent, toggleReasoning/toggleContent, copySelected) removed
+    - clanker-app reads selectedMsg.content and calls toggleReasoning/toggleContent directly
+    Actions: Consolidate message selection into a single selectMsg(action) method; expose the selected message to clanker-app; remove passthrough methods from messages-box
+    - Internal callers updated (#handleKeydown); external callers updated (clanker-app)
+    - Clipboard logic inlined into clanker-app (#copySelected)
+    Reflection: Selection is now a single method with a single source of truth; the app no longer needs passthrough methods
+    - Trade-off: messages-box is now a thinner container; selection state is owned by the box but consumed directly by the app
