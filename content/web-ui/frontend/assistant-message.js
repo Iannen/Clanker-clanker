@@ -76,21 +76,23 @@ class AssistantMessage extends BaseComponent {
 
     toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
 
-    updateContent(fullText) {
+    updateContent(token) {
         const prev = this.content;
-        this.content = String(fullText ?? '');
+        this.content = (this.content ?? '') + String(token ?? '');
         if (this.content.length > 0 && prev.length === 0) {
             if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
             this.#contentStart = performance.now();
         }
+        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
-    updateReasoning(reasoningText) {
+    updateReasoning(token) {
         const prev = this.reasoning;
-        this.reasoning = String(reasoningText ?? '');
+        this.reasoning = (this.reasoning ?? '') + String(token ?? '');
         if (this.reasoning.length > 0 && prev.length === 0) {
             this.#reasoningStart = performance.now();
         }
+        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
     onPrefill(pp) {

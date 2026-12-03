@@ -49,6 +49,9 @@ III. Bugs under investigation:
 
 
 Backlog tail, Selected item/items:
+lets change the multidoc resolvers to / from line functionality to not include the from line 
+so it gets the content in between the two marker lines
+
 Backlog tail end
 
 VI. finished stuffs

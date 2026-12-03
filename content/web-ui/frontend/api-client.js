@@ -52,7 +52,7 @@ export class ApiClient {
         return this.#post(paths[mode]);
     }
 
-    async streamChatCompletion({ messages, max_tokens, onToken, onReasoning, onPrefill } = {}) {
+    async streamChatCompletion({ messages, max_tokens, onToken, onReasoning, onPrefill, onTimings } = {}) {
         const response = await fetch('/v1/chat/completions', {
             method: 'POST',
             headers: {
@@ -81,8 +81,6 @@ export class ApiClient {
         };
 
         let buffer = '';
-        let fullResponse = '';
-        let fullReasoning = '';
         let timings = null;
 
         const processLine = (line) => {
@@ -101,7 +99,7 @@ export class ApiClient {
                 ) timings = json.timings;
 
                 if (json.prompt_progress) {
-                    onPrefill?.(json.prompt_progress);
+                    onPrefill(json.prompt_progress);
                 }
 
                 const delta = json.choices?.[0]?.delta ?? {};
@@ -111,17 +109,13 @@ export class ApiClient {
                     toDeltaString(delta.reasoning);
 
                 if (reasoningToken) {
-                    fullReasoning += reasoningToken;
-
-                    if (typeof onReasoning === 'function') onReasoning(reasoningToken, fullReasoning);
+                    onReasoning(reasoningToken);
                 }
 
                 const token = toDeltaString(delta.content);
 
                 if (token) {
-                    fullResponse += token;
-
-                    if (typeof onToken === 'function') onToken(token, fullResponse);
+                    onToken(token);
                 }
             } catch {}
         };
@@ -145,10 +139,7 @@ export class ApiClient {
 
         if (buffer) processLine(buffer);
 
-        return {
-            content: fullResponse,
-            timings
-        };
+        if (timings) onTimings(timings);
     }
 }
 
