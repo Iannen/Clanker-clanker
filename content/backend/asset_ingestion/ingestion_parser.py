@@ -34,6 +34,8 @@ _CLOSE_RE = re.compile(
     + ")$"
 )
 
+_ENVELOPE_RE = re.compile(r"<tool_calls>(.*?)</tool_calls>", re.DOTALL)
+
 
 class IngestionParser:
     """Structural scan parser.
@@ -53,17 +55,35 @@ class IngestionParser:
         * closing fence must be bare; ```python as the last line is not a fence -> error.
         * fences inside content are preserved untouched at clean edges;
           one-sided nested-fence shapes error (documented, postponed).
+    - Tags are only recognized inside <tool_calls>...</tool_calls> envelopes.
+      Bare tags outside envelopes are ignored silently.
+      Zero envelopes means no tool calls are recognized, silently.
+      Malformed known-verb tags inside an envelope remain errors.
     - Contract unchanged: parse(raw_text) -> IngestionParseResult.
     """
 
     def parse(self, raw_text: str) -> IngestionParseResult:
-        lines = raw_text.splitlines()
         creates: list[tuple[str, str]] = []
         updates: list[tuple[str, str]] = []
         deletes: list[str] = []
         expanded: list[str] = []
         document_edits: list[tuple[str, str]] = []
         errors: list[str] = []
+
+        for envelope in _ENVELOPE_RE.findall(raw_text):
+            self._scan(envelope, creates, updates, deletes, expanded, document_edits, errors)
+
+        return IngestionParseResult(
+            creates=creates,
+            updates=updates,
+            deletes=deletes,
+            errors=errors,
+            expanded=expanded,
+            document_edits=document_edits,
+        )
+
+    def _scan(self, raw_text, creates, updates, deletes, expanded, document_edits, errors):
+        lines = raw_text.splitlines()
 
         i = 0
         n = len(lines)
@@ -95,9 +115,6 @@ class IngestionParser:
                     path = m.group("document_edit_name").strip()
                     close_group = "document_edit_close"
 
-                # Scan forward for the matching closing bookend.
-                # The close tag terminates the block only when it is the
-                # entire stripped line; anything else is content.
                 j = i + 1
                 content_lines: list[str] = []
                 found = False
@@ -135,18 +152,8 @@ class IngestionParser:
 
             i += 1
 
-        return IngestionParseResult(
-            creates=creates,
-            updates=updates,
-            deletes=deletes,
-            errors=errors,
-            expanded=expanded,
-            document_edits=document_edits,
-        )
-
     @staticmethod
     def _finalize_content(content_lines, action, path):
-        # Pass 2: strip leading/trailing blank lines
         start = 0
         while start < len(content_lines) and content_lines[start].strip() == "":
             start += 1

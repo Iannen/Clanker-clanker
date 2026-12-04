@@ -1,4 +1,6 @@
+§tool_calls, open§
 <show path="some_path"/>
 <show path="another_path"/>
+§tool_calls, close§
 
 use the above to see file contents not provided

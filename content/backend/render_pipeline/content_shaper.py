@@ -19,6 +19,13 @@ class PromptContentShaper:
             arg1 = m.group(3).strip() if m.group(3) else None
             arg2 = m.group(4).strip() if m.group(4) else None
 
+            if verb == "tool_calls":
+                if op == "open":
+                    return e.Delims.TOOL_CALLS_OPEN[1]
+                if op == "close":
+                    return e.Delims.TOOL_CALLS_CLOSE[1]
+                return m.group(0)
+
             if op == "open":
                 if arg1 is None:
                     return m.group(0)

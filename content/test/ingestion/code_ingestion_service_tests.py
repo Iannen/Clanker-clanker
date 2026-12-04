@@ -104,6 +104,10 @@ def _document_edit_close() -> str:
     return '</document_edit>'
 
 
+def _wrap(raw: str) -> str:
+    return f"<tool_calls>{raw}</tool_calls>"
+
+
 class TestIngestionServiceRejection(unittest.TestCase):
 
     def setUp(self):
@@ -123,12 +127,12 @@ class TestIngestionServiceRejection(unittest.TestCase):
                 self.assertEqual(l, [], "Error list should be empty when no errors")
 
     def test_reject_parse_error(self):
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _create_open("src/foo.py"),
             "```python",
             "x = 1",
             "```",
-        ])
+        ]))
         result = self.service.apply_file_changes(raw)
 
         self._assert_all_or_nothing(result)
@@ -146,13 +150,13 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.files = MockDiskPort(existing_paths={tokenized})
         self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
 
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _create_open("src/calculator.py"),
             "```python",
             "def new_thing(): pass",
             "```",
             _create_close(),
-        ])
+        ]))
         result = self.service.apply_file_changes(raw)
 
         self._assert_all_or_nothing(result)
@@ -164,13 +168,13 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.missing_paths, [])
 
     def test_reject_update_on_missing_path(self):
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _update_open("src/ghost.py"),
             "```python",
             "def ghost(): pass",
             "```",
             _update_close(),
-        ])
+        ]))
         result = self.service.apply_file_changes(raw)
 
         self._assert_all_or_nothing(result)
@@ -182,7 +186,7 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.unexpected_paths, [])
 
     def test_reject_delete_on_missing_path(self):
-        raw = _delete_tag("src/phantom.py")
+        raw = _wrap(_delete_tag("src/phantom.py"))
         result = self.service.apply_file_changes(raw)
 
         self._assert_all_or_nothing(result)
@@ -201,7 +205,7 @@ class TestIngestionServiceProseAdjacency(unittest.TestCase):
         self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
 
     def test_prose_adjacent_show_surfaces(self):
-        raw = 'Some prose <show path="src/foo.py"/>'
+        raw = _wrap('Some prose <show path="src/foo.py"/>')
         result = self.service.apply_file_changes(raw)
         self.assertEqual(result.expanded, ["src/foo.py"])
         self.assertEqual(result.parse_errors, [])
@@ -209,11 +213,11 @@ class TestIngestionServiceProseAdjacency(unittest.TestCase):
         self.assertEqual(result.deleted, [])
 
     def test_prose_adjacent_create_surfaces(self):
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             'Some prose <create path="src/foo.py">',
             "x = 1",
             _create_close(),
-        ])
+        ]))
         result = self.service.apply_file_changes(raw)
         self.assertEqual(result.created, ["src/foo.py"])
         self.assertEqual(result.parse_errors, [])
@@ -223,13 +227,13 @@ class TestIngestionServiceProseAdjacency(unittest.TestCase):
         tokenized = "<PUD>/src/foo.py"
         self.files = MockDiskPort(existing_paths={tokenized})
         self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
-        raw = 'Some prose <delete path="src/foo.py"/>'
+        raw = _wrap('Some prose <delete path="src/foo.py"/>')
         result = self.service.apply_file_changes(raw)
         self.assertEqual(result.deleted, ["src/foo.py"])
         self.assertEqual(result.parse_errors, [])
 
     def test_malformed_known_verb_tag_surfaces(self):
-        raw = '<create path="src/foo.py"'
+        raw = _wrap('<create path="src/foo.py"')
         result = self.service.apply_file_changes(raw)
         self.assertEqual(len(result.parse_errors), 1)
         self.assertIn("create", result.parse_errors[0])
@@ -254,11 +258,11 @@ class TestDocumentEditService(unittest.TestCase):
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
             _document_edit_close(),
-        ])
+        ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
         self.assertEqual(result.document_edits, ["backlog.backlog"])
@@ -276,11 +280,11 @@ class TestDocumentEditService(unittest.TestCase):
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
             _document_edit_close(),
-        ])
+        ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
         self.assertEqual(result.document_edits, ["backlog.backlog"])
@@ -294,11 +298,11 @@ class TestDocumentEditService(unittest.TestCase):
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
             _document_edit_close(),
-        ])
+        ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
         self.assertEqual(result.document_edits, [])
@@ -313,11 +317,11 @@ class TestDocumentEditService(unittest.TestCase):
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
             _document_edit_close(),
-        ])
+        ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
         self.assertEqual(result.document_edits, [])
@@ -332,11 +336,11 @@ class TestDocumentEditService(unittest.TestCase):
         file_obj = e.File(name="other.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
             _document_edit_close(),
-        ])
+        ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
         self.assertEqual(result.document_edits, [])
@@ -347,11 +351,11 @@ class TestDocumentEditService(unittest.TestCase):
         files = ContentDiskPort({"<PUD>/.clanker/progress-documentation/backlog.backlog": "content"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
 
-        raw = "\n".join([
+        raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
             _document_edit_close(),
-        ])
+        ]))
         result = service.apply_file_changes(raw)
 
         self.assertEqual(result.document_edits, [])

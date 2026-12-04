@@ -130,6 +130,9 @@ class Delims:
     PROMPT_OPEN = ("§po§", "#")
     PROMPT_CLOSE = ("§pc§", "")
 
+    TOOL_CALLS_OPEN = ("§tool_calls, open§", "<tool_calls>")
+    TOOL_CALLS_CLOSE = ("§tool_calls, close§", "</tool_calls>")
+
     _OPEN_TMPL = '<{verb} path="{path}">'
     _CLOSE_TMPL = '</{verb}>'
     _SELF_CLOSE_TMPL = '<{verb} path="{path}"/>'
