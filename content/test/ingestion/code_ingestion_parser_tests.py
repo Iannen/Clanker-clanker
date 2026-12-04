@@ -5,23 +5,23 @@ from backend.asset_ingestion.ingestion_parser import IngestionParser
 
 
 def _create_open(path: str) -> str:
-    return e.Delims.open("create", path)
+    return e.Delims.OPEN_TMPL.format(verb="create", path=path)
 
 
 def _create_close() -> str:
-    return e.Delims.close("create")
+    return e.Delims.CLOSE_TMPL.format(verb="create")
 
 
 def _update_open(path: str) -> str:
-    return e.Delims.open("update", path)
+    return e.Delims.OPEN_TMPL.format(verb="update", path=path)
 
 
 def _update_close() -> str:
-    return e.Delims.close("update")
+    return e.Delims.CLOSE_TMPL.format(verb="update")
 
 
 def _delete_tag(path: str) -> str:
-    return e.Delims.self_close("delete", path)
+    return e.Delims.SELF_CLOSE_TMPL.format(verb="delete", path=path)
 
 
 def _document_edit_open(name: str) -> str:

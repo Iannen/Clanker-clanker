@@ -68,7 +68,7 @@ class PromptServiceImpl(d.PromptService):
 
         render_parts: list[str] = []
         for section_name, res_list in sections.items():
-            header = f"{e.Delims.PROMPT_OPEN[1]}{section_name}{e.Delims.PROMPT_CLOSE[1]}"
+            header = e.Delims.SECTION_HEADER.format(section_name)
             fragments = [
                 self._dispatch(res, expanded_paths)
                 for res in res_list
@@ -92,9 +92,7 @@ class PromptServiceImpl(d.PromptService):
             raw_content = self.files.get_file_contents(file_obj.path)
             content = self.shaper.process(raw_content, file_obj)
             fragments.append(
-                f"{e.Delims.FILELIST_START_OPEN[1]}{file_obj.name}{e.Delims.FILELIST_START_CLOSE[1]}\n"
-                f"{content}\n"
-                f"{e.Delims.FILELIST_END_OPEN[1]}{e.Delims.FILELIST_END_CLOSE[1]}"
+                e.Delims.FILELIST_BLOCK.format(file_obj.name, content)
             )
 
         return {resolver.anchor: "\n\n".join(fragments)}
@@ -137,7 +135,7 @@ class PromptServiceImpl(d.PromptService):
                 content = self.files.get_file_contents(f"{e.PathTokens.PUD}/{p}")
                 line_count = len(content.splitlines())
                 blocks.append(
-                    e.Delims.self_close("file_meta", p, loc=line_count)
+                    e.Delims.SELF_CLOSE_LOC_TMPL.format(verb="file_meta", path=p, loc=line_count)
                 )
             except UnicodeDecodeError:
                 pass
@@ -146,8 +144,4 @@ class PromptServiceImpl(d.PromptService):
 
     @staticmethod
     def _format_full_file(path: str, content: str) -> str:
-        return (
-            f"{e.Delims.open('file', path)}\n"
-            f"{content}\n"
-            f"{e.Delims.close('file')}"
-        )
+        return e.Delims.FULL_FILE_BLOCK.format(path, content)

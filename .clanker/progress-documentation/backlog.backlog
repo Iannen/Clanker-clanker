@@ -218,3 +218,29 @@ Introduce master envelope tag tool_calls for tool calling
         - Assert duplicate isolated pieces no longer cause errors.
         - Assert missing target and ambiguous target still error.
         - Assert no domain/prompt context still errors.
+
+1. Replace inline delimiter concatenation in render service with positional placeholder templates on Delims
+    [x] 'content/backend/core/core/entities.py': Add SECTION_HEADER = "# {}", FILELIST_BLOCK = "<doc name=\"{}\">\n{}\n</doc>", FULL_FILE_BLOCK = "<file path=\"{}\">\n{}\n</file>"
+        - task: add the three templates
+    [x] 'content/backend/core/core/entities.py': Delete unused members — MANIFEST_MEMBER, open_prefix, open_suffix, self_close_prefix, self_close_suffix, PROMPT_OPEN, PROMPT_CLOSE, FILELIST_START_OPEN, FILELIST_START_CLOSE, FILELIST_END_OPEN, FILELIST_END_CLOSE
+        - task: remove unused members
+    [x] 'content/backend/render_pipeline/render_service.py': Update _assemble_render to use Delims.SECTION_HEADER.format(section_name)
+        - task: replace 3-part concatenation
+    [x] 'content/backend/render_pipeline/render_service.py': Update _res_multi_doc to use Delims.FILELIST_BLOCK.format(file_obj.name, content)
+        - task: replace filelist fragment assembly
+    [x] 'content/backend/render_pipeline/render_service.py': Update _format_full_file to use Delims.FULL_FILE_BLOCK.format(path, content)
+        - task: replace full-file block assembly
+
+1. Refactor Delims to constants-only
+    [x] 'content/backend/core/core/entities.py': Delete static methods and private constants; keep public constants only
+        - Remove open/close/self_close/open_name static methods and _OPEN_TMPL/_CLOSE_TMPL/_SELF_CLOSE_TMPL/_SELF_CLOSE_LOC_TMPL/_OPEN_NAME_TMPL
+        - Keep SECTION_HEADER, FILELIST_BLOCK, FULL_FILE_BLOCK, TOOL_CALLS_OPEN/CLOSE, OPEN_TMPL, CLOSE_TMPL, SELF_CLOSE_TMPL, SELF_CLOSE_LOC_TMPL, OPEN_NAME_TMPL
+    [x] 'content/backend/render_pipeline/content_shaper.py': Use constants directly at call sites
+        - open/close/open_name/selfclose → .format() on public constants
+        - selfclose drops loc logic entirely (no template passes arg2)
+    [x] 'content/backend/asset_ingestion/ingestion_parser.py': _CLOSE_RE built from CLOSE_TMPL
+    [x] 'content/backend/render_pipeline/render_service.py': file_meta uses SELF_CLOSE_LOC_TMPL
+    [x] 'content/test/ingestion/code_ingestion_parser_tests.py': helpers use constants with .format()
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': helpers use constants with .format()
+        - render_contentshaper_tests.py needs no change
+    [x] Verify: run shaper and parser test suites

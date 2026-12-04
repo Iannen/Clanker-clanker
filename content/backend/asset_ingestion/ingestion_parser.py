@@ -28,7 +28,7 @@ _KNOWN_VERB_RE = re.compile(r"<(create|update|delete|show|document_edit)")
 _CLOSE_RE = re.compile(
     "^(?:"
     + "|".join(
-        f"(?P<{v}_close>{re.escape(e.Delims.close(v))})"
+        f"(?P<{v}_close>{re.escape(e.Delims.CLOSE_TMPL.format(verb=v))})"
         for v in ("create", "update", "document_edit")
     )
     + ")$"
