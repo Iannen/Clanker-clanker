@@ -30,6 +30,10 @@ class PromptContentShaper:
                     return m.group(0)
                 loc = int(arg2) if arg2 is not None else None
                 return e.Delims.self_close(verb, arg1, loc=loc)
+            elif op == "open_name":
+                if arg1 is None:
+                    return m.group(0)
+                return e.Delims.open_name(verb, arg1)
             return m.group(0)
 
         return self._TOKEN_RE.sub(_repl, content)

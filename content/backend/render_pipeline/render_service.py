@@ -94,7 +94,7 @@ class PromptServiceImpl(d.PromptService):
             fragments.append(
                 f"{e.Delims.FILELIST_START_OPEN[1]}{file_obj.name}{e.Delims.FILELIST_START_CLOSE[1]}\n"
                 f"{content}\n"
-                f"{e.Delims.FILELIST_END_OPEN[1]}{file_obj.name}{e.Delims.FILELIST_END_CLOSE[1]}"
+                f"{e.Delims.FILELIST_END_OPEN[1]}{e.Delims.FILELIST_END_CLOSE[1]}"
             )
 
         return {resolver.anchor: "\n\n".join(fragments)}

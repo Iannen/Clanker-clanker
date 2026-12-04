@@ -47,8 +47,11 @@ III. Bugs under investigation:
  
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
-
 Backlog tail, Selected item/items:
+
+Backlog tail end
+
+VI. finished stuffs
 
 1. Exclude from/up_to marker lines in multidoc truncation
     [x] 'content/backend/render_pipeline/content_shaper.py': Change apply_truncation so the from_line match is not included in the output
@@ -100,6 +103,19 @@ Backlog tail, Selected item/items:
         - Empty isolated piece rejected
         - Markers remain in the file after replacement
         - Happy path: creates/updates/deletes applied, expanded returned
-Backlog tail end
 
-VI. finished stuffs
+6. Backlog output template: use document_edit envelope + doc-name envelopment
+    [x] 'content/backend/core/core/entities.py': Add name-based open delimiter
+        - Add Delims.open_name(verb, name) → '<{verb} name="{name}">'
+        - Keep existing open/close/self_close unchanged
+    [x] 'content/backend/render_pipeline/content_shaper.py': Add open_name op
+        - Extend _substitute_placeholders to handle op == 'open_name'
+        - arg1 = name (e.g. {{doc name}}), substitute via Delims.open_name
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/backlog.output-template': Rewrite as document_edit envelope
+        - §document_edit, open_name, {{doc name}}§
+        - Example backlog item inside the envelope (no fence, no {{...}} instruction)
+        - §document_edit, close§
+    [x] 'content/backend/render_pipeline/render_service.py': Change multi-doc envelopment
+        - FILELIST_START_OPEN/FILELIST_END_OPEN → '<doc name="...">' / '</doc>'
+        - FILELIST_START_CLOSE/FILELIST_END_CLOSE → '>' / '>' (consistent with new open shape)
+        - _res_multi_doc builds <doc name="{file_obj.name}">...</doc>

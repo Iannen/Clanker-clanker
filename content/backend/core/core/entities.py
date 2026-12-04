@@ -121,9 +121,9 @@ class AssetPack(RepoItem):
         self.paths = paths
 
 class Delims:
-    FILELIST_START_OPEN = ("§llul§", "<")
-    FILELIST_START_CLOSE = ("§llur§", ">")
-    FILELIST_END_OPEN = ("§llel§", "</")
+    FILELIST_START_OPEN = ("§llul§", "<doc name=\"")
+    FILELIST_START_CLOSE = ("§llur§", "\">")
+    FILELIST_END_OPEN = ("§llel§", "</doc")
     FILELIST_END_CLOSE = ("§ller§", ">")
     MANIFEST_MEMBER = ("§mm§", "🗄️")
 
@@ -134,6 +134,7 @@ class Delims:
     _CLOSE_TMPL = '</{verb}>'
     _SELF_CLOSE_TMPL = '<{verb} path="{path}"/>'
     _SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
+    _OPEN_NAME_TMPL = '<{verb} name="{name}">'
 
     @staticmethod
     def open(verb: str, path: str) -> str:
@@ -148,6 +149,10 @@ class Delims:
         if loc is not None:
             return Delims._SELF_CLOSE_LOC_TMPL.format(verb=verb, path=path, loc=loc)
         return Delims._SELF_CLOSE_TMPL.format(verb=verb, path=path)
+
+    @staticmethod
+    def open_name(verb: str, name: str) -> str:
+        return Delims._OPEN_NAME_TMPL.format(verb=verb, name=name)
 
     @staticmethod
     def open_prefix(verb: str) -> str:
