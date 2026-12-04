@@ -270,7 +270,7 @@ class TestDocumentEditService(unittest.TestCase):
         self.assertEqual(result.created, [])
         self.assertEqual(result.updated, [])
         self.assertEqual(result.deleted, [])
-        self.assertEqual(files._contents[path], "line1\nmarker\nnew content\nmarker\nend")
+        self.assertEqual(files._contents[path], "line1\nmarker\nnew content\nmarker\nend\n")
 
     def test_markers_remain(self):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
@@ -290,7 +290,7 @@ class TestDocumentEditService(unittest.TestCase):
         self.assertEqual(result.document_edits, ["backlog.backlog"])
         self.assertIn("marker", files._contents[path])
 
-    def test_uniqueness_guard_fails(self):
+    def test_discarded_tail_lines_preserved_in_head(self):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         files = ContentDiskPort({path: "a\nb\nc\nd"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
@@ -305,15 +305,33 @@ class TestDocumentEditService(unittest.TestCase):
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
-        self.assertEqual(result.document_edits, [])
-        self.assertEqual(len(result.document_edit_errors), 1)
-        self.assertIn("occurs", result.document_edit_errors[0])
+        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edit_errors, [])
+        self.assertEqual(files._contents[path], "a\nb\nnew content\n")
 
-    def test_empty_isolated_piece_rejected(self):
+    def test_empty_newcontent_allowed(self):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: ""})
+        files = ContentDiskPort({path: "line1\nmarker\nold\nmarker\nend"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None)
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker")
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = _wrap("\n".join([
+            _document_edit_open("backlog.backlog"),
+            _document_edit_close(),
+        ]))
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edit_errors, [])
+        self.assertEqual(files._contents[path], "line1\nmarker\nmarker\nend\n")
+
+    def test_duplicate_isolated_pieces_no_longer_error(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "a\nb\nc\nd"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None)
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
@@ -324,9 +342,26 @@ class TestDocumentEditService(unittest.TestCase):
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
-        self.assertEqual(result.document_edits, [])
-        self.assertEqual(len(result.document_edit_errors), 1)
-        self.assertIn("empty", result.document_edit_errors[0])
+        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edit_errors, [])
+
+    def test_no_truncation_spec_replaces_whole_file(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "line1\nline2\nline3"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        file_obj = e.File(name="backlog.backlog", truncation_spec=None, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = _wrap("\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close(),
+        ]))
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edit_errors, [])
+        self.assertEqual(files._contents[path], "new content\n")
 
     def test_missing_target_errors(self):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
@@ -346,6 +381,28 @@ class TestDocumentEditService(unittest.TestCase):
         self.assertEqual(result.document_edits, [])
         self.assertEqual(len(result.document_edit_errors), 1)
         self.assertIn("no matching", result.document_edit_errors[0])
+
+    def test_ambiguous_target_errors(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "content"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None)
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        filelist = e.Filelist(name="fl", files=[file_obj, file_obj])
+        resolver = e.MultiDocResolver(anchor="docs", files=filelist)
+        prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
+        domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
+
+        raw = _wrap("\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close(),
+        ]))
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.document_edit_errors), 1)
+        self.assertIn("ambiguous", result.document_edit_errors[0])
 
     def test_no_domain_prompt_errors(self):
         files = ContentDiskPort({"<PUD>/.clanker/progress-documentation/backlog.backlog": "content"})

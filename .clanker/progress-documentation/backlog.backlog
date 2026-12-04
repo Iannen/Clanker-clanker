@@ -53,10 +53,7 @@ Sure — super brief:
 The parser's envelope regex (`<tool_calls>(.*?)</tool_calls>`) is non-greedy, so it ends at the first literal `</tool_calls>` it finds. If content inside a `<document_edit>` block contains that literal tag, the envelope is truncated early, the block appears unclosed, and the parser errors out. The accepted example works only because its content contains no literal `</tool_calls>`.
 
 Backlog tail, Selected item/items:
-1. Update service tests to wrap raw text in tool-call envelopes
-    [ ] 'content/test/ingestion/code_ingestion_service_tests.py': Wrap bare tags in tool-call envelopes
-        - task: update all service tests (TestIngestionServiceRejection, TestIngestionServiceProseAdjacency, TestDocumentEditService) to wrap raw text in the tool-call envelope (Delims.TOOL_CALLS_OPEN / Delims.TOOL_CALLS_CLOSE)
-        - prohibition: do not change parser or service behavior; tests only
+
 Backlog tail end
 
 VI. finished stuffs
@@ -157,3 +154,67 @@ Introduce master envelope tag tool_calls for tool calling
 
 
 
+1. Update service tests to wrap raw text in tool-call envelopes
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Wrap bare tags in tool-call envelopes
+        - task: update all service tests (TestIngestionServiceRejection, TestIngestionServiceProseAdjacency, TestDocumentEditService) to wrap raw text in the tool-call envelope (Delims.TOOL_CALLS_OPEN / Delims.TOOL_CALLS_CLOSE)
+        - prohibition: do not change parser or service behavior; tests only
+
+1. Rework truncation spec application to return a 3-member tuple
+    [x] 'content/backend/render_pipeline/content_shaper.py': Replace string-only truncation with a 3-segment splitter
+        - Keep placeholder substitution in `process()` before truncation splitting.
+        - Add/replace truncation logic so the splitter returns `(head, middle, tail)` as line-block strings.
+        - `process()` returns only the render-facing `middle` segment, with trailing newlines removed, so render output remains a single string.
+        - Segment definitions:
+            - `head`: lines before the first `from_line` match, the `from_line` match line itself, and any middle lines discarded by `tail_lines`.
+            - `middle`: retained extracted lines after `tail_lines`, prefixed by `**truncated**\n` if any lines were discarded.
+            - `tail`: first `up_to` match line and all following lines.
+        - Matching rules:
+            - Use regex `search` on each line, as today.
+            - Find `from_line` first; search for `up_to` only in the remainder after the `from_line` match.
+            - If `from_line` is absent, `head` starts empty and `middle` starts at the first line.
+            - If `up_to` is absent, `tail` is empty and `middle` extends to the end.
+            - If both are absent, `middle` is the whole content.
+            - If `truncation_spec` is absent, return `("", whole_content_line_block, "")`.
+            - Invalid regex patterns are treated as no match.
+        - `tail_lines` rules:
+            - `None` means no truncation.
+            - A non-negative integer means retain that many lines from the end of the middle.
+            - If lines are discarded, append them to the end of `head` and prepend `**truncated**\n` to `middle`.
+            - If no lines are discarded, do not add the truncation notice.
+            - Negative values are treated as no truncation.
+        - Newline ownership:
+            - Internally split into lines without newline characters.
+            - Each returned segment is joined with `\n` and terminated by `\n` when nonempty.
+            - `process()` strips trailing newlines from `middle` before returning it for render.
+            - Ingestion must not manually insert separators between `head`, `newcontent`, and `tail`; it relies on the line-block contract.
+        - Example: with no `from_line`, `up_to` matching the final line, and `tail_lines=1`, the tuple should be:
+            - `head`: "this line is head\nthis line would be discarded by tail trunc\n"
+            - `middle`: "**truncated**\nthis line would be extracted (and prepended the tailtrunc info)\n"
+            - `tail`: "this line is tail\n"
+    [x] 'content/backend/render_pipeline/render_service.py': Ensure rendering consumes only the middle segment
+        - If `process()` remains a string wrapper returning the middle segment, no functional change is required.
+        - If the shaper API is changed to return the tuple directly, unpack it and use only `middle`.
+        - Do not render `head` or `tail`.
+        - Do not add extra blank lines around the middle segment.
+    [x] 'content/backend/asset_ingestion/ingestion_service.py': Replace isolated-piece replacement with segment reconstruction
+        - Call the shaper splitter on the raw file content and the file's truncation spec.
+        - Write `head + newcontent + tail` as the new file content.
+        - Normalize `newcontent` as a line block: if nonempty, ensure it ends with `\n`; if empty, it contributes no lines.
+        - Preserve `head` and `tail` exactly as returned by the splitter.
+        - Discard `middle` from the file; the truncation notice is not written back.
+        - Preserve lines discarded by `tail_lines` because they are already in `head`.
+        - Remove the "isolated piece is empty" error scenario.
+        - Remove the "isolated piece occurs more than once" error scenario.
+        - Keep missing/ambiguous document target errors.
+        - If no truncation spec is present, the whole file is the middle segment and may be replaced; document this behavior in tests.
+    [x] 'content/test/render/render_contentshaper_tests.py': Update tests for the 3-segment contract
+        - Assert tuple shape and exact `head`, `middle`, `tail` strings.
+        - Cover no spec, no `from_line`, no `up_to`, both markers, `tail_lines` truncation, no truncation, empty middle, marker on last line, `up_to` immediately after `from_line`, and `tail_lines=0`.
+        - Assert `process()` still returns only the middle segment for render.
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Update document-edit tests for segment reconstruction
+        - Assert markers remain and head/tail are preserved.
+        - Assert discarded `tail_lines` content is preserved in `head` and not written into `middle`.
+        - Assert empty `newcontent` is allowed and deletes only the middle segment.
+        - Assert duplicate isolated pieces no longer cause errors.
+        - Assert missing target and ambiguous target still error.
+        - Assert no domain/prompt context still errors.

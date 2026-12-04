@@ -124,15 +124,8 @@ class IngestionServiceImpl(d.IngestionService):
             except Exception as ex:
                 document_edit_errors.append(f"Document edit '{name}': cannot read file: {ex}")
                 continue
-            isolated = self.shaper.apply_truncation(raw, file_obj.truncation_spec)
-            if not isolated:
-                document_edit_errors.append(f"Document edit '{name}': isolated piece is empty")
-                continue
-            count = raw.count(isolated)
-            if count != 1:
-                document_edit_errors.append(f"Document edit '{name}': isolated piece occurs {count} times (expected exactly 1)")
-                continue
-            resolved_edits.append((name, content, file_obj, raw, isolated))
+            head, middle, tail = self.shaper.split(raw, file_obj.truncation_spec)
+            resolved_edits.append((name, content, file_obj, head, tail))
 
         if unexpected_paths or missing_paths or document_edit_errors:
             return d.IngestApplyResult(
@@ -175,8 +168,11 @@ class IngestionServiceImpl(d.IngestionService):
             except Exception as ex:
                 raise RuntimeError(f"Delete failed for {path}: {ex}") from ex
 
-        for name, content, file_obj, raw, isolated in resolved_edits:
-            new_content = raw.replace(isolated, content, 1)
+        for name, content, file_obj, head, tail in resolved_edits:
+            newcontent = content.strip("\n")
+            if newcontent:
+                newcontent = newcontent + "\n"
+            new_content = head + newcontent + tail
             try:
                 self.files.write_file(file_obj.path, new_content)
                 document_edits_done.append(name)
