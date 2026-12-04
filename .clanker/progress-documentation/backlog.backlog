@@ -48,7 +48,6 @@ III. Bugs under investigation:
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 Backlog tail, Selected item/items:
-
 Backlog tail end
 
 VI. finished stuffs
@@ -119,3 +118,7 @@ VI. finished stuffs
         - FILELIST_START_OPEN/FILELIST_END_OPEN → '<doc name="...">' / '</doc>'
         - FILELIST_START_CLOSE/FILELIST_END_CLOSE → '>' / '>' (consistent with new open shape)
         - _res_multi_doc builds <doc name="{file_obj.name}">...</doc>
+
+7. Replace synthetic continuation message
+    [x] 'content/web-ui/frontend/clanker-app.js': Change synthetic continuation message to reference repository content
+        - Change '[The actions have been carried out]' to '[The requested file contents are in repository content]'

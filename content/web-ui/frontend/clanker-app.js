@@ -230,7 +230,7 @@ class ClankerApp extends BaseComponent {
                 if (!grew) break;
 
                 userMsg = document.createElement('user-message');
-                userMsg.content = '[The actions have been carried out]';
+                userMsg.content = '[The requested file contents are in repository content]';
             }
         } catch (error) {
             assistantMsg.appendError(error.message);
