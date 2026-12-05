@@ -53,7 +53,111 @@ Sure — super brief:
 The parser's envelope regex (`<tool_calls>(.*?)</tool_calls>`) is non-greedy, so it ends at the first literal `</tool_calls>` it finds. If content inside a `<document_edit>` block contains that literal tag, the envelope is truncated early, the block appears unclosed, and the parser errors out. The accepted example works only because its content contains no literal `</tool_calls>`.
 
 Backlog tail, Selected item/items:
+1. Add a standalone envelope-scanning parser (`ParseJob` / `ToolCallBlock`) that replaces no existing code, wired into nothing, with a companion test file carrying two demonstrations.
 
+    [ ] `content/backend/asset_ingestion/parsejob.py`: Create the two classes exactly as specified below. New file, no imports from the existing parser, no edits to `ingestion_parser.py`, `ingestion_service.py`, `entities.py`, or anything else.
+
+        - **Scope prohibition: this is a parallel implementation, not a migration.** Nothing imports it. `IngestionParser.parse(raw_text) -> IngestionParseResult` stays as it is and stays as the live path. Do not delete, rename, refactor, or "align" existing parser code as part of this item. If you find yourself editing a second file, you have gone too far.
+        - The item number and the two file paths are proposals. Rename freely; the intent is one new module plus one new test module, both inert.
+        - Do not add an `__main__` block or CLI entrypoint. The demonstrations live in the test file, not here.
+
+    [ ] `content/test/ingestion/parsejob_tests.py`: Create the two demonstrations as tests. Match whatever assertion harness `code_ingestion_parser_tests.py` already uses — do not introduce a second style.
+
+        - One test for the well-formed path, one for the unterminated path. Both assert the exact values given below.
+        - For the unterminated case, assert the *invariant* rather than a magic offset: `len(result.unterminated) == 1` and `testcontent[result.unterminated[0]:].startswith(OPEN_TAG)`. The offset is a consequence of the test text's shape, not a constant, and hardcoding it makes the test brittle to any edit of the sample.
+
+**What the tag is**
+
+```
+open    <tcb>
+close   </tcb>
+```
+
+- The tag is deliberately short and unusual so the literals in the source cannot collide with the format they describe. The earlier `"<tool_calls" + ">"` concatenation trick and its explanatory comment are both unnecessary at this tag and must not be reintroduced.
+- **Prohibition: do not derive `OPEN` / `CLOSE` from `entities.Delims`.** `Delims` spells the envelope `<tool_calls>`; importing it would re-couple this file to the live format and undo the point of a separate tag.
+- Note for whoever decides this goes live: `tcb` is the spelling a model would have to emit. That is a wire-format decision, not this item's, and it is unresolved here.
+
+**The rules, in order of how load-bearing they are**
+
+- **The cursor is the position.** `ParseJob.parse` holds one local string being consumed front-to-back. There is no index into an outer string, and no substring is ever handed to the block scanner as "the rest of the document." This is what makes the premature-envelope-close bug unreachable rather than merely handled: the block never receives a pre-chopped interior to lose a boundary in.
+- **`ToolCallBlock` is a record, not a scanner.** It is constructed once a span is already known to be bounded. It holds content and prose, and knows nothing about the surrounding text or any offset into it.
+- **`attempt` always returns a resume string.** `(block_or_None, resume)`. On success the resume points past the close tag; on failure it is the input unchanged. The caller's assignment is therefore unconditional and the `None` branch decides only what happens next. The failure case carries no separate remainder — "unchanged" *is* the remainder.
+- **Prose accumulates and attaches forward.** Text ahead of an opener is banked. If an opener yields a block, the banked text becomes that block's `prose` and the bank resets. If it does not, the bank keeps accumulating. Anything after the last successful block, including a failed declaration, ends up on the result's `prose`. **Every character of the input ends up somewhere.** Nothing is dropped, and there is no error path — a failed attempt and ordinary text are the same statement.
+- **`unterminated` is a list of offsets into the original text,** one per opener that found no terminator. This is the only record of failure. `has_errors` is a derived convenience for callers who want the verdict; the field says what happened, the property says what may be concluded from it. The parser does not judge — refusing a job, or applying the good blocks and reporting the bad one, is the caller's policy decision.
+- **`content` is the raw span between delimiters.** Not stripped, no fence handling, no trimming. Content shaping is a separate pass with a different job; mixing it in gives the block rules beyond "where do I end."
+- The two demonstrations are the whole of the specified behaviour. Do not add a third case (zero envelopes is a legitimate, frequently occurring result and needs no test of its own beyond what the well-formed case covers).
+
+**Demonstration 1 — well-formed**
+
+Input:
+
+```
+intro prose
+<tcb>
+only content
+</tcb>
+trailing prose, nothing follows it
+```
+
+Expected:
+
+```
+toolcalls:   1
+has_errors:  False
+unterminated: []
+
+toolcalls[0].prose:   'intro prose\n'
+toolcalls[0].content: '\nonly content\n'
+
+prose:                '\ntrailing prose, nothing follows it\n'
+```
+
+Leading and trailing prose split by the block boundary: the first fragment rides to the block, the second has no block left to attach to and lands on the result.
+
+**Demonstration 2 — unterminated envelope**
+
+Input:
+
+```
+This prose should attach to first tcb as its prose
+<tcb>
+first tcb content.
+</tcb>
+Prose which attaches to tcb2
+<tcb>
+tcb2 content
+</tcb>
+This is some prose, which will attach to parsejob with below failed tcb declaration
+<tcb>
+</tcb_badclose>
+```
+
+Expected:
+
+```
+toolcalls:   2
+has_errors:  True
+unterminated: 1 offset, pointing at the final <tcb>
+
+toolcalls[0].prose:   'This prose should attach to first tcb as its prose\n'
+toolcalls[0].content: '\nfirst tcb content.\n'
+
+toolcalls[1].prose:   '\nProse which attaches to tcb2\n'
+toolcalls[1].content: '\ntcb2 content\n'
+
+prose:                '\nThis is some prose, which will attach to parsejob with below failed tcb declaration\n<tcb>\n</tcb_badclose>\n'
+```
+
+Two things this case pins:
+
+- `</tcb_badclose>` does **not** terminate. The delimiter is `</tcb>` and there is an `_` where the `>` belongs. Strict string comparison is load-bearing — go lenient ("any close-tag-ish line ends the block") and the collision surface widens to include most format documentation.
+- The failed envelope is fully preserved in `prose`: the prose that would have attached to a block, then the opener, then the stray line. The parse is also **stable** — feeding that `prose` back in produces the same result, so a malformed envelope cannot drift on re-parse.
+
+**Deliberately out of scope**
+
+- **Verb spans have no class.** `<update path="a">` inside a `content` string is just characters. This can answer "what arrived between envelopes," not "what did the assistant do." That gap is the reason `ToolCallBlock` needs no identity — an envelope has one fixed terminator, whereas a verb span's terminator depends on what its opener declared. The id-carrying-state question is separate work and stays open.
+- **The result does not decide anything.** A `ParseJob` with `has_errors == True` and two valid blocks is not refused here, and is not applied here. Whether three good updates are worth applying without the fourth is a judgment about the model's reliability, not about the format.
+- **No relationship to `IngestionParseResult.errors`.** Whether that existing field is filled downstream by the validators or dropped entirely is untouched by this item.
 Backlog tail end
 
 VI. finished stuffs
