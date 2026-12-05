@@ -48,32 +48,8 @@ III. Bugs under investigation:
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 Backlog tail, Selected item/items:
-1. Transition the envelope tokens in the inert parser to derived regex patterns.
-    [ ] 'content/backend/asset_ingestion/parsejob.py': add OPEN_RE / CLOSE_RE on ToolCallBlock, compiled from the existing OPEN / CLOSE literals; switch attempt() and ParseJob.parse() to match objects.
-        - derive the patterns from the existing constants; do not introduce a second copy of the token text
-        - OPEN and CLOSE remain plain str literals; construction sites must not change
-        - opener and close are still searched separately, so the cursor advances even when an envelope never terminates
-        - remove the module-level OPEN / CLOSE aliases; the class attributes are the sole source and consumers reach through ToolCallBlock
-        - no intended behavioral change; the existing tests are the regression net and must not be edited
-2. Restructure the inert parser into nested segment lists, and add CreateFile.
-    [ ] 'content/backend/asset_ingestion/parsejob.py': add Prose and CreateFile; give ToolCallBlock and ParseJob a children list; parse() descends one level into a well-formed tcb.
-        - Prose: mutable, single content field; the parser appends to the existing instance rather than accumulating plain strings
-        - CreateFile: path and content only; holds no prose, since prose preceding a cf attaches to its enclosing tcb
-        - ParseJob.children is list[Prose | ToolCallBlock]; ToolCallBlock.children is list[Prose | CreateFile]; ToolCallBlock.prose and .content are deleted
-        - no recursion: three states only — parsejob accepts prose to a tcb open, tcb accepts prose to a cf open or tcb close, cf accepts content to a cf close
-        - opener is variable <cf path="...">, strict anchor, no spaces around =; value grammar is [^"]*, so an empty path extracts and quotes are excluded as delimiter definition rather than validation
-        - closer is the constant </cf>, found by plain search, so cf reuses attempt()'s split and consumed stays a single global counter
-        - the parser recognizes only the tokens it expects in its current state; a malformed cf opener is not detected and falls through to tcb prose
-        - validity is scoped by position: a cf at parsejob level is ordinary prose and not an error, so a reply may mention tokens conversationally alongside real ones
-        - an unterminated cb swallows the tcb close as content, so an unterminated cf always implies an unterminated tcb; unterminated records the tcb offset only
-        - unterminated stays a flat list[int] of document-absolute offsets; the caller reads forward from the offset to identify which token failed
-        - on tcb rejection the children die with the parent; bank += OPEN is unchanged and the rejected text continues the existing prose segment
-        - emit Prose('') between adjacent openers so segment indices stay meaningful across inputs
-        - no reconstruction goal: the parser extracts, the caller owns the source text; successful blocks carry no offsets
-    [ ] 'content/test/ingestion/parsejob_tests.py': rewrite both tests for the segment model.
-        - both existing tests assert on ToolCallBlock.prose and .content and must be rewritten; the "must not be edited" constraint in item 1 applies to item 1 alone
-        - item 2 depends on item 1 and is a deliberate breaking change to working, tested code
-        - add cases: valid cf inside tcb; unterminated cf; malformed cf opener falling through to prose; empty path; bare cf at parsejob level
+content/backend/asset_ingestion/parsejob.py
+content/test/ingestion/parsejob_tests.py
 Backlog tail end
 
 VI. finished stuffs
@@ -288,3 +264,37 @@ Introduce master envelope tag tool_calls for tool calling
         - Spell the tag as local literals in the test (its own OPEN_TAG / CLOSE_TAG). Never import ToolCallBlock.OPEN or .CLOSE: a test taking delimiters from the module under test compares the module against itself and cannot fail when the tag changes.
         - '</tcb_badclose>' must not terminate: the delimiter is '</tcb>' and there is an '_' where the '>' belongs. Strict comparison is load-bearing - go lenient and the collision surface widens to most format documentation. The failed envelope must be fully preserved in prose, and feeding that prose back in must yield the same result.
         - Verified: unittest discover over content/test - 64 tests, both demonstrations passing, one pre-existing skip unrelated to this module. Both faults found during implementation were in the implementation, and both were surfaced by a run rather than by review.
+1. Transition the envelope tokens in the inert parser to derived regex patterns.
+    [x] 'content/backend/asset_ingestion/parsejob.py': add OPEN_RE / CLOSE_RE on ToolCallBlock, compiled from the existing OPEN / CLOSE literals; switch attempt() and ParseJob.parse() to match objects.
+        - SCOPE: item 1 alone lands in this pass. Item 2 is not in scope; it is recorded here for sequencing only.
+        - derive the patterns from the existing constants; do not introduce a second copy of the token text
+        - OPEN and CLOSE remain plain str literals; construction sites must not change
+        - opener and close are still searched separately, so the cursor advances even when an envelope never terminates
+        - remove the module-level OPEN / CLOSE aliases; the class attributes are the sole source
+        - alias removal is verified safe, not assumed: parsejob is absent from asset_ingestion/__init__.py's star-import list; ingestion_service imports IngestionParser from .ingestion_parser, which is the module actually wired in; controller.py, service_workers.py and map_extractor2.py never reference parsejob; the only external consumer of ToolCallBlock.OPEN / .CLOSE is parsejob_tests.py, which already reaches through the class attribute
+        - tighten the module docstring: replace the vague "wired into nothing" with the specific detached-file facts above, so the next reader does not re-derive them
+        - no intended behavioral change; the existing tests are the regression net and must not be edited
+2. Restructure the inert parser into nested segment lists, and add CreateFile.
+    [x] 'content/backend/asset_ingestion/parsejob.py': add Prose and CreateFile; give ParseJob and ToolCallBlock a children list; parse() descends one level into a well-formed tcb.
+        - DEPENDS ON item 1 and spends its regression net: ToolCallBlock.prose and .content are deleted, so both tests are rewritten by design, not by accident
+        - Prose: mutable, single content field; the parser appends to the existing instance rather than accumulating plain strings
+        - CreateFile: path and content only; holds no prose, since prose preceding a cf attaches to its enclosing tcb
+        - ParseJob.children is list[Prose | ToolCallBlock]; ToolCallBlock.children is list[Prose | CreateFile]
+        - PROSE BOUNDARY: a successful close starts a fresh Prose instance; a rejected tcb continues the existing one. This is the translation of the current bank = "" / bank += OPEN behavior, so both rules describe what the code already does
+        - SEGMENT EMISSION: emit Prose('') at document start, at document end, and between adjacent openers, so children strictly alternates Prose / block / Prose / ... and a walk needs no nil checks. Empty prose today hides in result.prose and toolcalls[0].prose; this makes it explicit
+        - delete ParseJob.prose, ParseJob.toolcalls, ToolCallBlock.prose and ToolCallBlock.content. children is the sole access path. Do NOT add derived accessors: the current result.prose means trailing prose only, so a "join all Prose children" accessor would silently mean something other than its name
+        - has_errors is unchanged; it derives from unterminated, which this item keeps
+        - ATTEMPT: attempt() cannot survive as written, since it constructs a ToolCallBlock from prose and content. Retire the dataclass construction; its find-close / split / return-remainder mechanism is reshaped into the shared inner split used by both the tcb and cf states
+        - no recursion: three states only — parsejob accepts prose to a tcb open, tcb accepts prose to a cf open or tcb close, cf accepts content to a cf close
+        - opener is variable <cf path="...">, strict anchor, no spaces around =; value grammar is [^"]*, so an empty path extracts and quotes are excluded as delimiter definition rather than validation. The parser extracts; the caller validates, and rejects an empty path if that is invalid for them
+        - closer is the constant </cf>, found by plain search
+        - the parser recognizes only the tokens it expects in its current state; a malformed cf opener is not detected and falls through to tcb prose
+        - validity is scoped by position: a cf at parsejob level is ordinary prose and not an error, so a reply may mention tokens conversationally alongside real ones
+        - an unterminated cb swallows the tcb close as content, so an unterminated cf always implies an unterminated tcb; unterminated records the tcb offset only
+        - unterminated stays a flat list[int] of document-absolute offsets; the caller reads forward from the offset to identify which token failed
+        - consumed must remain equal to the absolute offset of the cursor's start; both the success and unterminated branches preserve this today, and a single global counter is only safe across the three states because of that invariant. Preserve it and leave a comment saying so
+        - on tcb rejection the children die with the parent; bank += OPEN is unchanged and the rejected text continues the existing prose segment
+        - no reconstruction goal: the parser extracts, the caller owns the source text; successful blocks carry no offsets
+    [x] 'content/test/ingestion/parsejob_tests.py': rewrite both tests for the segment model.
+        - both existing tests assert on result.prose, result.toolcalls, ToolCallBlock.prose and .content, all of which are deleted
+        - add cases: valid cf inside tcb; unterminated cf; malformed cf opener falling through to prose; empty path; bare cf at parsejob level; Prose('') at document start and end
