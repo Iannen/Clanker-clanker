@@ -8,12 +8,12 @@ from backend.asset_ingestion.parsejob import (
 )
 
 
-OPEN_TAG = ToolCallBlock.OPEN
-CLOSE_TAG = ToolCallBlock.CLOSE
+OPEN_TAG = ToolCallBlock.open_tag()
+CLOSE_TAG = ToolCallBlock.close_tag()
 
 
 def _cf(path: str, content: str) -> str:
-    return f'<cf path="{path}">{content}</cf>'
+    return f"{CreateFile.open_tag(path)}{content}{CreateFile.close_tag(path)}"
 
 
 def _well_formed() -> str:
@@ -73,7 +73,7 @@ class TestParseJob(unittest.TestCase):
             ToolCallBlock(children=[Prose("\ntcb2 content\n")]),
             Prose(
                 "\nThis is some prose, which will attach to parsejob with "
-                "below failed tcb declaration\n<tcb>\n</tcb_badclose>\n"
+                f"below failed tcb declaration\n{OPEN_TAG}\n</tcb_badclose>\n"
             ),
         ])
 
@@ -109,7 +109,9 @@ class TestParseJob(unittest.TestCase):
 
         self.assertTrue(result.has_errors)
         self.assertEqual(result.unterminated, [0])
-        self.assertEqual(result.children, [Prose("<tcb>body</tcb>tail")])
+        self.assertEqual(result.children, [
+            Prose(OPEN_TAG + "body" + CLOSE_TAG + "tail"),
+        ])
 
     def test_malformed_cf_opener_falls_through_to_prose(self):
         body = 'a<cf>b<cf path=>c<cf path ="x">d'
@@ -180,6 +182,6 @@ class TestParseJob(unittest.TestCase):
         self.assertFalse(result.has_errors)
         self.assertEqual(result.children, [
             Prose(""),
-            ToolCallBlock(children=[Prose("a<tcb>b")]),
+            ToolCallBlock(children=[Prose("a" + OPEN_TAG + "b")]),
             Prose(""),
         ])
