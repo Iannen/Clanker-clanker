@@ -13,8 +13,6 @@ CLOSE_TAG = ToolCallBlock.CLOSE
 
 
 def _cf(path: str, content: str) -> str:
-    """A well-formed cf envelope. The opener grammar is strict: no spaces
-    around '=', and a [^"]* path."""
     return f'<cf path="{path}">{content}</cf>'
 
 
@@ -47,10 +45,6 @@ def _unterminated() -> str:
 
 class TestParseJob(unittest.TestCase):
 
-    # a close token ends the envelope and nothing else: the text after it
-    # belongs to the following prose segment, including the newline that
-    # terminates the line the close token sits on
-
     def test_well_formed(self):
         sample = _well_formed()
         result = ParseJob.parse(sample)
@@ -68,8 +62,6 @@ class TestParseJob(unittest.TestCase):
         result = ParseJob.parse(sample)
 
         self.assertTrue(result.has_errors)
-        # a flat list of document-absolute offsets; the caller reads forward
-        # from each one to identify which token failed
         self.assertEqual(result.unterminated, [sample.rindex(OPEN_TAG)])
         for offset in result.unterminated:
             self.assertTrue(sample[offset:].startswith(OPEN_TAG))
@@ -98,7 +90,6 @@ class TestParseJob(unittest.TestCase):
         result = ParseJob.parse(sample)
 
         self.assertFalse(result.has_errors)
-        # prose inside a tcb attaches to the block, not to the ParseJob
         self.assertEqual(result.children, [
             Prose("before\n"),
             ToolCallBlock(children=[
@@ -110,9 +101,6 @@ class TestParseJob(unittest.TestCase):
         ])
 
     def test_unterminated_cf_implies_unterminated_tcb(self):
-        # a well-formed cf opener, then content, then the tcb close in place of
-        # a cf close. There is no reconstruction goal, so the spans inside the
-        # dying block are dropped and the remainder continues the prose
         sample = (
             OPEN_TAG + "head" + '<cf path="a.txt">'
             + "body" + CLOSE_TAG + "tail"
@@ -136,7 +124,6 @@ class TestParseJob(unittest.TestCase):
         ])
 
     def test_empty_path_extracts(self):
-        # quotes are excluded as a delimiter definition; the caller validates
         sample = OPEN_TAG + 'head<cf path="">body</cf>tail' + CLOSE_TAG
         result = ParseJob.parse(sample)
 
@@ -152,8 +139,6 @@ class TestParseJob(unittest.TestCase):
         ])
 
     def test_bare_cf_at_parsejob_level_is_prose(self):
-        # validity is scoped by position: a cf outside a tcb is ordinary prose,
-        # so a reply may mention tokens conversationally alongside real ones
         sample = (
             'mention <cf path="a.txt">x</cf> and </cf> and '
             + OPEN_TAG + "ok" + CLOSE_TAG + " done"
@@ -190,8 +175,6 @@ class TestParseJob(unittest.TestCase):
         ])
 
     def test_nested_tcb_opener_is_prose(self):
-        # inside a tcb the parser expects only a cf opener or the tcb close, so
-        # a second opener is ordinary text
         result = ParseJob.parse(OPEN_TAG + "a" + OPEN_TAG + "b" + CLOSE_TAG)
 
         self.assertFalse(result.has_errors)
