@@ -6,3 +6,5 @@ n. Appropriately descriptive header sentence
         - task / prohibition / other info 2
 §document_edit, close§
 §tool_calls, close§
+
+Remember to envelop tool calls, lets they be ignored by parser!
