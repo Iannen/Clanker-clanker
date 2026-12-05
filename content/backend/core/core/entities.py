@@ -121,49 +121,18 @@ class AssetPack(RepoItem):
         self.paths = paths
 
 class Delims:
-    FILELIST_START_OPEN = ("§llul§", "<")
-    FILELIST_START_CLOSE = ("§llur§", ">")
-    FILELIST_END_OPEN = ("§llel§", "</")
-    FILELIST_END_CLOSE = ("§ller§", ">")
-    MANIFEST_MEMBER = ("§mm§", "🗄️")
+    SECTION_HEADER = "# {}"
+    FILELIST_BLOCK = "<doc name=\"{}\">\n{}\n</doc>"
+    FULL_FILE_BLOCK = "<file path=\"{}\">\n{}\n</file>"
 
-    PROMPT_OPEN = ("§po§", "#")
-    PROMPT_CLOSE = ("§pc§", "")
+    TOOL_CALLS_OPEN = ("§tool_calls, open§", "<tool_calls>")
+    TOOL_CALLS_CLOSE = ("§tool_calls, close§", "</tool_calls>")
 
-    _OPEN_TMPL = '<{verb} path="{path}">'
-    _CLOSE_TMPL = '</{verb}>'
-    _SELF_CLOSE_TMPL = '<{verb} path="{path}"/>'
-    _SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
-
-    @staticmethod
-    def open(verb: str, path: str) -> str:
-        return Delims._OPEN_TMPL.format(verb=verb, path=path)
-
-    @staticmethod
-    def close(verb: str) -> str:
-        return Delims._CLOSE_TMPL.format(verb=verb)
-
-    @staticmethod
-    def self_close(verb: str, path: str, loc: int | None = None) -> str:
-        if loc is not None:
-            return Delims._SELF_CLOSE_LOC_TMPL.format(verb=verb, path=path, loc=loc)
-        return Delims._SELF_CLOSE_TMPL.format(verb=verb, path=path)
-
-    @staticmethod
-    def open_prefix(verb: str) -> str:
-        return f'<{verb} path="'
-
-    @staticmethod
-    def open_suffix(verb: str) -> str:
-        return '">'
-
-    @staticmethod
-    def self_close_prefix(verb: str) -> str:
-        return f'<{verb} path="'
-
-    @staticmethod
-    def self_close_suffix(verb: str) -> str:
-        return '"/>'
+    OPEN_TMPL = '<{verb} path="{path}">'
+    CLOSE_TMPL = '</{verb}>'
+    SELF_CLOSE_TMPL = '<{verb} path="{path}"/>'
+    SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
+    OPEN_NAME_TMPL = '<{verb} name="{name}">'
 
 class PathTokens:
     PUD = "<PUD>"

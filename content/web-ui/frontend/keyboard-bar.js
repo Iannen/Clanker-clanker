@@ -200,6 +200,10 @@ class KeyboardBar extends BaseComponent {
 
     getMsgs() { return this.#msgs; }
 
+    getSelected() {
+        return { domain: this.#selectedDomain, prompt: this.#selectedPrompt };
+    }
+
     setDomains(shared, pud) {
         this.#sharedDomains = shared || [];
         this.#pudDomains = pud || [];

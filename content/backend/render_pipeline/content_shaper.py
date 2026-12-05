@@ -10,7 +10,46 @@ class PromptContentShaper:
         if file is not None and file.name and file.name.endswith(".output-template"):
             content = self._substitute_placeholders(content)
         truncation_spec = file.truncation_spec if file is not None else None
-        return self.apply_truncation(content, truncation_spec)
+        head, middle, tail = self.split(content, truncation_spec)
+        return middle.rstrip("\n")
+
+    def split(self, content: str, spec: e.TruncationSpec | None) -> tuple[str, str, str]:
+        lines = content.splitlines()
+        if spec is None:
+            middle = "\n".join(lines) + "\n" if lines else ""
+            return "", middle, ""
+
+        from_idx = self._find_match_idx(lines, spec.from_line) if spec.from_line else None
+        if from_idx is not None:
+            head_lines = lines[:from_idx + 1]
+            middle_lines = lines[from_idx + 1:]
+        else:
+            head_lines = []
+            middle_lines = lines
+
+        up_idx = self._find_match_idx(middle_lines, spec.up_to) if spec.up_to else None
+        if up_idx is not None:
+            tail_lines_list = middle_lines[up_idx:]
+            middle_lines = middle_lines[:up_idx]
+        else:
+            tail_lines_list = []
+
+        middle_prefix = ""
+        if spec.tail_lines is not None and spec.tail_lines >= 0 and len(middle_lines) > spec.tail_lines:
+            discarded = middle_lines[:len(middle_lines) - spec.tail_lines]
+            middle_lines = middle_lines[-spec.tail_lines:] if spec.tail_lines > 0 else []
+            head_lines = head_lines + discarded
+            middle_prefix = "**truncated**\n"
+
+        head = "\n".join(head_lines) + "\n" if head_lines else ""
+        if middle_lines:
+            middle = middle_prefix + "\n".join(middle_lines) + "\n"
+        elif middle_prefix:
+            middle = middle_prefix
+        else:
+            middle = ""
+        tail = "\n".join(tail_lines_list) + "\n" if tail_lines_list else ""
+        return head, middle, tail
 
     def _substitute_placeholders(self, content: str) -> str:
         def _repl(m: re.Match) -> str:
@@ -19,41 +58,30 @@ class PromptContentShaper:
             arg1 = m.group(3).strip() if m.group(3) else None
             arg2 = m.group(4).strip() if m.group(4) else None
 
+            if verb == "tool_calls":
+                if op == "open":
+                    return e.Delims.TOOL_CALLS_OPEN[1]
+                if op == "close":
+                    return e.Delims.TOOL_CALLS_CLOSE[1]
+                return m.group(0)
+
             if op == "open":
                 if arg1 is None:
                     return m.group(0)
-                return e.Delims.open(verb, arg1)
+                return e.Delims.OPEN_TMPL.format(verb=verb, path=arg1)
             elif op == "close":
-                return e.Delims.close(verb)
+                return e.Delims.CLOSE_TMPL.format(verb=verb)
             elif op == "selfclose":
                 if arg1 is None:
                     return m.group(0)
-                loc = int(arg2) if arg2 is not None else None
-                return e.Delims.self_close(verb, arg1, loc=loc)
+                return e.Delims.SELF_CLOSE_TMPL.format(verb=verb, path=arg1)
+            elif op == "open_name":
+                if arg1 is None:
+                    return m.group(0)
+                return e.Delims.OPEN_NAME_TMPL.format(verb=verb, name=arg1)
             return m.group(0)
 
         return self._TOKEN_RE.sub(_repl, content)
-
-    def apply_truncation(self, content: str, spec: e.TruncationSpec | None) -> str:
-        if spec is None:
-            return content
-
-        lines = content.splitlines()
-
-        if spec.from_line:
-            idx = self._find_match_idx(lines, spec.from_line)
-            if idx is not None:
-                lines = lines[idx:]
-
-        if spec.up_to:
-            idx = self._find_match_idx(lines, spec.up_to)
-            if idx is not None:
-                lines = lines[:idx]
-
-        if spec.tail_lines is not None and len(lines) > spec.tail_lines:
-            return "**truncated**\n" + "\n".join(lines[-spec.tail_lines:])
-
-        return "\n".join(lines)
 
     def _find_match_idx(self, lines: list[str], pattern_str: str) -> int | None:
         try:

@@ -1,3 +1,4 @@
+§tool_calls, open§
 §update, open, path1§
 {{ALWAYS USE 'update' TAG FOR EXISTING FILES}}
 §update, close§
@@ -16,5 +17,6 @@
 
 §delete, selfclose, path5§
 §delete, selfclose, path6§
+§tool_calls, close§
 
 Use the above to effectuate changes on the codebase

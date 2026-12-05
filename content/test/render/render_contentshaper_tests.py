@@ -8,67 +8,121 @@ class TestPromptContentShaper(unittest.TestCase):
     def setUp(self):
         self.shaper = PromptContentShaper()
 
-    def test_non_template_file_passes_through_unchanged(self):
-        content = "hello §llul§ world"
-        file = e.File(name="README.md", truncation_spec=None)
-        result = self.shaper.process(content, file)
-        self.assertEqual(result, "hello §llul§ world")
+    def test_no_spec_returns_whole_content_as_middle(self):
+        head, middle, tail = self.shaper.split("a\nb\nc", None)
+        self.assertEqual(head, "")
+        self.assertEqual(middle, "a\nb\nc\n")
+        self.assertEqual(tail, "")
 
-    def test_template_file_placeholder_substitution(self):
-        content = "§file, open, path§\n§file, close§"
-        file = e.File(name="prompt.output-template", truncation_spec=None)
-        result = self.shaper.process(content, file)
-        self.assertEqual(result, '<file path="path">\n</file>')
+    def test_no_spec_empty_content(self):
+        head, middle, tail = self.shaper.split("", None)
+        self.assertEqual(head, "")
+        self.assertEqual(middle, "")
+        self.assertEqual(tail, "")
 
-    def test_template_file_fileset_placeholder_substitution(self):
-        content = "\n".join([
-            "§create, open, src/new.py§",
-            "§create, close§",
-            "§update, open, src/mod.py§",
-            "§update, close§",
-            "§delete, selfclose, src/old.py§",
-        ])
-        file = e.File(name="prompt.output-template", truncation_spec=None)
-        result = self.shaper.process(content, file)
-        self.assertEqual(
-            result,
-            "\n".join([
-                '<create path="src/new.py">',
-                '</create>',
-                '<update path="src/mod.py">',
-                '</update>',
-                '<delete path="src/old.py"/>',
-            ]),
-        )
+    def test_no_from_line_no_up_to(self):
+        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None)
+        head, middle, tail = self.shaper.split("a\nb\nc", spec)
+        self.assertEqual(head, "")
+        self.assertEqual(middle, "a\nb\nc\n")
+        self.assertEqual(tail, "")
 
-    def test_template_file_no_placeholder_tokens_remain(self):
-        content = "§update, open, b§\n§delete, selfclose, c§"
-        file = e.File(name="x.output-template", truncation_spec=None)
-        result = self.shaper.process(content, file)
-        self.assertNotIn("§", result)
+    def test_from_line_only(self):
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^b", up_to=None)
+        head, middle, tail = self.shaper.split("a\nb\nc", spec)
+        self.assertEqual(head, "a\nb\n")
+        self.assertEqual(middle, "c\n")
+        self.assertEqual(tail, "")
 
-    def test_truncation_applies_after_substitution(self):
+    def test_up_to_only(self):
+        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=r"^b")
+        head, middle, tail = self.shaper.split("a\nb\nc", spec)
+        self.assertEqual(head, "")
+        self.assertEqual(middle, "a\n")
+        self.assertEqual(tail, "b\nc\n")
+
+    def test_both_markers(self):
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^b", up_to=r"^d")
+        head, middle, tail = self.shaper.split("a\nb\nc\nd\ne", spec)
+        self.assertEqual(head, "a\nb\n")
+        self.assertEqual(middle, "c\n")
+        self.assertEqual(tail, "d\ne\n")
+
+    def test_tail_lines_truncation(self):
+        spec = e.TruncationSpec(tail_lines=1, from_line=None, up_to=None)
+        head, middle, tail = self.shaper.split("a\nb\nc", spec)
+        self.assertEqual(head, "a\nb\n")
+        self.assertEqual(middle, "**truncated**\nc\n")
+        self.assertEqual(tail, "")
+
+    def test_tail_lines_no_discard(self):
+        spec = e.TruncationSpec(tail_lines=3, from_line=None, up_to=None)
+        head, middle, tail = self.shaper.split("a\nb\nc", spec)
+        self.assertEqual(head, "")
+        self.assertEqual(middle, "a\nb\nc\n")
+        self.assertEqual(tail, "")
+
+    def test_tail_lines_zero(self):
+        spec = e.TruncationSpec(tail_lines=0, from_line=None, up_to=None)
+        head, middle, tail = self.shaper.split("a\nb", spec)
+        self.assertEqual(head, "a\nb\n")
+        self.assertEqual(middle, "**truncated**\n")
+        self.assertEqual(tail, "")
+
+    def test_empty_middle(self):
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^b", up_to=r"^c")
+        head, middle, tail = self.shaper.split("a\nb\nc", spec)
+        self.assertEqual(head, "a\nb\n")
+        self.assertEqual(middle, "")
+        self.assertEqual(tail, "c\n")
+
+    def test_marker_on_last_line(self):
+        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=r"^c")
+        head, middle, tail = self.shaper.split("a\nb\nc", spec)
+        self.assertEqual(head, "")
+        self.assertEqual(middle, "a\nb\n")
+        self.assertEqual(tail, "c\n")
+
+    def test_up_to_immediately_after_from_line(self):
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^b", up_to=r"^c")
+        head, middle, tail = self.shaper.split("a\nb\nc\nd", spec)
+        self.assertEqual(head, "a\nb\n")
+        self.assertEqual(middle, "")
+        self.assertEqual(tail, "c\nd\n")
+
+    def test_invalid_regex_treated_as_no_match(self):
+        spec = e.TruncationSpec(tail_lines=None, from_line="[", up_to="[")
+        head, middle, tail = self.shaper.split("a\nb", spec)
+        self.assertEqual(head, "")
+        self.assertEqual(middle, "a\nb\n")
+        self.assertEqual(tail, "")
+
+    def test_negative_tail_lines_treated_as_no_truncation(self):
+        spec = e.TruncationSpec(tail_lines=-1, from_line=None, up_to=None)
+        head, middle, tail = self.shaper.split("a\nb\nc", spec)
+        self.assertEqual(head, "")
+        self.assertEqual(middle, "a\nb\nc\n")
+        self.assertEqual(tail, "")
+
+    def test_process_returns_middle_stripped(self):
         content = "line1\n§file, open, content§\nline3\nline4"
         spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None)
         file = e.File(name="test.output-template", truncation_spec=spec)
         result = self.shaper.process(content, file)
         self.assertEqual(result, "**truncated**\nline3\nline4")
 
-    def test_none_file_passes_through_no_substitution(self):
-        content = "plain text §llul§"
-        result = self.shaper.process(content, None)
+    def test_process_non_template_passes_through(self):
+        content = "hello §llul§ world"
+        file = e.File(name="README.md", truncation_spec=None)
+        result = self.shaper.process(content, file)
+        self.assertEqual(result, "hello §llul§ world")
+
+    def test_process_none_file(self):
+        result = self.shaper.process("plain text §llul§", None)
         self.assertEqual(result, "plain text §llul§")
 
-    def test_from_line_on_template(self):
-        content = "§file, open, start§\nmiddle\n§file, close§"
-        spec = e.TruncationSpec(tail_lines=None, from_line=r"^middle", up_to=None)
-        file = e.File(name="t.output-template", truncation_spec=spec)
+    def test_template_placeholder_substitution(self):
+        content = "§file, open, path§\n§file, close§"
+        file = e.File(name="prompt.output-template", truncation_spec=None)
         result = self.shaper.process(content, file)
-        self.assertEqual(result, "middle\n</file>")
-
-    def test_up_to_on_template(self):
-        content = "§file, open, start§\nmiddle\n§file, close§"
-        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=r"^middle")
-        file = e.File(name="t.output-template", truncation_spec=spec)
-        result = self.shaper.process(content, file)
-        self.assertEqual(result, '<file path="start">')
+        self.assertEqual(result, '<file path="path">\n</file>')
