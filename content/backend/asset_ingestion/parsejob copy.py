@@ -21,7 +21,28 @@ class Parser:
     transitions = []
     root = False
     tag_attrs = ()
+    TAG: str | None = None
+    OPEN = None
+    CLOSE = None
     SELF_CLOSING = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        tag = cls.__dict__.get("TAG")
+        if tag is not None:
+            for attr in ("OPEN", "CLOSE", "SELF_CLOSING"):
+                val = cls.__dict__.get(attr)
+                if isinstance(val, str):
+                    setattr(cls, attr, val.replace("{TAG}", tag))
+                elif isinstance(val, (tuple, list)):
+                    setattr(
+                        cls,
+                        attr,
+                        type(val)(
+                            item.replace("{TAG}", tag) if isinstance(item, str) else item
+                            for item in val
+                        ),
+                    )
 
     def __init__(self, children, tag_attrs=(), errs=None):
         self.children = children
@@ -179,20 +200,22 @@ class Parser:
 
 
 class CF(Parser):
-    TAG = 'cf'
-    OPEN = ('<cf path="', '$path', '">')
-    CLOSE = ("</cf>",)
+    TAG = "cf"
+    OPEN = ('<{TAG} path="', '$path', '">')
+    CLOSE = ("</{TAG}>",)
     path = "$path"
 
 
 class DF(Parser):
-    SELF_CLOSING = ('<df path="', '$path', '" />')
+    TAG = "df"
+    SELF_CLOSING = ('<{TAG} path="', '$path', '" />')
     path = "$path"
 
 
 class TCB(Parser):
-    OPEN = ("<tcb>",)
-    CLOSE = ("</tcb>",)
+    TAG = "tcb"
+    OPEN = ("<{TAG}>",)
+    CLOSE = ("</{TAG}>",)
     transitions = [CF, DF]
 
 
