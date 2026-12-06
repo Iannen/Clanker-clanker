@@ -16,6 +16,34 @@ class Parser:
     def __init__(self, children, tag_attrs=()):
         self.children = children
         self.tag_attrs = tag_attrs
+        self._bind_slot_attrs()
+
+    def _bind_slot_attrs(self):
+        slots = {
+            val: name
+            for name, val in self.__class__.__dict__.items()
+            if isinstance(val, str) and val.startswith("$")
+        }
+        open_parts = getattr(self.__class__, "OPEN", ())
+        if isinstance(open_parts, (tuple, list)):
+            ordered_markers = [p for p in open_parts if isinstance(p, str) and p.startswith("$")]
+        else:
+            ordered_markers = []
+        if not ordered_markers:
+            ordered_markers = list(slots.keys())
+        for marker, value in zip(ordered_markers, self.tag_attrs):
+            attr_name = slots.get(marker)
+            if attr_name:
+                setattr(self, attr_name, value)
+
+    @classmethod
+    def _literal_parts(cls, attr: str):
+        parts = getattr(cls, attr, None)
+        if not parts:
+            return None
+        if isinstance(parts, str):
+            return parts
+        return tuple(p for p in parts if not (isinstance(p, str) and p.startswith("$")))
 
     def reassemble(self) -> str:
         open_tag = self.__class__.build_pattern("OPEN", self.tag_attrs)
@@ -31,7 +59,7 @@ class Parser:
 
     @classmethod
     def match_pattern(cls, attr: str, text: str):
-        parts = getattr(cls, attr, None)
+        parts = cls._literal_parts(attr)
         if not parts:
             return None
         if isinstance(parts, str):
@@ -43,7 +71,7 @@ class Parser:
 
     @classmethod
     def build_pattern(cls, attr: str, args: tuple[str, ...] = ()) -> str:
-        parts = getattr(cls, attr, None)
+        parts = cls._literal_parts(attr)
         if not parts:
             return ""
         if isinstance(parts, str):
@@ -107,7 +135,6 @@ class Parser:
                     children.append(result)
                     text = rem
                 case UnclosedTagError():
-                    #i just advance. it becomes a silent error for now
                     text_acc += text[:1]
                     text = text[1:]
                 case EndToken():
@@ -124,10 +151,10 @@ class Parser:
             return UnclosedTagError(), original
 
 
-
 class CF(Parser):
-    OPEN = ('<cf path="', '">')
+    OPEN = ('<cf path="', '$path', '">')
     CLOSE = ("</cf>",)
+    path = "$path"
 
 class TCB(Parser):
     OPEN = ("<tcb>",)
@@ -161,24 +188,39 @@ def test():
         print("-" * 40)
 
     # Single CF node inside TCB with attribute capture
-    cf_tree = ParseResult.parse("""outer<tcb>hi<cf path="doc.md">body</cf>bye</tcb>end""")
-    assert cf_tree.reassemble() == """outer<tcb>hi<cf path="doc.md">body</cf>bye</tcb>end"""
+    expected_doc_path = "doc.md"
+    cf_tree = ParseResult.parse(f"""outer<tcb>hi<cf path="{expected_doc_path}">body</cf>bye</tcb>end""")
+    assert cf_tree.reassemble() == f"""outer<tcb>hi<cf path="{expected_doc_path}">body</cf>bye</tcb>end"""
     tcb_nodes = [c for c in cf_tree.children if isinstance(c, TCB)]
     assert len(tcb_nodes) == 1
     cf_nodes = [c for c in tcb_nodes[0].children if isinstance(c, CF)]
     assert len(cf_nodes) == 1
-    assert cf_nodes[0].tag_attrs == ("doc.md",)
+    assert cf_nodes[0].path == expected_doc_path
+    assert cf_nodes[0].tag_attrs == (expected_doc_path,)
     assert cf_nodes[0].children == ["body"]
+    assert CF.path == "$path"
+    print("ATTR OK (single):", cf_nodes[0].path, "->", cf_nodes[0].tag_attrs)
 
-    # Multiple CF siblings keep independent tag_attrs
-    multi_cf = ParseResult.parse("""<tcb><cf path="p1">first</cf>mid<cf path="p2">second</cf></tcb>""")
-    assert multi_cf.reassemble() == """<tcb><cf path="p1">first</cf>mid<cf path="p2">second</cf></tcb>"""
+    # Empty attribute value
+    empty_tree = ParseResult.parse("""<tcb><cf path=""></cf></tcb>""")
+    empty_tcb = [c for c in empty_tree.children if isinstance(c, TCB)][0]
+    empty_cf = [c for c in empty_tcb.children if isinstance(c, CF)][0]
+    assert empty_cf.path == ""
+    assert empty_cf.tag_attrs == ("",)
+    print("ATTR OK (empty):", repr(empty_cf.path))
+
+    # Multiple CF siblings keep independent attributes and tag_attrs
+    p1, p2 = "p1", "p2"
+    multi_cf = ParseResult.parse(f"""<tcb><cf path="{p1}">first</cf>mid<cf path="{p2}">second</cf></tcb>""")
+    assert multi_cf.reassemble() == f"""<tcb><cf path="{p1}">first</cf>mid<cf path="{p2}">second</cf></tcb>"""
     multi_tcb = [c for c in multi_cf.children if isinstance(c, TCB)][0]
     multi_cf_nodes = [c for c in multi_tcb.children if isinstance(c, CF)]
+    assert [n.path for n in multi_cf_nodes] == [p1, p2]
     assert [(n.tag_attrs, n.children) for n in multi_cf_nodes] == [
-        (("p1",), ["first"]),
-        (("p2",), ["second"]),
+        ((p1,), ["first"]),
+        ((p2,), ["second"]),
     ]
+    print("ATTR OK (multi):", [n.path for n in multi_cf_nodes])
 
     # Bare <cf> without path attribute no longer matches CF
     bare_cf = ParseResult.parse("""<tcb><cf>bare</cf></tcb>""")
@@ -191,12 +233,27 @@ def test():
     assert outside_cf.reassemble() == """<cf path="outside">outside</cf>"""
     assert not any(isinstance(c, CF) for c in outside_cf.children)
 
+    # Multi-slot tag using $marker binding
+    class PairTag(Parser):
+        OPEN = ('<pair k="', '$k', '" v="', '$v', '">')
+        CLOSE = ("</pair>",)
+        k = "$k"
+        v = "$v"
+
+    matched_k, matched_v = "color", "blue"
+    args = PairTag.match_pattern("OPEN", f'<pair k="{matched_k}" v="{matched_v}">rest')
+    assert args == (matched_k, matched_v)
+    node = PairTag(["inner"], tag_attrs=args)
+    assert node.k == matched_k
+    assert node.v == matched_v
+    assert node.reassemble() == f'<pair k="{matched_k}" v="{matched_v}">inner</pair>'
+    print("ATTR OK (multi-slot):", node.k, node.v)
+
     # Direct pattern helpers
     assert CF.match_pattern("OPEN", '<cf path="abc">rest') == ("abc",)
     assert CF.build_pattern("OPEN", ("abc",)) == '<cf path="abc">'
     assert CF.match_pattern("CLOSE", "</cf>rest") == ()
     assert CF.build_pattern("CLOSE", ()) == "</cf>"
-
 
 if __name__ == "__main__":
     test()
