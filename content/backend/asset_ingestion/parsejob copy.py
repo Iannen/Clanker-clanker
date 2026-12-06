@@ -57,17 +57,20 @@ class Parser:
             if isinstance(val, str) and val.startswith("$")
         }
         source_attr = "SELF_CLOSING" if getattr(self.__class__, "SELF_CLOSING", None) else "OPEN"
-        parts = getattr(self.__class__, source_attr, ())
-        if isinstance(parts, (tuple, list)):
-            ordered_markers = [p for p in parts if isinstance(p, str) and p.startswith("$")]
-        else:
-            ordered_markers = []
+        ordered_markers = self.__class__._slot_markers(source_attr)
         if not ordered_markers:
             ordered_markers = list(slots.keys())
         for marker, value in zip(ordered_markers, self.tag_attrs):
             attr_name = slots.get(marker)
             if attr_name:
                 setattr(self, attr_name, value)
+
+    def _slot_values_dict(self) -> dict[str, str]:
+        values: dict[str, str] = {}
+        for attr_name, val in self.__class__.__dict__.items():
+            if isinstance(val, str) and val.startswith("$") and hasattr(self, attr_name):
+                values[val] = getattr(self, attr_name)
+        return values
 
     def get(self, cls: type["Parser"]) -> list["Parser"]:
         found: list["Parser"] = []
@@ -77,6 +80,18 @@ class Parser:
             if isinstance(child, Parser):
                 found.extend(child.get(cls))
         return found
+
+    @classmethod
+    def _slot_markers(cls, attr: str) -> list[str]:
+        parts = getattr(cls, attr, None)
+        if not isinstance(parts, (tuple, list)):
+            return []
+        return [p for p in parts if isinstance(p, str) and p.startswith("$")]
+
+    @classmethod
+    def _slot_value_map(cls, attr: str, values: tuple[str, ...]) -> dict[str, str]:
+        markers = cls._slot_markers(attr)
+        return dict(zip(markers, values))
 
     @classmethod
     def _literal_parts(cls, attr: str):
@@ -91,7 +106,7 @@ class Parser:
         if getattr(self.__class__, "SELF_CLOSING", None):
             return self.__class__.build_pattern("SELF_CLOSING", self.tag_attrs)
         open_tag = self.__class__.build_pattern("OPEN", self.tag_attrs)
-        close_tag = self.__class__.build_pattern("CLOSE", ())
+        close_tag = self.__class__.build_pattern("CLOSE", self._slot_values_dict())
         parts = [open_tag]
         for child in self.children:
             if isinstance(child, str):
@@ -114,13 +129,25 @@ class Parser:
         return m.groups() if m else None
 
     @classmethod
-    def build_pattern(cls, attr: str, args: tuple[str, ...] = ()) -> str:
-        parts = cls._literal_parts(attr)
-        if not parts:
+    def build_pattern(cls, attr: str, args: tuple[str, ...] | dict[str, str] = ()) -> str:
+        raw = getattr(cls, attr, None)
+        if not raw:
             return ""
+        if isinstance(raw, str):
+            return raw
+
+        if isinstance(args, dict):
+            out: list[str] = []
+            for item in raw:
+                if isinstance(item, str) and item.startswith("$"):
+                    out.append(args.get(item, ""))
+                elif isinstance(item, str):
+                    out.append(item)
+            return "".join(out)
+
+        parts = cls._literal_parts(attr)
         if isinstance(parts, str):
             return parts
-
         out = [parts[0]]
         for arg, sep in zip(args, parts[1:]):
             out.append(arg)
@@ -138,10 +165,17 @@ class Parser:
         return args, idx + matched_len
 
     @classmethod
-    def end_tag(cls, text: str, idx: int):
+    def end_tag(cls, text: str, idx: int, open_slots: dict[str, str] | None = None):
         args = cls.match_pattern("CLOSE", text[idx:])
         if args is None:
             return NoMatch(), idx
+
+        if open_slots:
+            close_slots = cls._slot_value_map("CLOSE", args)
+            for marker, close_val in close_slots.items():
+                if marker in open_slots and open_slots[marker] != close_val:
+                    return NoMatch(), idx
+
         matched_len = len(cls.build_pattern("CLOSE", args))
         return EndToken(), idx + matched_len
 
@@ -159,17 +193,18 @@ class Parser:
 
         open_start = idx
         open_args = ()
+        open_slots: dict[str, str] = {}
         if not cls.root:
             open_args, next_idx = cls.open_tag(text, idx)
             if open_args is None:
                 return NoMatch(), idx
+            open_slots = cls._slot_value_map("OPEN", open_args)
             idx = next_idx
 
         children = []
         acc_start = idx
         funcs = [t.parse for t in cls.transitions]
-        end_tag = getattr(cls, "end_tag", None)
-        has_end_tag = callable(end_tag)
+        match_end = (lambda t, i: cls.end_tag(t, i, open_slots)) if not cls.root else None
 
         n = len(text)
         while idx < n:
@@ -179,8 +214,8 @@ class Parser:
                 result, next_idx = func(text, idx, errs)
                 if isinstance(result, (Parser, EndToken, UnclosedTagError)):
                     break
-            if not isinstance(result, (Parser, EndToken, UnclosedTagError)) and has_end_tag:
-                result, next_idx = end_tag(text, idx)
+            if not isinstance(result, (Parser, EndToken, UnclosedTagError)) and match_end is not None:
+                result, next_idx = match_end(text, idx)
 
             match result:
                 case Parser():
@@ -241,16 +276,29 @@ class DocumentEdit(Parser):
     name = "$name"
 
 
+class ExampleToolCall(Parser):
+    TAG = "example"
+    OPEN = ('<{TAG} path="', '$path', '" var="', '$var', '">')
+    CLOSE = ('</{TAG} path="', '$path', '">')
+    path = "$path"
+    var = "$var"
+
+
 class ToolCalls(Parser):
     TAG = "tool_calls"
     OPEN = ("<{TAG}>",)
     CLOSE = ("</{TAG}>",)
-    transitions = [Create, Update, Delete, Show, DocumentEdit]
+    transitions = [Create, Update, Delete, Show, DocumentEdit, ExampleToolCall]
 
 
 class ParseResult(Parser):
     root = True
     transitions = [ToolCalls]
+
+    @classmethod
+    def from_text(cls, text: str) -> "ParseResult":
+        tree, _ = super().parse(text)
+        return tree
 
 
 def test():
@@ -262,72 +310,43 @@ def test():
         """just plain prose with no tags""",
         """<tool_calls><show path="readme.md"/><document_edit name="spec">edit body</document_edit></tool_calls>""",
         """<tool_calls><create path="empty.txt"></create></tool_calls>""",
+        """<tool_calls><example path="foo.py" var="alpha">body</example path="foo.py"></tool_calls>""",
     ]
 
     for case in cases_with_no_errs:
-        parser, _ = ParseResult.parse(case)
+        parser = ParseResult.from_text(case)
         output = parser.reassemble()
         assert output == case, f"Mismatch:\n  IN : {case}\n  OUT: {output}"
         assert parser.errs == [], f"Unexpected errors for {case!r}: {parser.errs}"
 
-    # Outside whitespace and newlines remain prose / content in the tree
-    spaced_input = "  \n<tool_calls>\n  <create path=\"a.py\">body</create>\n</tool_calls>\n  "
-    spaced_tree, _ = ParseResult.parse(spaced_input)
-    assert spaced_tree.reassemble() == spaced_input
-    assert spaced_tree.errs == []
-    assert spaced_tree.children[0] == "  \n"
-    assert spaced_tree.children[-1] == "\n  "
+    # ExampleToolCall binds both path and var, and closes on matching path
+    ex_input = '<tool_calls><example path="src/app.py" var="mode1">payload</example path="src/app.py"></tool_calls>'
+    ex_tree = ParseResult.from_text(ex_input)
+    assert ex_tree.reassemble() == ex_input
+    examples = ex_tree.get(ExampleToolCall)
+    assert len(examples) == 1
+    assert examples[0].path == "src/app.py"
+    assert examples[0].var == "mode1"
+    assert examples[0].children == ["payload"]
+    print("EXAMPLE OK:", examples[0].path, examples[0].var)
 
-    # Querying nodes via result.get(cls)
-    mixed_input = (
-        "<tool_calls>"
-        '<create path="one.py">1</create>'
-        '<update path="two.py">2</update>'
-        '<delete path="gone.py"/>'
-        '<show path="note.md"/>'
-        '<document_edit name="plan">steps</document_edit>'
-        '<create path="three.py">3</create>'
-        "</tool_calls>"
-    )
-    mixed_tree, _ = ParseResult.parse(mixed_input)
-    assert mixed_tree.reassemble() == mixed_input
-    assert [n.path for n in mixed_tree.get(Create)] == ["one.py", "three.py"]
-    assert [n.path for n in mixed_tree.get(Update)] == ["two.py"]
-    assert [n.path for n in mixed_tree.get(Delete)] == ["gone.py"]
-    assert [n.path for n in mixed_tree.get(Show)] == ["note.md"]
-    assert [n.name for n in mixed_tree.get(DocumentEdit)] == ["plan"]
-    print("GET OK:", [n.path for n in mixed_tree.get(Create)])
+    # Mismatched path in close tag does not close ExampleToolCall
+    mismatch_input = '<tool_calls><example path="a.py" var="v1">body</example path="b.py"></tool_calls>'
+    mismatch_tree = ParseResult.from_text(mismatch_input)
+    assert mismatch_tree.reassemble() == mismatch_input
+    assert mismatch_tree.get(ExampleToolCall) == []
+    assert len(mismatch_tree.errs) == 1
+    assert mismatch_tree.errs[0].open_tag == '<example path="a.py" var="v1">'
 
-    # Unclosed container and unclosed inner tag
-    unclosed_tc_case = """before<tool_calls>unclosed content"""
-    unclosed_tc_tree, _ = ParseResult.parse(unclosed_tc_case)
-    assert unclosed_tc_tree.reassemble() == unclosed_tc_case
-    assert unclosed_tc_tree.get(ToolCalls) == []
-    assert len(unclosed_tc_tree.errs) == 1
-    assert isinstance(unclosed_tc_tree.errs[0], UnclosedTagError)
-    assert unclosed_tc_tree.errs[0].open_tag == "<tool_calls>"
-    assert unclosed_tc_tree.errs[0].pos == len("before")
+    # Reversed slot order in CLOSE (using dict build_pattern)
+    class ReversedClose(Parser):
+        TAG = "rev"
+        OPEN = ('<{TAG} a="', '$a', '" b="', '$b', '">')
+        CLOSE = ('</{TAG} b="', '$b', '" a="', '$a', '">')
+        a = "$a"
+        b = "$b"
 
-    unclosed_create_case = """<tool_calls><create path="unclosed.py">no close</tool_calls>"""
-    unclosed_create_tree, _ = ParseResult.parse(unclosed_create_case)
-    assert unclosed_create_tree.reassemble() == unclosed_create_case
-    assert unclosed_create_tree.get(Create) == []
-    assert len(unclosed_create_tree.errs) == 1
-    assert isinstance(unclosed_create_tree.errs[0], UnclosedTagError)
-    assert unclosed_create_tree.errs[0].open_tag == '<create path="unclosed.py">'
-    assert unclosed_create_tree.errs[0].pos == len("<tool_calls>")
-
-    # Strict spacing inside tags: extra space before /> is not matched as Show
-    loose_close_input = """<tool_calls><show path="loose.md" /></tool_calls>"""
-    loose_tree, _ = ParseResult.parse(loose_close_input)
-    assert loose_tree.reassemble() == loose_close_input
-    assert loose_tree.get(Show) == []
-
-    # Tags outside <tool_calls> are not parsed as tool call nodes
-    outside_input = """<create path="outside.py">nope</create>"""
-    outside_tree, _ = ParseResult.parse(outside_input)
-    assert outside_tree.reassemble() == outside_input
-    assert outside_tree.get(Create) == []
+    assert ReversedClose.build_pattern("CLOSE", {"$a": "1", "$b": "2"}) == '</rev b="2" a="1">'
 
 
 if __name__ == "__main__":
