@@ -48,12 +48,10 @@ III. Bugs under investigation:
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 Backlog tail, Selected item/items:
-content/backend/asset_ingestion/parsejob.py
-content/test/ingestion/parsejob_tests.py
-
-lets add another tool call class . 'ShowFile'. This one does not have open and close tags, nor content. it only has a selfclose tag, and this tag has path attr
-
-
+content/backend/asset_ingestion/parsejob copy.py
+content/backend/asset_ingestion/ingestion_service.py
+content/backend/asset_ingestion/ingestion_parser.py
+content/backend/core/core/entities.py
 Backlog tail end
 
 VI. finished stuffs

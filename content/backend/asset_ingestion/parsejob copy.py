@@ -2,20 +2,30 @@
 
 import re
 
+
 class EndToken:
     pass
 
-class NoMatch:pass
-class UnclosedTagError: pass
+
+class NoMatch:
+    pass
+
+
+class UnclosedTagError:
+    def __init__(self, open_tag: str, pos: int):
+        self.open_tag = open_tag
+        self.pos = pos
+
 
 class Parser:
     transitions = []
     root = False
     tag_attrs = ()
 
-    def __init__(self, children, tag_attrs=()):
+    def __init__(self, children, tag_attrs=(), errs=None):
         self.children = children
         self.tag_attrs = tag_attrs
+        self.errs = errs if errs is not None else []
         self._bind_slot_attrs()
 
     def _bind_slot_attrs(self):
@@ -84,71 +94,77 @@ class Parser:
         return "".join(out)
 
     @classmethod
-    def open_tag(cls, text):
+    def open_tag(cls, text: str, idx: int):
         if cls.root:
-            return (), text
-        args = cls.match_pattern("OPEN", text)
+            return (), idx
+        args = cls.match_pattern("OPEN", text[idx:])
         if args is None:
-            return None, text
+            return None, idx
         matched_len = len(cls.build_pattern("OPEN", args))
-        return args, text[matched_len:]
+        return args, idx + matched_len
 
     @classmethod
-    def end_tag(cls, text):
-        args = cls.match_pattern("CLOSE", text)
+    def end_tag(cls, text: str, idx: int):
+        args = cls.match_pattern("CLOSE", text[idx:])
         if args is None:
-            return NoMatch(), text
+            return NoMatch(), idx
         matched_len = len(cls.build_pattern("CLOSE", args))
-        return EndToken(), text[matched_len:]
+        return EndToken(), idx + matched_len
 
     @classmethod
-    def parse(cls, original):
-        open_args = ()
-        if cls.root:
-            text = original
-        else:
-            open_args, remainder = cls.open_tag(original)
-            if open_args is None:
+    def parse(cls, text: str, idx: int = 0, errs: list | None = None):
+        if errs is None:
+            errs = []
 
-                return NoMatch(), original
-            text = remainder
+        open_start = idx
+        open_args = ()
+        if not cls.root:
+            open_args, next_idx = cls.open_tag(text, idx)
+            if open_args is None:
+                return NoMatch(), idx
+            idx = next_idx
 
         children = []
-        text_acc = ""
+        acc_start = idx
         funcs = [t.parse for t in cls.transitions]
         end_tag = getattr(cls, "end_tag", None)
-        if callable(end_tag):
-            funcs.append(end_tag)
+        has_end_tag = callable(end_tag)
 
-        while text:
+        n = len(text)
+        while idx < n:
             result = NoMatch()
-            rem = text
+            next_idx = idx
             for func in funcs:
-                result, rem = func(text)
-                if isinstance(result, (Parser, EndToken)):
+                result, next_idx = func(text, idx, errs)
+                if isinstance(result, (Parser, EndToken, UnclosedTagError)):
                     break
+            if not isinstance(result, (Parser, EndToken, UnclosedTagError)) and has_end_tag:
+                result, next_idx = end_tag(text, idx)
 
             match result:
                 case Parser():
-                    children.append(text_acc)
-                    text_acc = ""
+                    if acc_start < idx:
+                        children.append(text[acc_start:idx])
                     children.append(result)
-                    text = rem
+                    idx = next_idx
+                    acc_start = idx
                 case UnclosedTagError():
-                    text_acc += text[:1]
-                    text = text[1:]
+                    errs.append(result)
+                    idx += 1
                 case EndToken():
-                    children.append(text_acc)
-                    return cls(children, tag_attrs=open_args), rem
+                    if acc_start < idx:
+                        children.append(text[acc_start:idx])
+                    return cls(children, tag_attrs=open_args, errs=errs), next_idx
                 case NoMatch():
-                    text_acc += text[:1]
-                    text = text[1:]
+                    idx += 1
 
         if cls.root:
-            children.append(text_acc)
-            return cls(children)
+            if acc_start < idx:
+                children.append(text[acc_start:idx])
+            return cls(children, errs=errs), idx
         else:
-            return UnclosedTagError(), original
+            open_str = cls.build_pattern("OPEN", open_args)
+            return UnclosedTagError(open_str, open_start), open_start
 
 
 class CF(Parser):
@@ -156,10 +172,12 @@ class CF(Parser):
     CLOSE = ("</cf>",)
     path = "$path"
 
+
 class TCB(Parser):
     OPEN = ("<tcb>",)
     CLOSE = ("</tcb>",)
     transitions = [CF]
+
 
 class ParseResult(Parser):
     root = True
@@ -167,32 +185,65 @@ class ParseResult(Parser):
 
 
 def test():
-    cases = [
+    cases_with_no_errs = [
         """prose<tcb>prose</tcb>prose""",
         """prose<tcb>prose<cf path="hello">fcontent</cf>prose</tcb>prose""",
         """start<tcb>one</tcb>mid<tcb>two</tcb>end""",
         """before<tcb></tcb>after""",
         """just plain prose with no tags""",
-        """before<tcb>unclosed content without closing tag""",
         """<tcb><cf path="a">one</cf><cf path="b">two</cf></tcb>""",
         """<tcb><cf path="empty"></cf></tcb>""",
-        """<tcb><cf path="unclosed">no end tag</tcb>""",
     ]
 
-    for case in cases:
-        parser = ParseResult.parse(case)
+    for case in cases_with_no_errs:
+        parser, _ = ParseResult.parse(case)
         output = parser.reassemble()
-        print("IN :", case)
-        print("OUT:", output)
         assert output == case, f"Mismatch:\n  IN : {case}\n  OUT: {output}"
-        print("-" * 40)
+        assert parser.errs == [], f"Unexpected errors for {case!r}: {parser.errs}"
 
-    # Single CF node inside TCB with attribute capture
+    # Unclosed outer TCB: recorded at exact start offset, round-trip intact, no TCB child parsed
+    unclosed_tcb_case = """before<tcb>unclosed content without closing tag"""
+    unclosed_tcb_tree, _ = ParseResult.parse(unclosed_tcb_case)
+    assert unclosed_tcb_tree.reassemble() == unclosed_tcb_case
+    assert not any(isinstance(c, TCB) for c in unclosed_tcb_tree.children)
+    assert len(unclosed_tcb_tree.errs) == 1
+    assert isinstance(unclosed_tcb_tree.errs[0], UnclosedTagError)
+    assert unclosed_tcb_tree.errs[0].open_tag == "<tcb>"
+    assert unclosed_tcb_tree.errs[0].pos == len("before")
+
+    # Unclosed inner CF inside closed TCB: TCB still closes, no CF node created, error recorded
+    unclosed_cf_case = """<tcb><cf path="unclosed">no end tag</tcb>"""
+    unclosed_cf_tree, _ = ParseResult.parse(unclosed_cf_case)
+    assert unclosed_cf_tree.reassemble() == unclosed_cf_case
+    tcb_only = [c for c in unclosed_cf_tree.children if isinstance(c, TCB)]
+    assert len(tcb_only) == 1
+    assert not any(isinstance(c, CF) for c in tcb_only[0].children)
+    assert len(unclosed_cf_tree.errs) == 1
+    assert isinstance(unclosed_cf_tree.errs[0], UnclosedTagError)
+    assert unclosed_cf_tree.errs[0].open_tag == '<cf path="unclosed">'
+    assert unclosed_cf_tree.errs[0].pos == len("<tcb>")
+
+    # Multiple unclosed tags: preserve discovery order and accurate original offsets
+    multi_unclosed = """a<tcb>x<cf path="first">1<tcb>y"""
+    multi_err_tree, _ = ParseResult.parse(multi_unclosed)
+    assert multi_err_tree.reassemble() == multi_unclosed
+    assert not any(isinstance(c, (TCB, CF)) for c in multi_err_tree.children)
+    assert [(e.open_tag, e.pos) for e in multi_err_tree.errs] == [
+        ('<cf path="first">', 7),
+        ("<tcb>", 1),
+        ("<tcb>", 25),
+    ]
+
+    # Single CF node inside TCB with attribute capture and exact children
     expected_doc_path = "doc.md"
-    cf_tree = ParseResult.parse(f"""outer<tcb>hi<cf path="{expected_doc_path}">body</cf>bye</tcb>end""")
-    assert cf_tree.reassemble() == f"""outer<tcb>hi<cf path="{expected_doc_path}">body</cf>bye</tcb>end"""
+    cf_input = f"""outer<tcb>hi<cf path="{expected_doc_path}">body</cf>bye</tcb>end"""
+    cf_tree, _ = ParseResult.parse(cf_input)
+    assert cf_tree.reassemble() == cf_input
+    assert cf_tree.errs == []
     tcb_nodes = [c for c in cf_tree.children if isinstance(c, TCB)]
     assert len(tcb_nodes) == 1
+    assert tcb_nodes[0].children[0] == "hi"
+    assert tcb_nodes[0].children[-1] == "bye"
     cf_nodes = [c for c in tcb_nodes[0].children if isinstance(c, CF)]
     assert len(cf_nodes) == 1
     assert cf_nodes[0].path == expected_doc_path
@@ -202,17 +253,23 @@ def test():
     print("ATTR OK (single):", cf_nodes[0].path, "->", cf_nodes[0].tag_attrs)
 
     # Empty attribute value
-    empty_tree = ParseResult.parse("""<tcb><cf path=""></cf></tcb>""")
+    empty_input = """<tcb><cf path=""></cf></tcb>"""
+    empty_tree, _ = ParseResult.parse(empty_input)
+    assert empty_tree.reassemble() == empty_input
+    assert empty_tree.errs == []
     empty_tcb = [c for c in empty_tree.children if isinstance(c, TCB)][0]
     empty_cf = [c for c in empty_tcb.children if isinstance(c, CF)][0]
     assert empty_cf.path == ""
     assert empty_cf.tag_attrs == ("",)
+    assert empty_cf.children == []
     print("ATTR OK (empty):", repr(empty_cf.path))
 
     # Multiple CF siblings keep independent attributes and tag_attrs
     p1, p2 = "p1", "p2"
-    multi_cf = ParseResult.parse(f"""<tcb><cf path="{p1}">first</cf>mid<cf path="{p2}">second</cf></tcb>""")
-    assert multi_cf.reassemble() == f"""<tcb><cf path="{p1}">first</cf>mid<cf path="{p2}">second</cf></tcb>"""
+    multi_input = f"""<tcb><cf path="{p1}">first</cf>mid<cf path="{p2}">second</cf></tcb>"""
+    multi_cf, _ = ParseResult.parse(multi_input)
+    assert multi_cf.reassemble() == multi_input
+    assert multi_cf.errs == []
     multi_tcb = [c for c in multi_cf.children if isinstance(c, TCB)][0]
     multi_cf_nodes = [c for c in multi_tcb.children if isinstance(c, CF)]
     assert [n.path for n in multi_cf_nodes] == [p1, p2]
@@ -222,15 +279,20 @@ def test():
     ]
     print("ATTR OK (multi):", [n.path for n in multi_cf_nodes])
 
-    # Bare <cf> without path attribute no longer matches CF
-    bare_cf = ParseResult.parse("""<tcb><cf>bare</cf></tcb>""")
-    assert bare_cf.reassemble() == """<tcb><cf>bare</cf></tcb>"""
+    # Bare <cf> without path attribute does not match CF and produces no error
+    bare_input = """<tcb><cf>bare</cf></tcb>"""
+    bare_cf, _ = ParseResult.parse(bare_input)
+    assert bare_cf.reassemble() == bare_input
+    assert bare_cf.errs == []
     bare_tcb = [c for c in bare_cf.children if isinstance(c, TCB)][0]
     assert not any(isinstance(c, CF) for c in bare_tcb.children)
+    assert "".join(c for c in bare_tcb.children if isinstance(c, str)) == "<cf>bare</cf>"
 
-    # CF outside TCB should NOT be parsed as CF (TCB is the only root transition)
-    outside_cf = ParseResult.parse("""<cf path="outside">outside</cf>""")
-    assert outside_cf.reassemble() == """<cf path="outside">outside</cf>"""
+    # CF outside TCB is not parsed as CF and produces no error
+    outside_input = """<cf path="outside">outside</cf>"""
+    outside_cf, _ = ParseResult.parse(outside_input)
+    assert outside_cf.reassemble() == outside_input
+    assert outside_cf.errs == []
     assert not any(isinstance(c, CF) for c in outside_cf.children)
 
     # Multi-slot tag using $marker binding
@@ -254,6 +316,7 @@ def test():
     assert CF.build_pattern("OPEN", ("abc",)) == '<cf path="abc">'
     assert CF.match_pattern("CLOSE", "</cf>rest") == ()
     assert CF.build_pattern("CLOSE", ()) == "</cf>"
+
 
 if __name__ == "__main__":
     test()
