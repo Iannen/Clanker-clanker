@@ -52,6 +52,15 @@ content/backend/asset_ingestion/parsejob copy.py
 content/backend/asset_ingestion/ingestion_service.py
 content/backend/asset_ingestion/ingestion_parser.py
 content/backend/core/core/entities.py
+
+TODO LIST
+1. Content cleaning: Add a helper/method to strip outer blank lines and code fences while keeping node children raw so reassemble() stays lossless.
+2. Slot-aware closers: Apply slot-aware closing patterns to Create, Update, and DocumentEdit (matching ExampleToolCall).
+3. Prose wrapper: Wrap accumulated text slices in a Prose node class before appending to children so tree nodes are uniform.
+4. Formatted reconstruction: Add reassemble_formatted() for display/prompt examples while keeping reassemble() strictly lossless for round-trip tests.
+5. Improve the instantiation api for purpose of example generation - passing 'tag_attrs' isnt too hot. can we somethow give them an api where we pass an optional list of child nodes, and then named args by their declaration
+6. Service wiring: Update apply_file_changes in ingestion_service.py to use ParseResult.from_text() and result.get(...) with post-parse checks.
+
 Backlog tail end
 
 VI. finished stuffs
