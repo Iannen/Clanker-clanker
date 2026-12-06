@@ -48,46 +48,12 @@ III. Bugs under investigation:
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 Backlog tail, Selected item/items:
-2. Give ToolCallBlock and CreateFile method contracts for tag construction and tag matching
-    [ ] 'content/backend/asset_ingestion/parsejob.py': Add classmethod token and finder APIs to ToolCallBlock and CreateFile, then route parser construction/matching through those methods
-        - ToolCallBlock:
-            - `open_tag() -> str`
-            - `close_tag() -> str`
-            - `find_open(text: str) -> re.Match | None`
-            - `find_close(text: str) -> re.Match | None`
-        - CreateFile:
-            - `open_tag(path: str) -> str`
-            - `close_tag(path: str) -> str`
-            - `find_open(text: str) -> re.Match | None`
-            - `find_close(text: str) -> re.Match | None`
-        - All methods are classmethods; construction/finding sites hold strings, not instances.
-        - `CreateFile.close_tag(path)` accepts `path: str` but deliberately does not use it; the dead argument is intentional symmetry with `open_tag(path)`.
-        - `find_open(text)` / `find_close(text)` always take `text` as the first and only argument. In the parser, the passed value is the current `cursor`.
-        - Prose and ParseJob remain method-less; they do not represent delimited tag constructs.
-        - Keep the compiled regexes class-owned conceptually, but do not expose them as direct consumer API in this parser or its tests. Both files consume methods only.
-        - ToolCallBlock regexes should derive from `open_tag()` / `close_tag()`, not from duplicated literal text.
-        - CreateFile close regex should derive from `close_tag(path)`, not from duplicated literal text.
-        - CreateFile open regex cannot be derived from the concrete output of `open_tag(path)` because it must match any path. Express the cf opener as class-owned prefix / path-pattern / suffix pieces, then compose both `open_tag(path)` and `find_open(text)` from those pieces.
-        - When composing `CreateFile` find patterns, escape only literal prefix/suffix text; the path character class is intentional matcher syntax and must not be escaped.
-        - Route parser usages through the method API:
-            - PARSEJOB opener lookup: `ToolCallBlock.find_open(cursor)`
-            - TCB close split: `_split_close(cursor, ToolCallBlock.find_close(cursor))`
-            - TCB cf descend check: `CreateFile.find_open(cursor)`
-            - CF close split: `_split_close(cursor, CreateFile.find_close(cursor))`
-        - `_split_close` becomes `_split_close(text: str, match: re.Match | None) -> tuple[str, str | None]`; it no longer accepts a regex pattern.
-        - The two unterminated branches in `ParseJob.parse` that reconstruct literal `<tcb>` text should call `ToolCallBlock.open_tag()`; leave existing cf-implies-tcb behavior unchanged.
-        - State machine, `_split_close` semantics, `has_errors`, `unterminated`, and offset arithmetic remain unchanged.
-    [ ] 'content/test/ingestion/parsejob_tests.py': Use the method API for well-formed token construction while preserving malformed literals
-        - Rebind `OPEN_TAG` / `CLOSE_TAG` to `ToolCallBlock.open_tag()` / `ToolCallBlock.close_tag()`, or remove the aliases and call the methods directly in fixtures.
-        - `_cf` should be built from `CreateFile.open_tag(path)`, the supplied content, and `CreateFile.close_tag(path)`; it is the main conformant cf construction helper.
-        - Conformant expected prose such as `<tcb>` or `</tcb>` may be produced through ToolCallBlock methods when it is intentionally constructing valid tag text.
-        - Keep malformed, near-miss, and grammar-sensitive literals hand-written:
-            - `a<cf>b<cf path=>c<cf path ="x">d`
-            - `<cf path="">body</cf>`
-            - bare `<cf path="a.txt">x</cf>` prose
-            - malformed close tag examples such as `</tcb_badclose>`
-        - Do not generate erroneous examples from the class methods; hardcode them so the tests still exercise malformed input.
-        - No test should depend on direct `_RE` attribute access.
+content/backend/asset_ingestion/parsejob.py
+content/test/ingestion/parsejob_tests.py
+
+lets add another tool call class . 'ShowFile'. This one does not have open and close tags, nor content. it only has a selfclose tag, and this tag has path attr
+
+
 Backlog tail end
 
 VI. finished stuffs
@@ -347,3 +313,44 @@ Introduce master envelope tag tool_calls for tool calling
     [x] 'content/test/ingestion/parsejob_tests.py': Remove every `#` comment and the _cf docstring
         - keep OPEN_TAG / CLOSE_TAG aliases and all fixtures verbatim, including 'a<cf>b<cf path=>c<cf path ="x">d' and the bare-cf prose sample
         - do not resolve the cf-grammar duplication or the OPEN_RE rename hazard here; those are separate items
+        
+2. Give ToolCallBlock and CreateFile method contracts for tag construction and tag matching
+    [x] 'content/backend/asset_ingestion/parsejob.py': Add classmethod token and finder APIs to ToolCallBlock and CreateFile, then route parser construction/matching through those methods
+        - ToolCallBlock:
+            - `open_tag() -> str`
+            - `close_tag() -> str`
+            - `find_open(text: str) -> re.Match | None`
+            - `find_close(text: str) -> re.Match | None`
+        - CreateFile:
+            - `open_tag(path: str) -> str`
+            - `close_tag(path: str) -> str`
+            - `find_open(text: str) -> re.Match | None`
+            - `find_close(text: str) -> re.Match | None`
+        - All methods are classmethods; construction/finding sites hold strings, not instances.
+        - `CreateFile.close_tag(path)` accepts `path: str` but deliberately does not use it; the dead argument is intentional symmetry with `open_tag(path)`.
+        - `find_open(text)` / `find_close(text)` always take `text` as the first and only argument. In the parser, the passed value is the current `cursor`.
+        - Prose and ParseJob remain method-less; they do not represent delimited tag constructs.
+        - Keep the compiled regexes class-owned conceptually, but do not expose them as direct consumer API in this parser or its tests. Both files consume methods only.
+        - ToolCallBlock regexes should derive from `open_tag()` / `close_tag()`, not from duplicated literal text.
+        - CreateFile close regex should derive from `close_tag(path)`, not from duplicated literal text.
+        - CreateFile open regex cannot be derived from the concrete output of `open_tag(path)` because it must match any path. Express the cf opener as class-owned prefix / path-pattern / suffix pieces, then compose both `open_tag(path)` and `find_open(text)` from those pieces.
+        - When composing `CreateFile` find patterns, escape only literal prefix/suffix text; the path character class is intentional matcher syntax and must not be escaped.
+        - Route parser usages through the method API:
+            - PARSEJOB opener lookup: `ToolCallBlock.find_open(cursor)`
+            - TCB close split: `_split_close(cursor, ToolCallBlock.find_close(cursor))`
+            - TCB cf descend check: `CreateFile.find_open(cursor)`
+            - CF close split: `_split_close(cursor, CreateFile.find_close(cursor))`
+        - `_split_close` becomes `_split_close(text: str, match: re.Match | None) -> tuple[str, str | None]`; it no longer accepts a regex pattern.
+        - The two unterminated branches in `ParseJob.parse` that reconstruct literal `<tcb>` text should call `ToolCallBlock.open_tag()`; leave existing cf-implies-tcb behavior unchanged.
+        - State machine, `_split_close` semantics, `has_errors`, `unterminated`, and offset arithmetic remain unchanged.
+    [x] 'content/test/ingestion/parsejob_tests.py': Use the method API for well-formed token construction while preserving malformed literals
+        - Rebind `OPEN_TAG` / `CLOSE_TAG` to `ToolCallBlock.open_tag()` / `ToolCallBlock.close_tag()`, or remove the aliases and call the methods directly in fixtures.
+        - `_cf` should be built from `CreateFile.open_tag(path)`, the supplied content, and `CreateFile.close_tag(path)`; it is the main conformant cf construction helper.
+        - Conformant expected prose such as `<tcb>` or `</tcb>` may be produced through ToolCallBlock methods when it is intentionally constructing valid tag text.
+        - Keep malformed, near-miss, and grammar-sensitive literals hand-written:
+            - `a<cf>b<cf path=>c<cf path ="x">d`
+            - `<cf path="">body</cf>`
+            - bare `<cf path="a.txt">x</cf>` prose
+            - malformed close tag examples such as `</tcb_badclose>`
+        - Do not generate erroneous examples from the class methods; hardcode them so the tests still exercise malformed input.
+        - No test should depend on direct `_RE` attribute access.
