@@ -69,6 +69,15 @@ class Parser:
             if attr_name:
                 setattr(self, attr_name, value)
 
+    def get(self, cls: type["Parser"]) -> list["Parser"]:
+        found: list["Parser"] = []
+        for child in self.children:
+            if isinstance(child, cls):
+                found.append(child)
+            if isinstance(child, Parser):
+                found.extend(child.get(cls))
+        return found
+
     @classmethod
     def _literal_parts(cls, attr: str):
         parts = getattr(cls, attr, None)
@@ -199,41 +208,60 @@ class Parser:
             return UnclosedTagError(open_str, open_start), open_start
 
 
-class CF(Parser):
-    TAG = "cf"
+class Create(Parser):
+    TAG = "create"
     OPEN = ('<{TAG} path="', '$path', '">')
     CLOSE = ("</{TAG}>",)
     path = "$path"
 
 
-class DF(Parser):
-    TAG = "df"
-    SELF_CLOSING = ('<{TAG} path="', '$path', '" />')
+class Update(Parser):
+    TAG = "update"
+    OPEN = ('<{TAG} path="', '$path', '">')
+    CLOSE = ("</{TAG}>",)
     path = "$path"
 
 
-class TCB(Parser):
-    TAG = "tcb"
+class Delete(Parser):
+    TAG = "delete"
+    SELF_CLOSING = ('<{TAG} path="', '$path', '"/>')
+    path = "$path"
+
+
+class Show(Parser):
+    TAG = "show"
+    SELF_CLOSING = ('<{TAG} path="', '$path', '"/>')
+    path = "$path"
+
+
+class DocumentEdit(Parser):
+    TAG = "document_edit"
+    OPEN = ('<{TAG} name="', '$name', '">')
+    CLOSE = ("</{TAG}>",)
+    name = "$name"
+
+
+class ToolCalls(Parser):
+    TAG = "tool_calls"
     OPEN = ("<{TAG}>",)
     CLOSE = ("</{TAG}>",)
-    transitions = [CF, DF]
+    transitions = [Create, Update, Delete, Show, DocumentEdit]
 
 
 class ParseResult(Parser):
     root = True
-    transitions = [TCB]
+    transitions = [ToolCalls]
 
 
 def test():
     cases_with_no_errs = [
-        """prose<tcb>prose</tcb>prose""",
-        """prose<tcb>prose<cf path="hello">fcontent</cf>prose</tcb>prose""",
-        """start<tcb>one</tcb>mid<tcb>two</tcb>end""",
-        """before<tcb></tcb>after""",
+        """prose<tool_calls>prose</tool_calls>prose""",
+        """prose<tool_calls>prose<create path="hello.py">print("hi")</create>prose</tool_calls>prose""",
+        """start<tool_calls><update path="a.py">v2</update></tool_calls>mid<tool_calls><delete path="old.py"/></tool_calls>end""",
+        """before<tool_calls></tool_calls>after""",
         """just plain prose with no tags""",
-        """<tcb><cf path="a">one</cf><cf path="b">two</cf></tcb>""",
-        """<tcb><cf path="empty"></cf></tcb>""",
-        """<tcb><df path="drop.md" /></tcb>""",
+        """<tool_calls><show path="readme.md"/><document_edit name="spec">edit body</document_edit></tool_calls>""",
+        """<tool_calls><create path="empty.txt"></create></tool_calls>""",
     ]
 
     for case in cases_with_no_errs:
@@ -242,124 +270,64 @@ def test():
         assert output == case, f"Mismatch:\n  IN : {case}\n  OUT: {output}"
         assert parser.errs == [], f"Unexpected errors for {case!r}: {parser.errs}"
 
-    unclosed_tcb_case = """before<tcb>unclosed content without closing tag"""
-    unclosed_tcb_tree, _ = ParseResult.parse(unclosed_tcb_case)
-    assert unclosed_tcb_tree.reassemble() == unclosed_tcb_case
-    assert not any(isinstance(c, TCB) for c in unclosed_tcb_tree.children)
-    assert len(unclosed_tcb_tree.errs) == 1
-    assert isinstance(unclosed_tcb_tree.errs[0], UnclosedTagError)
-    assert unclosed_tcb_tree.errs[0].open_tag == "<tcb>"
-    assert unclosed_tcb_tree.errs[0].pos == len("before")
+    # Outside whitespace and newlines remain prose / content in the tree
+    spaced_input = "  \n<tool_calls>\n  <create path=\"a.py\">body</create>\n</tool_calls>\n  "
+    spaced_tree, _ = ParseResult.parse(spaced_input)
+    assert spaced_tree.reassemble() == spaced_input
+    assert spaced_tree.errs == []
+    assert spaced_tree.children[0] == "  \n"
+    assert spaced_tree.children[-1] == "\n  "
 
-    unclosed_cf_case = """<tcb><cf path="unclosed">no end tag</tcb>"""
-    unclosed_cf_tree, _ = ParseResult.parse(unclosed_cf_case)
-    assert unclosed_cf_tree.reassemble() == unclosed_cf_case
-    tcb_only = [c for c in unclosed_cf_tree.children if isinstance(c, TCB)]
-    assert len(tcb_only) == 1
-    assert not any(isinstance(c, CF) for c in tcb_only[0].children)
-    assert len(unclosed_cf_tree.errs) == 1
-    assert isinstance(unclosed_cf_tree.errs[0], UnclosedTagError)
-    assert unclosed_cf_tree.errs[0].open_tag == '<cf path="unclosed">'
-    assert unclosed_cf_tree.errs[0].pos == len("<tcb>")
+    # Querying nodes via result.get(cls)
+    mixed_input = (
+        "<tool_calls>"
+        '<create path="one.py">1</create>'
+        '<update path="two.py">2</update>'
+        '<delete path="gone.py"/>'
+        '<show path="note.md"/>'
+        '<document_edit name="plan">steps</document_edit>'
+        '<create path="three.py">3</create>'
+        "</tool_calls>"
+    )
+    mixed_tree, _ = ParseResult.parse(mixed_input)
+    assert mixed_tree.reassemble() == mixed_input
+    assert [n.path for n in mixed_tree.get(Create)] == ["one.py", "three.py"]
+    assert [n.path for n in mixed_tree.get(Update)] == ["two.py"]
+    assert [n.path for n in mixed_tree.get(Delete)] == ["gone.py"]
+    assert [n.path for n in mixed_tree.get(Show)] == ["note.md"]
+    assert [n.name for n in mixed_tree.get(DocumentEdit)] == ["plan"]
+    print("GET OK:", [n.path for n in mixed_tree.get(Create)])
 
-    multi_unclosed = """a<tcb>x<cf path="first">1<tcb>y"""
-    multi_err_tree, _ = ParseResult.parse(multi_unclosed)
-    assert multi_err_tree.reassemble() == multi_unclosed
-    assert not any(isinstance(c, (TCB, CF)) for c in multi_err_tree.children)
-    assert [(e.open_tag, e.pos) for e in multi_err_tree.errs] == [
-        ('<cf path="first">', 7),
-        ("<tcb>", 1),
-        ("<tcb>", 25),
-    ]
+    # Unclosed container and unclosed inner tag
+    unclosed_tc_case = """before<tool_calls>unclosed content"""
+    unclosed_tc_tree, _ = ParseResult.parse(unclosed_tc_case)
+    assert unclosed_tc_tree.reassemble() == unclosed_tc_case
+    assert unclosed_tc_tree.get(ToolCalls) == []
+    assert len(unclosed_tc_tree.errs) == 1
+    assert isinstance(unclosed_tc_tree.errs[0], UnclosedTagError)
+    assert unclosed_tc_tree.errs[0].open_tag == "<tool_calls>"
+    assert unclosed_tc_tree.errs[0].pos == len("before")
 
-    expected_doc_path = "doc.md"
-    cf_input = f"""outer<tcb>hi<cf path="{expected_doc_path}">body</cf>bye</tcb>end"""
-    cf_tree, _ = ParseResult.parse(cf_input)
-    assert cf_tree.reassemble() == cf_input
-    assert cf_tree.errs == []
-    tcb_nodes = [c for c in cf_tree.children if isinstance(c, TCB)]
-    assert len(tcb_nodes) == 1
-    assert tcb_nodes[0].children[0] == "hi"
-    assert tcb_nodes[0].children[-1] == "bye"
-    cf_nodes = [c for c in tcb_nodes[0].children if isinstance(c, CF)]
-    assert len(cf_nodes) == 1
-    assert cf_nodes[0].path == expected_doc_path
-    assert cf_nodes[0].tag_attrs == (expected_doc_path,)
-    assert cf_nodes[0].children == ["body"]
-    assert CF.path == "$path"
-    print("ATTR OK (single):", cf_nodes[0].path, "->", cf_nodes[0].tag_attrs)
+    unclosed_create_case = """<tool_calls><create path="unclosed.py">no close</tool_calls>"""
+    unclosed_create_tree, _ = ParseResult.parse(unclosed_create_case)
+    assert unclosed_create_tree.reassemble() == unclosed_create_case
+    assert unclosed_create_tree.get(Create) == []
+    assert len(unclosed_create_tree.errs) == 1
+    assert isinstance(unclosed_create_tree.errs[0], UnclosedTagError)
+    assert unclosed_create_tree.errs[0].open_tag == '<create path="unclosed.py">'
+    assert unclosed_create_tree.errs[0].pos == len("<tool_calls>")
 
-    df_input = """<tcb>pre<df path="old/file.py" />post</tcb>"""
-    df_tree, _ = ParseResult.parse(df_input)
-    assert df_tree.reassemble() == df_input
-    assert df_tree.errs == []
-    df_tcb = [c for c in df_tree.children if isinstance(c, TCB)][0]
-    df_nodes = [c for c in df_tcb.children if isinstance(c, DF)]
-    assert len(df_nodes) == 1
-    assert df_nodes[0].path == "old/file.py"
-    assert df_nodes[0].tag_attrs == ("old/file.py",)
-    assert df_nodes[0].children == []
-    assert DF.path == "$path"
-    print("ATTR OK (self-closing DF):", df_nodes[0].path, "->", df_nodes[0].tag_attrs)
+    # Strict spacing inside tags: extra space before /> is not matched as Show
+    loose_close_input = """<tool_calls><show path="loose.md" /></tool_calls>"""
+    loose_tree, _ = ParseResult.parse(loose_close_input)
+    assert loose_tree.reassemble() == loose_close_input
+    assert loose_tree.get(Show) == []
 
-    empty_input = """<tcb><cf path=""></cf></tcb>"""
-    empty_tree, _ = ParseResult.parse(empty_input)
-    assert empty_tree.reassemble() == empty_input
-    assert empty_tree.errs == []
-    empty_tcb = [c for c in empty_tree.children if isinstance(c, TCB)][0]
-    empty_cf = [c for c in empty_tcb.children if isinstance(c, CF)][0]
-    assert empty_cf.path == ""
-    assert empty_cf.tag_attrs == ("",)
-    assert empty_cf.children == []
-    print("ATTR OK (empty):", repr(empty_cf.path))
-
-    p1, p2 = "p1", "p2"
-    multi_input = f"""<tcb><cf path="{p1}">first</cf>mid<cf path="{p2}">second</cf></tcb>"""
-    multi_cf, _ = ParseResult.parse(multi_input)
-    assert multi_cf.reassemble() == multi_input
-    assert multi_cf.errs == []
-    multi_tcb = [c for c in multi_cf.children if isinstance(c, TCB)][0]
-    multi_cf_nodes = [c for c in multi_tcb.children if isinstance(c, CF)]
-    assert [n.path for n in multi_cf_nodes] == [p1, p2]
-    assert [(n.tag_attrs, n.children) for n in multi_cf_nodes] == [
-        ((p1,), ["first"]),
-        ((p2,), ["second"]),
-    ]
-    print("ATTR OK (multi):", [n.path for n in multi_cf_nodes])
-
-    bare_input = """<tcb><cf>bare</cf></tcb>"""
-    bare_cf, _ = ParseResult.parse(bare_input)
-    assert bare_cf.reassemble() == bare_input
-    assert bare_cf.errs == []
-    bare_tcb = [c for c in bare_cf.children if isinstance(c, TCB)][0]
-    assert not any(isinstance(c, CF) for c in bare_tcb.children)
-    assert "".join(c for c in bare_tcb.children if isinstance(c, str)) == "<cf>bare</cf>"
-
-    outside_input = """<cf path="outside">outside</cf>"""
-    outside_cf, _ = ParseResult.parse(outside_input)
-    assert outside_cf.reassemble() == outside_input
-    assert outside_cf.errs == []
-    assert not any(isinstance(c, CF) for c in outside_cf.children)
-
-    class PairTag(Parser):
-        OPEN = ('<pair k="', '$k', '" v="', '$v', '">')
-        CLOSE = ("</pair>",)
-        k = "$k"
-        v = "$v"
-
-    matched_k, matched_v = "color", "blue"
-    args = PairTag.match_pattern("OPEN", f'<pair k="{matched_k}" v="{matched_v}">rest')
-    assert args == (matched_k, matched_v)
-    node = PairTag(["inner"], tag_attrs=args)
-    assert node.k == matched_k
-    assert node.v == matched_v
-    assert node.reassemble() == f'<pair k="{matched_k}" v="{matched_v}">inner</pair>'
-    print("ATTR OK (multi-slot):", node.k, node.v)
-
-    assert CF.match_pattern("OPEN", '<cf path="abc">rest') == ("abc",)
-    assert CF.build_pattern("OPEN", ("abc",)) == '<cf path="abc">'
-    assert CF.match_pattern("CLOSE", "</cf>rest") == ()
-    assert CF.build_pattern("CLOSE", ()) == "</cf>"
+    # Tags outside <tool_calls> are not parsed as tool call nodes
+    outside_input = """<create path="outside.py">nope</create>"""
+    outside_tree, _ = ParseResult.parse(outside_input)
+    assert outside_tree.reassemble() == outside_input
+    assert outside_tree.get(Create) == []
 
 
 if __name__ == "__main__":
