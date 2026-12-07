@@ -1,3 +1,5 @@
+from importlib import import_module
+
 from backend.stdlib import re
 from backend.core import entities as e
 
@@ -6,9 +8,12 @@ class PromptContentShaper:
 
     _TOKEN_RE = re.compile(r'§([a-z_]+),\s*([a-z_]+)(?:,\s*([^§]+?))?(?:,\s*([^§]+?))?§')
 
+    _TEMPLATE_NAMES = ("ParseResult", "ToolCalls", "Create", "Update", "Delete", "Show", "DocumentEdit")
+
     def process(self, content: str, file: e.File | None) -> str:
         if file is not None and file.name and file.name.endswith(".output-template"):
             content = self._substitute_placeholders(content)
+            content = self._evaluate_template(content)
         truncation_spec = file.truncation_spec if file is not None else None
         head, middle, tail = self.split(content, truncation_spec)
         return middle.rstrip("\n")
@@ -50,6 +55,14 @@ class PromptContentShaper:
             middle = ""
         tail = "\n".join(tail_lines_list) + "\n" if tail_lines_list else ""
         return head, middle, tail
+
+    def _evaluate_template(self, content: str) -> str:
+        mod = import_module("backend.asset_ingestion.parsejob copy")
+        try:
+            names = {name: getattr(mod, name) for name in self._TEMPLATE_NAMES}
+            return eval(content, names).reassemble_formatted()
+        except Exception:
+            return content
 
     def _substitute_placeholders(self, content: str) -> str:
         def _repl(m: re.Match) -> str:

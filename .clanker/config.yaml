@@ -20,8 +20,6 @@ pud_filesets:
       - content/web-ui/frontend/clanker-app.js
       - content/web-ui/frontend/api-client.js
 
-
-
 pud_domains:
   old_tui:
     resolvers:

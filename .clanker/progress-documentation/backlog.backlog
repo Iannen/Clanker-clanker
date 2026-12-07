@@ -47,80 +47,7 @@ III. Bugs under investigation:
  
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
-
-
-
-1. Wire ingestion service onto the tree parser
-    content/backend/asset_ingestion/parsejob copy.py now holds a tree-based parser
-    (ParseResult.from_text) that supersedes the regex scanner in
-    content/backend/asset_ingestion/ingestion_parser.py. Ingestion service currently
-    imports the old scanner; it should consume the new parser instead. UnclosedTagError
-    already carries __str__, so errors format with str(e). Both parsers stay in the repo.
-    [ ] 'content/backend/asset_ingestion/ingestion_service.py': Switch apply_file_changes from old-parser result lists to new-parser tree nodes
-        - Swap IngestionParser().parse(raw_text) for ParseResult.from_text(raw_text)
-        - Source each collection from tree.get(): Create, Update, Delete, Show, DocumentEdit
-        - Gate on tree.errs; format with str(e)
-        - Swap content.strip("\n") for node.to_persist() at all three write_file call sites
-        - document_edit slots on node.name; all others on node.path
-        - Leave d.IngestApplyResult unchanged — callers see no difference
-        - Do not delete ingestion_parser.py
-        - Out of scope: malformed-tag handling, count check, test dir, parser file rename
-
-
 Backlog tail, Selected item/items:
-1. Wire the ingestion service onto the tree parser
-    content/backend/asset_ingestion/parsejob copy.py holds the tree-based parser
-    (ParseResult.from_text) that supersedes the regex scanner in
-    content/backend/asset_ingestion/ingestion_parser.py. The service currently imports
-    the old scanner and should consume the new parser instead. UnclosedTagError already
-    carries __str__, so errors format with str(e). Both parsers stay in the repo.
-    [ ] 'content/backend/asset_ingestion/ingestion_service.py': Switch apply_file_changes from old-parser result lists to new-parser tree nodes
-        - Swap IngestionParser().parse(raw_text) for ParseResult.from_text(raw_text)
-        - Source each collection from tree.get(): Create, Update, Delete, Show, DocumentEdit
-        - Gate on tree.errs; format each error with str(e)
-        - Swap content.strip("\n") for node.to_persist() at all three write_file call sites
-        - Note to_persist() also strips enveloping fences (with optional info strings), which strip("\n") did not
-        - document_edit slots read from node.name; every other node from node.path
-        - Strip node.path and node.name: the old parser stripped its captures, and a leading space defeats _prefix_path's startswith check so the file lands under a mangled path
-        - Show maps to expanded unchanged; the new parser additionally captures multiple tags on one line where the old took only the first
-        - Import the parser module via importlib at function level to avoid the asset_ingestion/__init__ cycle
-        - Leave d.IngestApplyResult unchanged — callers see no difference
-        - Do not delete ingestion_parser.py
-        - Out of scope: malformed-tag handling, count check, parser file rename
-    [ ] 'content/test/ingestion/code_ingestion_service_tests.py': Rebuild the tag helpers on the parser grammar
-        - The Delims-based helpers emit the old grammar: _create_close yields </create>, which Create.CLOSE will not match, so every closer-using test returns parse_errors instead of reaching its assertion
-        - Build opens and closers via build_pattern("OPEN"/"CLOSE"/"SELF_CLOSING", (path,)) on the node classes
-        - _document_edit_close gains a name param; the nine document-edit call sites pass "backlog.backlog"
-        - Delete test_malformed_known_verb_tag_surfaces: its input is a hardcoded literal and malformed-tag handling is out of scope, so it cannot pass, and one permanent known failure stops the suite verifying anything
-        - After the rewrite: 16 tests, all expected green
-
-2. Generate prompt examples from parser nodes instead of the section DSL
-    The three .output-template files are written in a section-directive DSL that
-    content_shaper._substitute_placeholders expands into tag text. That DSL is a second
-    grammar, independent of the one parsejob reads, and its closers (bare </update>) do
-    not match the slot-echoing CLOSE tuples the new parser requires. Evaluating the files
-    as node instantiations lets one grammar serve both example production and parsing.
-    The templates stay files in the shared asset pack; only their language changes.
-    [ ] 'content/backend/render_pipeline/content_shaper.py': Add _evaluate_template as a step in process()
-        - importlib at module top level; import_module inside the method, outside the try, so a missing module kills the app rather than degrading silently
-        - Build a names dict from the parser module (ParseResult plus the seven tag classes) inside the try, then eval the file content and call reassemble_formatted() on the result
-        - Broad except returns content unchanged; import failure is the only case that propagates
-        - Call it inside the existing .output-template gate, after _substitute_placeholders
-        - _substitute_placeholders, _TOKEN_RE and the four Delims templates stay: the section regex requires a literal marker, finds nothing in node source, and is inert on these files
-        - No __builtins__ restriction, no locals={}, no isinstance guard — the guard and the duck-typed fallback reach the same result by different routes
-        - split() is untouched, so apply_file_changes' document-edit path is unaffected
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/backlog.output-template': Rewrite as a single ParseResult instantiation expression
-        - One expression only: the fallback would otherwise ship raw Python into the prompt with no visible failure
-        - Prose lives in children lists as plain strings; {{doc name}} passes through untouched, since __init_subclass__ substitutes only on class attributes
-        - Write the previous content to a .bak alongside it; .bak never matches the gate, so it is inert
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': Rewrite as a single ParseResult instantiation expression
-        - Same shape and same .bak treatment
-        - Two Update nodes, two Create nodes carrying the instruction prose as children, two Delete nodes self-closing
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Rewrite as a single ParseResult instantiation expression
-        - Same shape and same .bak treatment
-        - Two Show nodes; this file already uses literal tags, so it changes only in authoring language
-        - Out of scope for both: deleting parsejob.py, removing the .output-template gate
-Backlog tail end
 
 VI. finished stuffs
 
@@ -420,3 +347,57 @@ Introduce master envelope tag tool_calls for tool calling
             - malformed close tag examples such as `</tcb_badclose>`
         - Do not generate erroneous examples from the class methods; hardcode them so the tests still exercise malformed input.
         - No test should depend on direct `_RE` attribute access.
+
+1. Wire the ingestion service onto the tree parser
+    content/backend/asset_ingestion/parsejob copy.py holds the tree-based parser
+    (ParseResult.from_text) that supersedes the regex scanner in
+    content/backend/asset_ingestion/ingestion_parser.py. The service currently imports
+    the old scanner and should consume the new parser instead. UnclosedTagError already
+    carries __str__, so errors format with str(e). Both parsers stay in the repo.
+    [x] 'content/backend/asset_ingestion/ingestion_service.py': Switch apply_file_changes from old-parser result lists to new-parser tree nodes
+        - Swap IngestionParser().parse(raw_text) for ParseResult.from_text(raw_text)
+        - Source each collection from tree.get(): Create, Update, Delete, Show, DocumentEdit
+        - Gate on tree.errs; format each error with str(e)
+        - Swap content.strip("\n") for node.to_persist() at all three write_file call sites
+        - Note to_persist() also strips enveloping fences (with optional info strings), which strip("\n") did not
+        - document_edit slots read from node.name; every other node from node.path
+        - Strip node.path and node.name: the old parser stripped its captures, and a leading space defeats _prefix_path's startswith check so the file lands under a mangled path
+        - Show maps to expanded unchanged; the new parser additionally captures multiple tags on one line where the old took only the first
+        - Import the parser module via importlib at function level to avoid the asset_ingestion/__init__ cycle
+        - Leave d.IngestApplyResult unchanged — callers see no difference
+        - Do not delete ingestion_parser.py
+        - Out of scope: malformed-tag handling, count check, parser file rename
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Rebuild the tag helpers on the parser grammar
+        - The Delims-based helpers emit the old grammar: _create_close yields </create>, which Create.CLOSE will not match, so every closer-using test returns parse_errors instead of reaching its assertion
+        - Build opens and closers via build_pattern("OPEN"/"CLOSE"/"SELF_CLOSING", (path,)) on the node classes
+        - _document_edit_close gains a name param; the nine document-edit call sites pass "backlog.backlog"
+        - Delete test_malformed_known_verb_tag_surfaces: its input is a hardcoded literal and malformed-tag handling is out of scope, so it cannot pass, and one permanent known failure stops the suite verifying anything
+        - After the rewrite: 16 tests, all expected green
+
+2. Generate prompt examples from parser nodes instead of the section DSL
+    The three .output-template files are written in a section-directive DSL that
+    content_shaper._substitute_placeholders expands into tag text. That DSL is a second
+    grammar, independent of the one parsejob reads, and its closers (bare </update>) do
+    not match the slot-echoing CLOSE tuples the new parser requires. Evaluating the files
+    as node instantiations lets one grammar serve both example production and parsing.
+    The templates stay files in the shared asset pack; only their language changes.
+    [x] 'content/backend/render_pipeline/content_shaper.py': Add _evaluate_template as a step in process()
+        - importlib at module top level; import_module inside the method, outside the try, so a missing module kills the app rather than degrading silently
+        - Build a names dict from the parser module (ParseResult plus the seven tag classes) inside the try, then eval the file content and call reassemble_formatted() on the result
+        - Broad except returns content unchanged; import failure is the only case that propagates
+        - Call it inside the existing .output-template gate, after _substitute_placeholders
+        - _substitute_placeholders, _TOKEN_RE and the four Delims templates stay: the section regex requires a literal marker, finds nothing in node source, and is inert on these files
+        - No __builtins__ restriction, no locals={}, no isinstance guard — the guard and the duck-typed fallback reach the same result by different routes
+        - split() is untouched, so apply_file_changes' document-edit path is unaffected
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/backlog.output-template': Rewrite as a single ParseResult instantiation expression
+        - One expression only: the fallback would otherwise ship raw Python into the prompt with no visible failure
+        - Prose lives in children lists as plain strings; {{doc name}} passes through untouched, since __init_subclass__ substitutes only on class attributes
+        - Write the previous content to a .bak alongside it; .bak never matches the gate, so it is inert
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': Rewrite as a single ParseResult instantiation expression
+        - Same shape and same .bak treatment
+        - Two Update nodes, two Create nodes carrying the instruction prose as children, two Delete nodes self-closing
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Rewrite as a single ParseResult instantiation expression
+        - Same shape and same .bak treatment
+        - Two Show nodes; this file already uses literal tags, so it changes only in authoring language
+
+Backlog tail end

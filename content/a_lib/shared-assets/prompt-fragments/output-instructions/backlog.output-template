@@ -1,10 +1,11 @@
-§tool_calls, open§
-§document_edit, open_name, {{doc name}}§
-n. Appropriately descriptive header sentence
-    [ ] 'file1.path': Brief content change synopsis
-        - task / prohibition / other info 1
-        - task / prohibition / other info 2
-§document_edit, close§
-§tool_calls, close§
-
-Remember to envelop tool calls, lets they be ignored by parser!
+ParseResult([
+    ToolCalls([
+        DocumentEdit([
+            "n. Appropriately descriptive header sentence",
+            "    [ ] 'file1.path': Brief content change synopsis",
+            "        - task / prohibition / other info 1",
+            "        - task / prohibition / other info 2",
+        ], name="{{doc name}}"),
+    ]),
+    "Remember to envelop tool calls, lest they be ignored by the parser!",
+])

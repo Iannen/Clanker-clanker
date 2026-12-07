@@ -1,22 +1,11 @@
-§tool_calls, open§
-§update, open, path1§
-{{ALWAYS USE 'update' TAG FOR EXISTING FILES}}
-§update, close§
-
-§update, open, path2§
-{{ALWAYS COMPLETE_FILE_CONTENTS}}
-§update, close§
-
-§create, open, path3§
-{{ONLY USE 'create' TAG FOR NEW FILES}}
-§create, close§
-
-§create, open, path4§
-{{ALWAYS COMPLETE_FILE_CONTENTS}}
-§create, close§
-
-§delete, selfclose, path5§
-§delete, selfclose, path6§
-§tool_calls, close§
-
-Use the above to effectuate changes on the codebase
+ParseResult([
+    ToolCalls([
+        Update(["{{ALWAYS USE 'update' TAG FOR EXISTING FILES}}"], path="path1"),
+        Update(["{{ALWAYS COMPLETE_FILE_CONTENTS}}"], path="path2"),
+        Create(["{{ONLY USE 'create' TAG FOR NEW FILES}}"], path="path3"),
+        Create(["{{ALWAYS COMPLETE_FILE_CONTENTS}}"], path="path4"),
+        Delete(path="path5"),
+        Delete(path="path6"),
+    ]),
+    "Use the above to effectuate changes on the codebase",
+])

@@ -1,10 +1,11 @@
+from importlib import import_module
+
 from backend.stdlib import dataclass, StrEnum
 from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.render_pipeline.content_shaper import PromptContentShaper
 
 from . import ErrorCollector, ItemClassifier, Assembler, ClassificationResult
-from .ingestion_parser import IngestionParser
 from .extractors.map_extractor2 import Numap
 
 
@@ -27,7 +28,7 @@ class IngestionServiceImpl(d.IngestionService):
         except d.NoSuchFile: return d.Missing(config.name, config.value)
         except d.ConfigParseError as ex: return d.Malformed(config.name, config.value, str(ex))
 
-    def _get_file_req(self, filereq: StrEnum) -> e.Filereq | d.Missing:
+    def _get_file_req(self, filereq: StrEnum) -> e.Filereq | e.Missing | e.Filereq:
         try: return e.Filereq(filereq.name, filereq.value, self.files.get_file_contents(filereq.value))
         except IsADirectoryError: return e.Filereq(filereq.name, filereq.value, "")
         except d.NoSuchFile: return d.Missing(filereq.name, filereq.value)
@@ -72,21 +73,28 @@ class IngestionServiceImpl(d.IngestionService):
         return self.get_runtime_config()
 
     def apply_file_changes(self, raw_text: str, domain: e.Domain | None = None, prompt: e.Prompt | None = None) -> d.IngestApplyResult:
-        parsed = IngestionParser().parse(raw_text)
+        mod = import_module("backend.asset_ingestion.parsejob copy")
+        tree = mod.ParseResult.from_text(raw_text)
+
+        shows = [node.path.strip() for node in tree.get(mod.Show)]
+        creates = [(node.path.strip(), node.to_persist()) for node in tree.get(mod.Create)]
+        updates = [(node.path.strip(), node.to_persist()) for node in tree.get(mod.Update)]
+        deletes = [node.path.strip() for node in tree.get(mod.Delete)]
+        doc_edits = [(node.name.strip(), node.to_persist()) for node in tree.get(mod.DocumentEdit)]
 
         # Pre-flight: reject on parse errors
-        if parsed.errors:
+        if tree.errs:
             return d.IngestApplyResult(
                 created=[], updated=[], deleted=[],
                 missing_paths=[], unexpected_paths=[],
-                parse_errors=list(parsed.errors),
-                expanded=list(parsed.expanded),
+                parse_errors=[str(err) for err in tree.errs],
+                expanded=shows,
                 document_edits=[], document_edit_errors=[],
             )
 
         # Pre-flight: create paths must NOT exist
         unexpected_paths: list[str] = []
-        for path, _ in parsed.creates:
+        for path, _ in creates:
             tokenized = self._prefix_path(path)
             try:
                 self.files.get_file_contents(tokenized)
@@ -96,7 +104,7 @@ class IngestionServiceImpl(d.IngestionService):
 
         # Pre-flight: update paths must exist
         missing_paths: list[str] = []
-        for path, _ in parsed.updates:
+        for path, _ in updates:
             tokenized = self._prefix_path(path)
             try:
                 self.files.get_file_contents(tokenized)
@@ -104,7 +112,7 @@ class IngestionServiceImpl(d.IngestionService):
                 missing_paths.append(path)
 
         # Pre-flight: delete paths must exist
-        for path in parsed.deletes:
+        for path in deletes:
             tokenized = self._prefix_path(path)
             try:
                 self.files.get_file_contents(tokenized)
@@ -114,7 +122,7 @@ class IngestionServiceImpl(d.IngestionService):
         # Pre-flight: document_edit work orders
         document_edit_errors: list[str] = []
         resolved_edits: list[tuple[str, str, e.File, str, str]] = []
-        for name, content in parsed.document_edits:
+        for name, content in doc_edits:
             err, file_obj = self._resolve_document_edit(name, domain, prompt)
             if err is not None:
                 document_edit_errors.append(err)
@@ -133,7 +141,7 @@ class IngestionServiceImpl(d.IngestionService):
                 missing_paths=missing_paths,
                 unexpected_paths=unexpected_paths,
                 parse_errors=[],
-                expanded=list(parsed.expanded),
+                expanded=shows,
                 document_edits=[],
                 document_edit_errors=document_edit_errors,
             )
@@ -144,23 +152,23 @@ class IngestionServiceImpl(d.IngestionService):
         deleted: list[str] = []
         document_edits_done: list[str] = []
 
-        for path, content in parsed.creates:
+        for path, content in creates:
             tokenized = self._prefix_path(path)
             try:
-                self.files.write_file(tokenized, content.strip("\n"))
+                self.files.write_file(tokenized, content)
                 created.append(path)
             except Exception as ex:
                 raise RuntimeError(f"Write failed for {path}: {ex}") from ex
 
-        for path, content in parsed.updates:
+        for path, content in updates:
             tokenized = self._prefix_path(path)
             try:
-                self.files.write_file(tokenized, content.strip("\n"))
+                self.files.write_file(tokenized, content)
                 updated.append(path)
             except Exception as ex:
                 raise RuntimeError(f"Update failed for {path}: {ex}") from ex
 
-        for path in parsed.deletes:
+        for path in deletes:
             tokenized = self._prefix_path(path)
             try:
                 self.files.delete_file(tokenized)
@@ -169,7 +177,7 @@ class IngestionServiceImpl(d.IngestionService):
                 raise RuntimeError(f"Delete failed for {path}: {ex}") from ex
 
         for name, content, file_obj, head, tail in resolved_edits:
-            newcontent = content.strip("\n")
+            newcontent = content
             if newcontent:
                 newcontent = newcontent + "\n"
             new_content = head + newcontent + tail
@@ -182,7 +190,7 @@ class IngestionServiceImpl(d.IngestionService):
         return d.IngestApplyResult(
             created=created, updated=updated, deleted=deleted,
             missing_paths=[], unexpected_paths=[], parse_errors=[],
-            expanded=list(parsed.expanded),
+            expanded=shows,
             document_edits=document_edits_done,
             document_edit_errors=[],
         )
