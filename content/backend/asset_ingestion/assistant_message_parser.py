@@ -408,9 +408,10 @@ class DocumentEdit(Parser):
 
 class ToolCalls(Parser):
     TAG = "tool_calls"
-    OPEN = ("<{TAG}>",)
-    CLOSE = ("</{TAG}>",)
+    OPEN = ('<{TAG} num_calls="', '$num_calls', '">')
+    CLOSE = ('</{TAG} num_calls="', '$num_calls', '">')
     transitions = [Create, Update, Delete, Show, DocumentEdit]
+    num_calls = "$num_calls"
 
 
 class ParseResult(Parser):

@@ -6,6 +6,6 @@ ParseResult([
         Create(["{{ALWAYS COMPLETE_FILE_CONTENTS}}"], path="path4"),
         Delete(path="path5"),
         Delete(path="path6"),
-    ]),
+    ], num_calls="6"),
     "Use the above to effectuate changes on the codebase",
 ])

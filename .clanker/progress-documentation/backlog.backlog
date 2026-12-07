@@ -49,12 +49,27 @@ III. Bugs under investigation:
 
 Backlog tail, Selected item/items:
 
-
-
-I wish to make it so that tool call has a num_calls attr present in open  and close tags.
-
-the ingestionservice should then look at the num calls and verify that the mathing maths. or is it correct that service does it? do we make a validator ? i dont know.
-
 Backlog tail end
 
 VI. finished items
+
+1. Tool call envelopes require an operation count on both open and close tag
+    [x] 'content/backend/asset_ingestion/assistant_message_parser.py': Add required num_calls slot to ToolCalls open and close tuples
+        - extend ToolCalls.OPEN to ('<{TAG} num_calls="', '$num_calls', '">') and ToolCalls.CLOSE to ('</{TAG} num_calls="', '$num_calls', '">')
+        - declare num_calls = "$num_calls" as a class attribute so __init_subclass__ tag substitution, _declared_slots and _bind_slot_attrs apply unchanged
+        - rely on the existing end_tag slot-echo comparison; open/close disagreement already returns NoMatch, drops the envelope and yields UnclosedTagError
+        - no counting logic, no validator, no new error class, no change to match_pattern / open_tag / build_pattern / parse
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': Supply a constructor count matching the ops demonstrated
+        - repr form is eval'd by PromptContentShaper._evaluate_template and rendered via reassemble_formatted
+        - pass num_calls="6" to ToolCalls(...) to match the 2 Update, 2 Create, 2 Delete examples
+        - without it tag_attrs is empty and build_pattern emits a truncated '<tool_calls' with no closing bracket, returned as prompt text by the bare except
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/backlog.output-template': Emit the num_calls attribute in place of the bare envelope tag
+        - single document_edit example, so num_calls="1" on open and close
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Emit the num_calls attribute in place of the bare envelope tag
+        - two show examples, so num_calls="2" on open and close
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Update the _wrap helper to emit the num_calls attribute
+        - every service test routes through _wrap; bare <tool_calls> is skipped silently by the root parse loop, yielding empty lists and a 200 with nothing written
+    [x] 'content/test/ingestion/assistant_message_parser_tests.py': Update TestReassembleFidelity CASES to emit the num_calls attribute
+        - round-trip equality passes vacuously on a bare envelope because reassemble() echoes the skipped input back unchanged and errs stays empty
+        - assert parsed node presence alongside round-trip equality so a silent skip is caught
+    - scope boundary: no audit of layouts, config.template, doctrine files, lost_and_found or shared_cfg.yaml is required; the six entries above are the complete surface

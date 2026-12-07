@@ -6,6 +6,6 @@ ParseResult([
             "        - task / prohibition / other info 1",
             "        - task / prohibition / other info 2",
         ], name="{{doc name}}"),
-    ]),
+    ], num_calls="1"),
     "Remember to envelop tool calls, lest they be ignored by the parser!",
 ])

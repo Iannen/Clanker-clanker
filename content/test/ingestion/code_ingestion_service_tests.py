@@ -1,3 +1,4 @@
+import re
 import unittest
 
 from importlib import import_module
@@ -113,8 +114,16 @@ def _document_edit_close(name: str) -> str:
     return DocumentEdit.build_pattern("CLOSE", (name,))
 
 
+_ENVELOPE_TAG_RE = re.compile(r"<(?:create|update|document_edit|delete|show) ")
+
+
 def _wrap(raw: str) -> str:
-    return f"<tool_calls>{raw}</tool_calls>"
+    num_calls = len(_ENVELOPE_TAG_RE.findall(raw))
+    return (
+        f'<tool_calls num_calls="{num_calls}">'
+        f"{raw}"
+        f'</tool_calls num_calls="{num_calls}">'
+    )
 
 
 class TestIngestionServiceRejection(unittest.TestCase):

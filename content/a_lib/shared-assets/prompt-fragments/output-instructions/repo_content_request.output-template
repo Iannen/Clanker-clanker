@@ -2,6 +2,6 @@ ParseResult([
     ToolCalls([
         Show(path="some_path"),
         Show(path="another_path"),
-    ]),
+    ], num_calls="2"),
     "use the above to see file contents not provided. always envelop as demonstrated above",
 ])
