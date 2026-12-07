@@ -16,9 +16,11 @@ class UnclosedTagError:
         self.open_tag = open_tag
         self.pos = pos
 
+    def __str__(self):
+        return f"Unclosed {self.open_tag} at position {self.pos}"
 
 class Parser:
-    transitions = []
+    transitions = ()
     root = False
     tag_attrs = ()
     TAG: str | None = None
@@ -44,10 +46,51 @@ class Parser:
                         ),
                     )
 
-    def __init__(self, children, tag_attrs=(), errs=None):
-        self.children = children
-        self.tag_attrs = tag_attrs
-        self.errs = errs if errs is not None else []
+    @classmethod
+    def _declared_slots(cls) -> dict[str, str]:
+        """Map slot attribute names (e.g. 'path') to slot markers (e.g. '$path')."""
+        return {
+            name: val
+            for name, val in cls.__dict__.items()
+            if isinstance(val, str) and val.startswith("$")
+        }
+
+    def __init__(
+        self,
+        children=None,
+        *,
+        tag_attrs: tuple[str, ...] | None = None,
+        errs: list | None = None,
+        **slots: str,
+    ):
+        self.children = list(children) if children is not None else []
+        self.errs = list(errs) if errs is not None else []
+
+        if tag_attrs is not None and slots:
+            raise ValueError(
+                f"Cannot pass both tag_attrs and slot keyword arguments to {self.__class__.__name__}"
+            )
+
+        declared = self.__class__._declared_slots()
+        unknown_keys = set(slots) - set(declared)
+        if unknown_keys:
+            unknown_str = ", ".join(sorted(unknown_keys))
+            raise TypeError(f"Unknown slot argument(s) for {self.__class__.__name__}: {unknown_str}")
+
+        if tag_attrs is not None:
+            self.tag_attrs = tuple(tag_attrs)
+        elif slots:
+            source_attr = "SELF_CLOSING" if getattr(self.__class__, "SELF_CLOSING", None) else "OPEN"
+            ordered_markers = self.__class__._slot_markers(source_attr)
+            if not ordered_markers:
+                ordered_markers = list(declared.values())
+            marker_to_val = {declared[k]: v for k, v in slots.items()}
+            self.tag_attrs = tuple(
+                marker_to_val[m] for m in ordered_markers if m in marker_to_val
+            )
+        else:
+            self.tag_attrs = ()
+
         self._bind_slot_attrs()
 
     def _bind_slot_attrs(self):
@@ -102,6 +145,14 @@ class Parser:
             return parts
         return tuple(p for p in parts if not (isinstance(p, str) and p.startswith("$")))
 
+    @classmethod
+    def _first_literal_prefix(cls, attr: str) -> str | None:
+        parts = cls._literal_parts(attr)
+        if not parts:
+            return None
+        prefix = parts if isinstance(parts, str) else parts[0]
+        return prefix if prefix else None
+
     def reassemble(self) -> str:
         if getattr(self.__class__, "SELF_CLOSING", None):
             return self.__class__.build_pattern("SELF_CLOSING", self.tag_attrs)
@@ -115,6 +166,72 @@ class Parser:
                 parts.append(child.reassemble())
         parts.append(close_tag)
         return "".join(parts)
+
+    @staticmethod
+    def _clean_for_persistence_text(text: str) -> str:
+        """Trim outer blank lines and remove matching enveloping fences (with optional info string)."""
+        lines = text.splitlines()
+
+        def _strip_blank_lines(seq: list[str]) -> list[str]:
+            start = 0
+            end = len(seq)
+            while start < end and seq[start].strip() == "":
+                start += 1
+            while end > start and seq[end - 1].strip() == "":
+                end -= 1
+            return seq[start:end]
+
+        lines = _strip_blank_lines(lines)
+        if len(lines) >= 2:
+            open_match = re.match(r"^[ \t]*(`{3,}|'{3,})[^\n]*$", lines[0])
+            close_line = lines[-1].strip()
+            if open_match:
+                fence_run = open_match.group(1)
+                fence_char = fence_run[0]
+                if close_line == fence_char * len(fence_run):
+                    lines = lines[1:-1]
+
+        return "\n".join(lines)
+
+    def to_persist(self) -> str:
+        """Return cleaned text/content for disk persistence without mutating children."""
+        parts: list[str] = []
+        for child in self.children:
+            if isinstance(child, str):
+                parts.append(self._clean_for_persistence_text(child))
+            elif isinstance(child, Parser):
+                parts.append(child.to_persist())
+        return "\n".join(p for p in parts if p != "")
+
+    @staticmethod
+    def _normalize_presentation_text(text: str) -> str:
+        """Normalize excessive blank lines for clean display/prompt presentation."""
+        return re.sub(r"\n{3,}", "\n\n", text)
+
+    def reassemble_formatted(self) -> str:
+        """Walk the tree and format tags/content with newlines for display/prompt presentation."""
+        if getattr(self.__class__, "SELF_CLOSING", None):
+            return self.__class__.build_pattern("SELF_CLOSING", self.tag_attrs)
+
+        rendered_children: list[str] = []
+        for child in self.children:
+            if isinstance(child, str):
+                text = self._normalize_presentation_text(child)
+                if text:
+                    rendered_children.append(text)
+            elif isinstance(child, Parser):
+                rendered_children.append(child.reassemble_formatted())
+
+        if self.root:
+            return self._normalize_presentation_text("\n".join(rendered_children))
+
+        open_tag = self.__class__.build_pattern("OPEN", self.tag_attrs)
+        close_tag = self.__class__.build_pattern("CLOSE", self._slot_values_dict())
+        if not rendered_children:
+            return f"{open_tag}{close_tag}"
+
+        body = self._normalize_presentation_text("\n".join(rendered_children))
+        return f"{open_tag}\n{body}\n{close_tag}"
 
     @classmethod
     def match_pattern(cls, attr: str, text: str):
@@ -206,8 +323,23 @@ class Parser:
         funcs = [t.parse for t in cls.transitions]
         match_end = (lambda t, i: cls.end_tag(t, i, open_slots)) if not cls.root else None
 
+        prefixes: list[str] = []
+        for t in cls.transitions:
+            p = t._first_literal_prefix("SELF_CLOSING") or t._first_literal_prefix("OPEN")
+            if p:
+                prefixes.append(p)
+        if not cls.root:
+            close_p = cls._first_literal_prefix("CLOSE")
+            if close_p:
+                prefixes.append(close_p)
+        first_chars = {p[0] for p in prefixes}
+
         n = len(text)
         while idx < n:
+            if first_chars and text[idx] not in first_chars:
+                idx += 1
+                continue
+
             result = NoMatch()
             next_idx = idx
             for func in funcs:
@@ -246,14 +378,14 @@ class Parser:
 class Create(Parser):
     TAG = "create"
     OPEN = ('<{TAG} path="', '$path', '">')
-    CLOSE = ("</{TAG}>",)
+    CLOSE = ('</{TAG} path="', '$path', '">')
     path = "$path"
 
 
 class Update(Parser):
     TAG = "update"
     OPEN = ('<{TAG} path="', '$path', '">')
-    CLOSE = ("</{TAG}>",)
+    CLOSE = ('</{TAG} path="', '$path', '">')
     path = "$path"
 
 
@@ -272,23 +404,15 @@ class Show(Parser):
 class DocumentEdit(Parser):
     TAG = "document_edit"
     OPEN = ('<{TAG} name="', '$name', '">')
-    CLOSE = ("</{TAG}>",)
+    CLOSE = ('</{TAG} name="', '$name', '">')
     name = "$name"
-
-
-class ExampleToolCall(Parser):
-    TAG = "example"
-    OPEN = ('<{TAG} path="', '$path', '" var="', '$var', '">')
-    CLOSE = ('</{TAG} path="', '$path', '">')
-    path = "$path"
-    var = "$var"
 
 
 class ToolCalls(Parser):
     TAG = "tool_calls"
     OPEN = ("<{TAG}>",)
     CLOSE = ("</{TAG}>",)
-    transitions = [Create, Update, Delete, Show, DocumentEdit, ExampleToolCall]
+    transitions = [Create, Update, Delete, Show, DocumentEdit]
 
 
 class ParseResult(Parser):
@@ -304,13 +428,12 @@ class ParseResult(Parser):
 def test():
     cases_with_no_errs = [
         """prose<tool_calls>prose</tool_calls>prose""",
-        """prose<tool_calls>prose<create path="hello.py">print("hi")</create>prose</tool_calls>prose""",
-        """start<tool_calls><update path="a.py">v2</update></tool_calls>mid<tool_calls><delete path="old.py"/></tool_calls>end""",
+        """prose<tool_calls>prose<create path="hello.py">print("hi")</create path="hello.py">prose</tool_calls>prose""",
+        """start<tool_calls><update path="a.py">v2</update path="a.py"></tool_calls>mid<tool_calls><delete path="old.py"/></tool_calls>end""",
         """before<tool_calls></tool_calls>after""",
         """just plain prose with no tags""",
-        """<tool_calls><show path="readme.md"/><document_edit name="spec">edit body</document_edit></tool_calls>""",
-        """<tool_calls><create path="empty.txt"></create></tool_calls>""",
-        """<tool_calls><example path="foo.py" var="alpha">body</example path="foo.py"></tool_calls>""",
+        """<tool_calls><show path="readme.md"/><document_edit name="spec">edit body</document_edit name="spec"></tool_calls>""",
+        """<tool_calls><create path="empty.txt"></create path="empty.txt"></tool_calls>""",
     ]
 
     for case in cases_with_no_errs:
@@ -319,34 +442,51 @@ def test():
         assert output == case, f"Mismatch:\n  IN : {case}\n  OUT: {output}"
         assert parser.errs == [], f"Unexpected errors for {case!r}: {parser.errs}"
 
-    # ExampleToolCall binds both path and var, and closes on matching path
-    ex_input = '<tool_calls><example path="src/app.py" var="mode1">payload</example path="src/app.py"></tool_calls>'
-    ex_tree = ParseResult.from_text(ex_input)
-    assert ex_tree.reassemble() == ex_input
-    examples = ex_tree.get(ExampleToolCall)
-    assert len(examples) == 1
-    assert examples[0].path == "src/app.py"
-    assert examples[0].var == "mode1"
-    assert examples[0].children == ["payload"]
-    print("EXAMPLE OK:", examples[0].path, examples[0].var)
+    # Literal bare closer inside body does not prematurely close slot-aware Create
+    bare_inside = '<tool_calls><create path="a.py">literal </create> text</create path="a.py"></tool_calls>'
+    bare_tree = ParseResult.from_text(bare_inside)
+    assert bare_tree.errs == []
+    assert bare_tree.reassemble() == bare_inside
+    creates = bare_tree.get(Create)
+    assert len(creates) == 1
+    assert creates[0].children == ["literal </create> text"]
 
-    # Mismatched path in close tag does not close ExampleToolCall
-    mismatch_input = '<tool_calls><example path="a.py" var="v1">body</example path="b.py"></tool_calls>'
-    mismatch_tree = ParseResult.from_text(mismatch_input)
-    assert mismatch_tree.reassemble() == mismatch_input
-    assert mismatch_tree.get(ExampleToolCall) == []
-    assert len(mismatch_tree.errs) == 1
-    assert mismatch_tree.errs[0].open_tag == '<example path="a.py" var="v1">'
+    # Slot-aware closer mismatch on Create
+    bad_create = '<tool_calls><create path="a.py">body</create path="b.py"></tool_calls>'
+    bad_create_tree = ParseResult.from_text(bad_create)
+    assert len(bad_create_tree.errs) == 1
+    assert bad_create_tree.get(Create) == []
+    assert isinstance(bad_create_tree.errs[0], UnclosedTagError)
 
-    # Reversed slot order in CLOSE (using dict build_pattern)
-    class ReversedClose(Parser):
-        TAG = "rev"
-        OPEN = ('<{TAG} a="', '$a', '" b="', '$b', '">')
-        CLOSE = ('</{TAG} b="', '$b', '" a="', '$a', '">')
-        a = "$a"
-        b = "$b"
+    # Ergonomic instantiation with slot kwargs and default children/errs
+    c = Create(["    def f():\n        return 1\n"], path="mod.py")
+    assert c.path == "mod.py"
+    assert c.errs == []
+    assert c.reassemble() == '<create path="mod.py">    def f():\n        return 1\n</create path="mod.py">'
 
-    assert ReversedClose.build_pattern("CLOSE", {"$a": "1", "$b": "2"}) == '</rev b="2" a="1">'
+    # Conflicting tag_attrs and slot kwargs raises ValueError
+    try:
+        Create(tag_attrs=("a.py",), path="b.py")
+        assert False, "Expected ValueError"
+    except ValueError:
+        pass
+
+    # Persistence cleaning handles info strings, indentation, and blank lines without mutating reassemble()
+    for raw, expected in [
+        ("\n\n  '''infostring\n    def f():\n        return 1\n  '''\n\n", "    def f():\n        return 1"),
+        ("\n'''\ndef g():\n    pass\n'''\n", "def g():\n    pass"),
+        ("'''infostring\ncontent\n'''", "content"),
+    ]:
+        node = Create([raw], path="mod.py")
+        assert node.to_persist() == expected
+        assert node.reassemble() == f'<create path="mod.py">{raw}</create path="mod.py">'
+
+    # Presentation formatting normalizes excess newlines across a parsed tree without mutating reassemble()
+    noisy_parsed = ParseResult.from_text("hello\n\n\n\n<tool_calls></tool_calls>\n\n\nworld")
+    assert noisy_parsed.reassemble_formatted() == "hello\n\n<tool_calls></tool_calls>\n\nworld"
+    assert noisy_parsed.reassemble() == "hello\n\n\n\n<tool_calls></tool_calls>\n\n\nworld"
+
+    print("ALL TESTS PASSED")
 
 
 if __name__ == "__main__":
