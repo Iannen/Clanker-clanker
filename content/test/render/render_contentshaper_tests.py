@@ -1,6 +1,7 @@
 import unittest
 from backend.render_pipeline.content_shaper import PromptContentShaper
 from backend.core import entities as e
+from backend.asset_ingestion.assistant_message_parser import Create, ToolCalls
 
 
 class TestPromptContentShaper(unittest.TestCase):
@@ -105,7 +106,7 @@ class TestPromptContentShaper(unittest.TestCase):
         self.assertEqual(tail, "")
 
     def test_process_returns_middle_stripped(self):
-        content = "line1\n§file, open, content§\nline3\nline4"
+        content = "line1\nline2\nline3\nline4"
         spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None)
         file = e.File(name="test.output-template", truncation_spec=spec)
         result = self.shaper.process(content, file)
@@ -121,8 +122,15 @@ class TestPromptContentShaper(unittest.TestCase):
         result = self.shaper.process("plain text §llul§", None)
         self.assertEqual(result, "plain text §llul§")
 
-    def test_template_placeholder_substitution(self):
-        content = "§file, open, path§\n§file, close§"
+    def test_process_evaluates_template_expression(self):
+        expression = 'ToolCalls([Create(["x = 1"], path="a.py")])'
+        file = e.File(name="prompt.output-template", truncation_spec=None)
+        result = self.shaper.process(expression, file)
+        expected = ToolCalls([Create(["x = 1"], path="a.py")]).reassemble_formatted()
+        self.assertEqual(result, expected)
+
+    def test_process_template_eval_failure_returns_raw_content(self):
+        content = '§file, open, x§\nParseResult('
         file = e.File(name="prompt.output-template", truncation_spec=None)
         result = self.shaper.process(content, file)
-        self.assertEqual(result, '<file path="path">\n</file>')
+        self.assertEqual(result, content)

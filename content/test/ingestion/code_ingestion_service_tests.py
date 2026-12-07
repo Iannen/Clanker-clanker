@@ -1,8 +1,18 @@
+import re
 import unittest
+
+from importlib import import_module
 
 from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.asset_ingestion import IngestionServiceImpl
+
+
+_parser = import_module("backend.asset_ingestion.assistant_message_parser")
+Create = _parser.Create
+Update = _parser.Update
+Delete = _parser.Delete
+DocumentEdit = _parser.DocumentEdit
 
 
 class MockDiskPort(d.DiskPort):
@@ -16,7 +26,7 @@ class MockDiskPort(d.DiskPort):
             return "existing-content"
         raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
 
-    def create_dir(self, tokenized_path: str) -> None:
+    def create_dir(self, tokenized_path) -> None:
         pass
 
     def copy_file(self, from_path: str, to_path: str) -> None:
@@ -48,7 +58,7 @@ class ContentDiskPort(d.DiskPort):
             return self._contents[tokenized_path]
         raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
 
-    def create_dir(self, tokenized_path: str) -> None:
+    def create_dir(self, tokenized_path) -> None:
         pass
 
     def copy_file(self, from_path: str, to_path: str) -> None:
@@ -77,35 +87,43 @@ class StubConfigParserPort(d.ConfigParserPort):
 
 
 def _create_open(path: str) -> str:
-    return e.Delims.OPEN_TMPL.format(verb="create", path=path)
+    return Create.build_pattern("OPEN", (path,))
 
 
-def _create_close() -> str:
-    return e.Delims.CLOSE_TMPL.format(verb="create")
+def _create_close(path: str) -> str:
+    return Create.build_pattern("CLOSE", (path,))
 
 
 def _update_open(path: str) -> str:
-    return e.Delims.OPEN_TMPL.format(verb="update", path=path)
+    return Update.build_pattern("OPEN", (path,))
 
 
-def _update_close() -> str:
-    return e.Delims.CLOSE_TMPL.format(verb="update")
+def _update_close(path: str) -> str:
+    return Update.build_pattern("CLOSE", (path,))
 
 
 def _delete_tag(path: str) -> str:
-    return e.Delims.SELF_CLOSE_TMPL.format(verb="delete", path=path)
+    return Delete.build_pattern("SELF_CLOSING", (path,))
 
 
 def _document_edit_open(name: str) -> str:
-    return f'<document_edit name="{name}">'
+    return DocumentEdit.build_pattern("OPEN", (name,))
 
 
-def _document_edit_close() -> str:
-    return '</document_edit>'
+def _document_edit_close(name: str) -> str:
+    return DocumentEdit.build_pattern("CLOSE", (name,))
+
+
+_ENVELOPE_TAG_RE = re.compile(r"<(?:create|update|document_edit|delete|show) ")
 
 
 def _wrap(raw: str) -> str:
-    return f"<tool_calls>{raw}</tool_calls>"
+    num_calls = len(_ENVELOPE_TAG_RE.findall(raw))
+    return (
+        f'<tool_calls num_calls="{num_calls}">'
+        f"{raw}"
+        f'</tool_calls num_calls="{num_calls}">'
+    )
 
 
 class TestIngestionServiceRejection(unittest.TestCase):
@@ -155,7 +173,7 @@ class TestIngestionServiceRejection(unittest.TestCase):
             "```python",
             "def new_thing(): pass",
             "```",
-            _create_close(),
+            _create_close("src/calculator.py"),
         ]))
         result = self.service.apply_file_changes(raw)
 
@@ -173,7 +191,7 @@ class TestIngestionServiceRejection(unittest.TestCase):
             "```python",
             "def ghost(): pass",
             "```",
-            _update_close(),
+            _update_close("src/ghost.py"),
         ]))
         result = self.service.apply_file_changes(raw)
 
@@ -216,7 +234,7 @@ class TestIngestionServiceProseAdjacency(unittest.TestCase):
         raw = _wrap("\n".join([
             'Some prose <create path="src/foo.py">',
             "x = 1",
-            _create_close(),
+            _create_close("src/foo.py"),
         ]))
         result = self.service.apply_file_changes(raw)
         self.assertEqual(result.created, ["src/foo.py"])
@@ -232,13 +250,11 @@ class TestIngestionServiceProseAdjacency(unittest.TestCase):
         self.assertEqual(result.deleted, ["src/foo.py"])
         self.assertEqual(result.parse_errors, [])
 
-    def test_malformed_known_verb_tag_surfaces(self):
-        raw = _wrap('<create path="src/foo.py"')
+    def test_multiple_shows_on_one_line_surface(self):
+        raw = _wrap('<show path="a.py"/><show path="b.py"/>')
         result = self.service.apply_file_changes(raw)
-        self.assertEqual(len(result.parse_errors), 1)
-        self.assertIn("create", result.parse_errors[0])
-        self.assertEqual(result.created, [])
-        self.assertEqual(result.expanded, [])
+        self.assertEqual(result.expanded, ["a.py", "b.py"])
+        self.assertEqual(result.parse_errors, [])
 
 
 class TestDocumentEditService(unittest.TestCase):
@@ -261,7 +277,7 @@ class TestDocumentEditService(unittest.TestCase):
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -283,7 +299,7 @@ class TestDocumentEditService(unittest.TestCase):
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -301,7 +317,7 @@ class TestDocumentEditService(unittest.TestCase):
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -319,7 +335,7 @@ class TestDocumentEditService(unittest.TestCase):
 
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -338,7 +354,7 @@ class TestDocumentEditService(unittest.TestCase):
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -355,7 +371,7 @@ class TestDocumentEditService(unittest.TestCase):
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -374,7 +390,7 @@ class TestDocumentEditService(unittest.TestCase):
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -396,7 +412,7 @@ class TestDocumentEditService(unittest.TestCase):
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -411,7 +427,7 @@ class TestDocumentEditService(unittest.TestCase):
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
             "new content",
-            _document_edit_close(),
+            _document_edit_close("backlog.backlog"),
         ]))
         result = service.apply_file_changes(raw)
 

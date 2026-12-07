@@ -125,14 +125,7 @@ class Delims:
     FILELIST_BLOCK = "<doc name=\"{}\">\n{}\n</doc>"
     FULL_FILE_BLOCK = "<file path=\"{}\">\n{}\n</file>"
 
-    TOOL_CALLS_OPEN = ("§tool_calls, open§", "<tool_calls>")
-    TOOL_CALLS_CLOSE = ("§tool_calls, close§", "</tool_calls>")
-
-    OPEN_TMPL = '<{verb} path="{path}">'
-    CLOSE_TMPL = '</{verb}>'
-    SELF_CLOSE_TMPL = '<{verb} path="{path}"/>'
     SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
-    OPEN_NAME_TMPL = '<{verb} name="{name}">'
 
 class PathTokens:
     PUD = "<PUD>"

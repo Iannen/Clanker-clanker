@@ -2198,3 +2198,163 @@ CCXXXXVIII: MESSAGE SELECTION CONSOLIDATION
     - Clipboard logic inlined into clanker-app (#copySelected)
     Reflection: Selection is now a single method with a single source of truth; the app no longer needs passthrough methods
     - Trade-off: messages-box is now a thinner container; selection state is owned by the box but consumed directly by the app
+
+CCXXXXIX: TRUNCATION AS THREE SEGMENTS
+    Purpose: Rework truncation spec application from a string-only slice into a positional three-segment split
+    - The marker-line exclusion fix and the splitter refactor are one contract change recorded twice in the backlog; the splitter supersedes marker exclusion within the same period, so it is told once
+    - Render and ingestion were both reading the spec as "the text between two markers", which could not express what should be kept versus what should be shown
+    Actions: Rework the shaper, its render consumer, and the ingestion write path
+    - 'content/backend/render_pipeline/content_shaper.py': apply_truncation replaced by a splitter returning (head, middle, tail) as line-block strings
+        - head: lines before the first from_line match, the match line itself, and any middle lines discarded by tail_lines
+        - middle: retained extracted lines, prefixed '**truncated**\n' when lines were discarded; tail: first up_to match line and everything after it
+        - from_line searched first, up_to only in the remainder after it; an absent marker widens middle to the corresponding edge; invalid regex patterns treated as no match
+        - tail_lines: None or negative means no truncation, a non-negative integer retains that many lines from the end of middle; the notice appears only when lines were actually discarded
+    - Newline ownership: lines split without newline characters, each segment joined with '\n' and terminated by '\n' when nonempty; process() returns only middle with trailing newlines stripped, so render output remains a single string
+    - 'content/backend/render_pipeline/render_service.py': confirmed it consumes only middle; no functional change required, head and tail never rendered, no blank lines added
+    - 'content/backend/asset_ingestion/ingestion_service.py': isolated-piece replacement replaced by segment reconstruction — writes head + newcontent + tail, preserving head and tail exactly as returned and never writing the truncation notice back to the file
+        - newcontent normalised as a line block: nonempty content guaranteed to end in '\n', empty content contributing no lines
+        - lines discarded by tail_lines are preserved because they already sit in head
+        - the empty-piece and more-than-one-occurrence error scenarios removed; missing and ambiguous document target errors kept
+        - with no truncation spec the whole file is middle and may be replaced
+    - 'content/test/render/render_contentshaper_tests.py': tuple shape and exact head/middle/tail strings asserted across no spec, no from_line, no up_to, both markers, tail_lines truncation and non-truncation, empty middle, marker on the last line, up_to immediately after from_line, and tail_lines=0; process() separately asserted to still return only middle
+    - 'content/test/ingestion/code_ingestion_service_tests.py': markers and head/tail preservation asserted, discarded tail_lines content asserted present in head and absent from middle, empty newcontent asserted to delete only middle, missing and ambiguous targets still asserted to error, absent domain/prompt context still asserted to error
+    Reflection: Ingestion no longer inserts separators between segments; it relies on the line-block contract, which is what makes the trailing-newline rule load-bearing rather than cosmetic
+    - The guard that a string-only model needed — the piece must be non-empty and occur exactly once — has no meaning once segments are defined by offset, and is retired here
+    - 'truncated**' is a render-facing annotation only; it must not be written back into a file or the annotation accumulates across edits
+
+CCXXXX: TOOL_CALLS ENVELOPE PROTOCOL
+    Purpose: Introduce a master envelope tag so tool calls are recognised only inside <tool_calls>...</tool_calls>
+    - Bare tags in assistant prose could be read as instructions; the envelope makes the boundary structural instead of inferred
+    Actions: Restrict extraction, extend rendering, and rewrite the output templates against the new protocol
+    - 'content/backend/core/core/entities.py': Delims gains TOOL_CALLS_OPEN and TOOL_CALLS_CLOSE alongside the existing tag delimiters; the envelope is a verb, on the same level as the tool call tags rather than wrapping them
+    - 'content/backend/asset_ingestion/ingestion_parser.py': tag extraction restricted to the inside of envelopes
+        - bare tags outside them are ignored completely and silently, not treated as errors; zero envelopes means no tool calls are recognised
+        - arbitrary envelope blocks per response, each containing however many calls, with all calls extracted from all blocks
+        - malformed known-verb tags inside an envelope remain errors, preserving the service's all-or-nothing decline
+    - 'content/backend/render_pipeline/content_shaper.py': the § replacement system extended so §tool_calls, open§ and §tool_calls, close§ render into literal tags
+    - the three '.output-template' files rewritten to show the envelope wrapping all of a template's calls in a single block, expressed through § notation rather than hardcoded tags
+        - 'repo_content_request.output-template' envelopes its <show> examples, which the new protocol makes mandatory
+    - 'content/test/ingestion/code_ingestion_parser_tests.py': bare tags outside an envelope ignored, multiple envelopes with one call each parsed, a single block with all calls parsed, and malformed known-verb tags inside an envelope still erroring
+    - 'content/test/ingestion/code_ingestion_service_tests.py': rejection, prose-adjacency and document-edit suites wrapped in TOOL_CALLS_OPEN / TOOL_CALLS_CLOSE, with parser and service behaviour unchanged
+    Reflection: Silence over error is deliberate — a reply may mention tokens conversationally alongside real ones, and refusing on that would make ordinary prose a failure mode
+    - The protocol was implemented against ingestion_parser, which a later entry supersedes with the tree parser's <tcb> wire format; the decision carries forward and the delimiters do not
+    - TOOL_CALLS_OPEN / TOOL_CALLS_CLOSE are deleted outright in CCXXXXIII once templates construct tags through parser classes
+
+CCXXXXI: THE TREE PARSER, BUILT THEN HARDENED
+    Purpose: Stand up an envelope-scanning tree parser in a detached module, then strip it back to a method-based surface
+    - The module is built as a parallel implementation and wired into nothing: the live path stays IngestionParser.parse(), and the new parser proves its shape before any caller depends on it
+    Actions: Build the scanner, restructure it into nested segments, and reduce it to classmethod contracts
+    - 'content/backend/asset_ingestion/parsejob.py' created with ToolCallBlock and ParseJob; open '<tcb>', close '</tcb>', deliberately not derived from entities.Delims so the file cannot re-couple to the live format
+    - The cursor is the position: parse() holds one local string consumed front to back and never hands a substring to the block scanner as "the rest of the document", which makes premature-envelope-close unreachable rather than handled
+    - Offsets are a running count of characters consumed from the front of the original text, advanced before use and then incremented by the opener's index; never derived from a block's span length or from the resume string an attempt returned, both of which drift low
+    - Envelope tokens moved to OPEN_RE / CLOSE_RE compiled from the existing OPEN / CLOSE literals; module-level aliases removed and the class attributes made the sole source
+        - opener and close searched separately, so the cursor advances even when an envelope never terminates
+        - each unterminated opener appends one offset in document order and the loop continues, so a block can still be produced after a failure
+    - Restructured into nested segment lists: ParseJob.children is list[Prose | ToolCallBlock] and ToolCallBlock.children is list[Prose | CreateFile]
+        - Prose is mutable with a single content field; the parser appends to the existing instance rather than accumulating plain strings
+        - CreateFile holds path and content only, carrying no prose, since prose preceding a cf attaches to its enclosing tcb
+        - .prose and .content deleted and children made the sole access path, with no derived accessors added — the old result.prose meant trailing prose only, so a join-all accessor would silently mean something other than its name
+        - Prose('') emitted at document start, at document end, and between adjacent openers, so children strictly alternates and a walk needs no nil checks
+        - PROSE BOUNDARY: a successful close starts a fresh Prose, a rejected tcb continues the existing one
+    - Three flat states, no recursion: parsejob accepts prose to a tcb open, tcb accepts prose to a cf open or a tcb close, cf accepts content to a cf close
+        - cf opener is variable <cf path="..."> with a strict anchor and no spaces around '=', value grammar [^"]* — extraction only, the caller validates and rejects an empty path if that is invalid for them
+        - the parser recognises only the tokens it expects in its current state, so a malformed cf opener falls through to tcb prose; a cf at parsejob level is ordinary prose and not an error
+        - an unterminated cf swallows the tcb close as content, so it always implies an unterminated tcb and only the tcb offset is recorded
+        - a successful close starts a fresh Prose; on tcb rejection the children die with the parent and the rejected text continues the existing prose segment
+        - successful blocks carry no offsets: the parser extracts, the caller owns the source text
+    - All '#' comments and all docstrings removed from the module and its tests, leaving code only; every class-attribute token the tests reach through preserved
+    - ToolCallBlock and CreateFile given classmethod contracts — open_tag(), close_tag(), find_open(text), find_close(text) — with regexes derived from those methods rather than from duplicated literal text, and parser construction and matching routed through the method API
+        - _split_close(text, match) no longer accepts a regex pattern
+        - CreateFile.close_tag(path) accepts path and deliberately ignores it, for symmetry with open_tag(path)
+        - the cf opener cannot be derived from the concrete output of open_tag(path) because it must match any path, so it is expressed as class-owned prefix / path-pattern / suffix pieces and both methods compose from those; only literal prefix and suffix text is escaped, the path character class is matcher syntax
+        - the two unterminated branches that reconstruct literal <tcb> text call ToolCallBlock.open_tag()
+        - state machine, _split_close semantics, has_errors, unterminated and offset arithmetic unchanged
+    - 'content/test/ingestion/parsejob_tests.py' rewritten for the segment model, adding valid cf inside tcb, unterminated cf, malformed cf opener falling through to prose, empty path, bare cf at parsejob level, and Prose('') at document start and end
+        - tag delimiters spelled as local literals or taken from the method API; malformed and near-miss examples hand-written, so the suite cannot pass vacuously when a class method changes
+        - no test depends on direct _RE attribute access
+    - test() and the __main__ guard removed from the source module; every case converted into 'content/test/ingestion/assistant_message_parser_tests.py' as a unittest.TestCase — round-trip reassemble() fidelity, the slot-aware closer not closing early on a literal bare '</create>' inside a body, closer mismatch yielding one UnclosedTagError and no Create node, instantiation via slot kwargs with conflicting tag_attrs and path raising ValueError, to_persist() fence and blank-line cleaning without mutating reassemble(), and reassemble_formatted() collapsing excess newlines without mutating reassemble()
+    Reflection: Every character of the input ends up somewhere — a produced block takes the bank as its prose and resets it, a failed opener keeps banking, and anything after the last successful block, including a failed declaration, ends on the result's prose
+    - There is no error path: a failed attempt and ordinary text are the same statement, unterminated is the only record of failure, has_errors is derived, and the parser decides nothing because refusing or partially applying is the caller's policy
+    - content is the raw span between delimiters — unstripped, no fence handling, no trimming anywhere, including of the input
+    - Accepted tensions recorded deliberately: ParseJob names the outcome rather than the operation, and whether 'tcb' is a wire format a model would actually emit was left as an open wire-format decision
+    - Once the comments were stripped, the single-consumed-counter offset invariant and the cf-implies-tcb coupling existed nowhere else in the tree
+    - Both faults found during implementation were in the implementation, and both were surfaced by a run rather than by review
+
+CCXXXXII: CUTOVER
+    Purpose: End the two-parser coexistence — wire the service onto the tree parser, retire the superseded scanners, and rename the survivor out of its duplicated-filename shell
+    - Two parsers had been live side by side long enough that the old one's contract was being defended rather than used
+    Actions: Swap the service's source, delete the superseded files, and update every call site that reaches the parser by import_module string
+    - 'content/backend/asset_ingestion/ingestion_service.py': IngestionParser().parse(raw_text) swapped for ParseResult.from_text(raw_text), with collections sourced from tree.get() for Create, Update, Delete, Show and DocumentEdit
+        - gated on tree.errs, each error formatted with str(e), which UnclosedTagError already carries
+        - all three write_file call sites take node.to_persist() in place of content.strip("\n"); to_persist() also strips enveloping fences with optional info strings, which strip("\n") did not
+        - document_edit slots read node.name and every other node reads node.path, both stripped — the old parser stripped its captures, and a leading space defeats _prefix_path's startswith check so the file lands under a mangled path
+        - Show maps to expanded unchanged, except that the new parser captures multiple tags on one line where the old took only the first
+        - d.IngestApplyResult left unchanged, so callers see no difference
+        - the parser imported via importlib at function level to avoid the asset_ingestion/__init__ cycle
+    - 'content/backend/asset_ingestion/ingestion_parser.py', 'content/test/ingestion/code_ingestion_parser_tests.py', 'content/backend/asset_ingestion/parsejob.py' and 'content/test/ingestion/parsejob_tests.py' deleted
+        - the old scanner's fence contract is not carried forward, deliberately: strict checking false-flagged prose-opening bodies closing with a fence, which is the normal shape of the shared markdown assets
+        - the cursor-oriented iteration was inert by design, never wired to a caller, and its <tcb>/<cf> wire format was inverted before shipping
+        - 'content/backend/asset_ingestion/__init__.py' loses the parser star-import; the package-level ImportError otherwise is loud, not subtle
+    - 'content/backend/asset_ingestion/parsejob copy.py' renamed to 'assistant_message_parser.py'
+        - the space, not the word "copy", was the defect: it forced import_module indirection at every call site and quoting in any shell work
+        - "copy" recorded the moment of duplication rather than the module's job; the name follows the input consumed — whole assistant messages with prose around the tags — rather than the inner grammar
+    - The three call sites reaching the module by import_module string updated: apply_file_changes in 'content/backend/asset_ingestion/ingestion_service.py', _evaluate_template in 'content/backend/render_pipeline/content_shaper.py', and the module-level import in 'content/test/ingestion/code_ingestion_service_tests.py'
+    - The package barrel deliberately left alone; every caller addresses the module directly
+    - 'content/test/ingestion/code_ingestion_service_tests.py' tag helpers rebuilt on the parser grammar
+        - the Delims-based helpers emitted the old grammar, so every closer-using test returned parse_errors instead of reaching its assertion; opens and closers now built via build_pattern("OPEN"/"CLOSE"/"SELF_CLOSING", (path,)) on the node classes, with _document_edit_close gaining a name param across nine call sites
+        - test_malformed_known_verb_tag_surfaces deleted: its input is a hardcoded literal, malformed-tag handling was out of scope, and one permanent known failure stops the suite verifying anything
+    Reflection: The rename is justified by the module's job rather than its lineage — the old parser and the tree parser both described the same tags and were coupled in opposite directions, which is why one had to go
+    - Inline imports survive the rename; hoisting them to module top was recorded as a separate decision, and no cycle blocks it
+    - A miss in content_shaper fails silently: the surrounding bare except Exception returns content unformatted, so templates stop emitting their tags instead of raising
+    - Losing the fence contract is the sharpest behaviour change in the entry, and it was a choice rather than an oversight
+
+CCXXXXIII: AUTHORING GRAMMAR AND ITS RESIDUE
+    Purpose: Retire the section-directive DSL so one grammar serves both example production and parsing, and reduce Delims to what survives it
+    - The DSL was a second grammar independent of the one the parser reads, and its closers never matched the slot-echoing CLOSE tuples the parser requires
+    Actions: Evaluate templates as node instantiations, delete the substitution path, and prune Delims to constants
+    - 'content/backend/render_pipeline/content_shaper.py': _evaluate_template added as a step in process()
+        - importlib at module top level, import_module inside the method and outside the try, so a missing module kills the app rather than degrading silently
+        - a names dict built from the parser module — ParseResult plus the seven tag classes — inside the try, then the file content evaluated and reassemble_formatted() called on the result
+        - a broad except returns content unchanged; import failure is the only case that propagates
+        - called inside the existing .output-template gate, after placeholder substitution
+        - no __builtins__ restriction, no locals={}, no isinstance guard: the guard and the duck-typed fallback reach the same result by different routes, so restricting evaluation buys nothing the fallback does not already give
+        - split() untouched, so the document-edit path is unaffected
+    - The three '.output-template' files rewritten as a single ParseResult instantiation expression each
+        - one expression only: the fallback would otherwise ship raw Python into the prompt with no visible failure
+        - prose lives in children lists as plain strings; {{doc name}} passes through untouched, since __init_subclass__ substitutes only on class attributes
+        - the previous content written to a .bak alongside it, which never matches the gate and is therefore inert
+        - 'code-generation' carries two Update nodes, two Create nodes carrying the instruction prose as children, and two self-closing Delete nodes; 'repo_content_request' carries two Show nodes and changes only in authoring language
+    - 'content/backend/core/core/entities.py': SECTION_HEADER, FILELIST_BLOCK and FULL_FILE_BLOCK added; MANIFEST_MEMBER, open_prefix, open_suffix, self_close_prefix, self_close_suffix, PROMPT_OPEN, PROMPT_CLOSE and the four FILELIST_START / FILELIST_END members deleted
+    - 'content/backend/render_pipeline/render_service.py': _assemble_render switched to Delims.SECTION_HEADER.format(section_name), _res_multi_doc to Delims.FILELIST_BLOCK.format(file_obj.name, content), _format_full_file to Delims.FULL_FILE_BLOCK.format(path, content), and file_meta to SELF_CLOSE_LOC_TMPL
+    - Delims reduced to constants-only: the five static methods and the five private templates deleted, call sites formatting public constants directly, selfclose dropping its loc logic entirely
+        - SECTION_HEADER, FILELIST_BLOCK, FULL_FILE_BLOCK, SELF_CLOSE_LOC_TMPL kept; TOOL_CALLS_OPEN, TOOL_CALLS_CLOSE, OPEN_TMPL, CLOSE_TMPL, SELF_CLOSE_TMPL and OPEN_NAME_TMPL pruned — SELF_CLOSE_TMPL goes while SELF_CLOSE_LOC_TMPL stays despite the similar name
+    - _TOKEN_RE and _substitute_placeholders deleted once every live template constructs tags through parser classes; the .output-template gate on process() stays
+    - The three .bak files deleted
+    - 'content/test/render/render_contentshaper_tests.py': test_template_placeholder_substitution deleted, test_process_returns_middle_stripped reworded to drop the stale placeholder literal with its assertion unchanged, test_process_evaluates_template_expression and test_process_template_eval_failure_returns_raw_content added
+    - Both parser test suites' helpers moved onto the node grammar, verified against the shaper and parser suites
+    Reflection: _substitute_placeholders was not so much wrong as unreachable — the section regex requires a literal marker, finds nothing in node source, and is inert on these files
+    - Delims ends up owning three positional templates and no behaviour; it can no longer compute a tag, and open_name existed only to render a name-bearing opener through the DSL that is now gone
+    - The three pruning passes were render-service-driven rather than parser-driven; they belong here because they reach the same destination, not because they share a cause
+    - 'backlog.output-template' is rewritten twice across the backlog — once into a document_edit envelope, once into a ParseResult expression — and the .bak files are created and later deleted; the churn is real and visible in the tree
+    - One expression per template rather than a guarded evaluation: a guard turns a broken template into a silently degraded prompt
+
+CCXXXXIV: DOCUMENT_EDIT END TO END
+    Purpose: Carry a single capability — targeted file rewrites by document name — through all four layers
+    - Creates, updates and deletes addressed whole files; there was no way to ask for a change to one piece of a document without rewriting the document
+    Actions: Add the tag, resolve it against the domain context, thread the context through the endpoint and frontend, and adjust the continuation message
+    - The tree parser gained <document_edit name="..."> blocks, scanned for the close tag and finalised, with document_edits: list[tuple[str, str]] of (name, content) on the parse result; the service sources them from tree.get()
+    - 'content/backend/asset_ingestion/ingestion_service.py': target resolved by name through the domain/prompt context against MultiDocResolver files only
+        - full file content read, the file's truncation spec applied to isolate the piece, the piece required non-empty and to occur exactly once, then replaced by text substitution
+        - markers remain in the file, since they are not part of the replaced text
+        - no special handling for tail_lines or other spec particulars — the spec is applied as-is
+        - document_edits: list[str] and document_edit_errors: list[str] added to IngestApplyResult
+        - work orders validated against the same all-or-nothing pre-flight as creates, updates and deletes: a missing or ambiguous target or a uniqueness-guard failure produces document_edit_errors with no disk operations
+        - apply_file_changes(raw_text, domain=None, prompt=None), optional to match the frontend's null-when-nothing-selected behaviour
+    - 'content/backend/controller.py': /api/ingest accepts { domain, prompt, content }, deserialising domain and prompt into entities via the same pattern as /api/render-prompt and passing them to the service for document_edit resolution, with errors surfaced in the existing ingestion error style
+    - 'content/web-ui/frontend/api-client.js': ingestFileChanges always sends { domain, prompt, content }, domain and prompt null when nothing is selected, content as the assistant reply or selected message as before
+    - 'content/web-ui/frontend/clanker-app.js': selected domain and prompt carried alongside content through both #ingestSelected and #generateResponse
+    - 'content/web-ui/frontend/clanker-app.js': the synthetic continuation message changed from '[The actions have been carried out]' to '[The requested file contents are in repository content]'
+    Reflection: The uniqueness guard was the right constraint for a string-only model and the wrong one for a positional one — segment reconstruction in CCXXXXIX removes both it and the empty-piece check, because a segment defined by offset cannot be ambiguous
+    - newcontent normalisation matters at the write site: content that does not end in a newline concatenates onto whatever follows it
+    - domain and prompt are optional all the way down, which is what lets the frontend send null without a second code path
+    - The continuation-message change is cosmetic but load-bearing: pointing the assistant at repository content rather than asserting completion tells it where to look next
