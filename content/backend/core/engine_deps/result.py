@@ -76,6 +76,9 @@ class IngestApplyResult:
     expanded: list[str] = field(default_factory=list)
     document_edits: list[str] = field(default_factory=list)
     document_edit_errors: list[str] = field(default_factory=list)
+    harness_reply: str | None = None
+    domain: e.Domain | None = None
+    prompt: e.Prompt | None = None
 
 
 class IngestionService(ABC):

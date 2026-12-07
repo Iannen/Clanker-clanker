@@ -229,30 +229,19 @@ class KeyboardBar extends BaseComponent {
 
     toggleExpanded() { this.setExpanded(!this.isExpanded()); }
 
-    async expandPaths(paths) {
-        if (!this.#selectedDomain || !this.#selectedPrompt) return false;
-        if (!paths || paths.length === 0) return false;
+    async expandPaths(domain, prompt) {
+        if (!domain || !prompt) return;
 
-        if (!this.#selectedPrompt.expanded_paths) {
-            this.#selectedPrompt.expanded_paths = [];
-        }
+        this.#selectedDomain = domain;
+        this.#selectedPrompt = prompt;
 
-        const existing = new Set(this.#selectedPrompt.expanded_paths);
-        const newPaths = paths.filter(p => !existing.has(p));
-
-        if (newPaths.length === 0) return false;
-
-        this.#selectedPrompt.expanded_paths.push(...newPaths);
-
-        const response = await apiClient.renderPrompt(this.#selectedDomain, this.#selectedPrompt);
-        this.#msgs[0].content = response.text;
+        const response = await apiClient.renderPrompt(domain, prompt);
+        this.#msgs = [{ role: 'user', content: response.text }];
 
         const lines = response.lines ?? 0;
         const chars = response.chars ?? 0;
         this.headerStatus =
-            `Prompt "${this.#selectedPrompt.name}" of "${this.#selectedDomain.name}" — ${lines} lines, ${chars} chars`;
-
-        return true;
+            `Prompt "${prompt.name}" of "${domain.name}" — ${lines} lines, ${chars} chars`;
     }
 
     #updateHeaderLabel() {
@@ -339,6 +328,16 @@ class KeyboardBar extends BaseComponent {
         }
     }
 
+    #resetPromptStates() {
+        for (const key of promptKeys) {
+            const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
+            if (!btn) continue;
+            const idx = promptKeys.indexOf(key);
+            const hasPrompt = Boolean(this.#previewDomain?.prompts?.[idx]);
+            this.#setStateClass(btn, hasPrompt ? 'active' : 'inactive');
+        }
+    }
+
     #onDomainKey(key) {
         let domains = sharedDomKeys.includes(key) ? this.#sharedDomains : this.#pudDomains;
         let keys = sharedDomKeys.includes(key) ? sharedDomKeys : pudDomKeys;
@@ -358,6 +357,8 @@ class KeyboardBar extends BaseComponent {
     }
 
     async #onPromptKey(key) {
+        this.#resetPromptStates();
+
         if (this.#busy) return;
 
         if (!this.#previewDomain) {

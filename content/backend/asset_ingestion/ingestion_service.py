@@ -14,6 +14,8 @@ class IngestionServiceImpl(d.IngestionService):
     files: d.DiskPort
     cfg_ingestor: d.ConfigParserPort
 
+    HARNESS_REPLY = "[The requested file contents are in repository content]"
+
     def __post_init__(self) -> None:
         self.shaper = PromptContentShaper()
 
@@ -187,23 +189,66 @@ class IngestionServiceImpl(d.IngestionService):
             except Exception as ex:
                 raise RuntimeError(f"Document edit failed for {name}: {ex}") from ex
 
+        harness_reply = self._apply_expansions(shows, domain, prompt)
+        attach = harness_reply is not None
+
         return d.IngestApplyResult(
             created=created, updated=updated, deleted=deleted,
             missing_paths=[], unexpected_paths=[], parse_errors=[],
             expanded=shows,
             document_edits=document_edits_done,
             document_edit_errors=[],
+            harness_reply=harness_reply,
+            domain=domain if attach else None,
+            prompt=prompt if attach else None,
         )
+
+    def _collect_resolvers(self, domain: e.Domain | None, prompt: e.Prompt | None) -> list[e.Resolver]:
+        if prompt is None:
+            return []
+        resolvers: list[e.Resolver] = []
+        if prompt.render.inherit_domain and domain is not None:
+            resolvers.extend(domain.resolvers)
+        resolvers.extend(prompt.render.resolvers)
+        return resolvers
+
+    def _meta_catalogue(self, domain: e.Domain | None, prompt: e.Prompt | None) -> set[str]:
+        catalogue: set[str] = set()
+        for res in self._collect_resolvers(domain, prompt):
+            if isinstance(res, e.RepoContentResolver):
+                catalogue.update(res.meta_files)
+        return catalogue
+
+    def _apply_expansions(self, requested: list[str], domain: e.Domain | None, prompt: e.Prompt | None) -> str | None:
+        if domain is None or prompt is None:
+            return None
+
+        catalogue = self._meta_catalogue(domain, prompt)
+        ledger = prompt.expanded_paths
+        seen: set[str] = set()
+        added = False
+
+        for path in requested:
+            if path in seen:
+                continue
+            seen.add(path)
+
+            in_catalogue = path in catalogue
+            in_ledger = path in ledger
+
+            if in_catalogue and not in_ledger:
+                ledger.append(path)
+                added = True
+            elif in_ledger and not in_catalogue:
+                ledger.remove(path)
+
+        return self.HARNESS_REPLY if added else None
 
     def _resolve_document_edit(self, name: str, domain: e.Domain | None, prompt: e.Prompt | None):
         if domain is None or prompt is None:
             return f"Document edit '{name}': no domain/prompt context", None
-        resolvers: list[e.Resolver] = []
-        if prompt.render.inherit_domain:
-            resolvers.extend(domain.resolvers)
-        resolvers.extend(prompt.render.resolvers)
         matches: list[e.File] = []
-        for res in resolvers:
+        for res in self._collect_resolvers(domain, prompt):
             if isinstance(res, e.MultiDocResolver):
                 for f in res.files.files:
                     if f.name == name:

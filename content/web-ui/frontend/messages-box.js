@@ -101,6 +101,15 @@ class MessagesBox extends BaseComponent {
 
     getSelectedMsg() { return this.#selectedMsg; }
 
+    clear() {
+        for (const message of this.#messages) {
+            message.remove();
+        }
+        this.#messages = [];
+        this.#selectedMsg = null;
+        this.welcomeHidden = false;
+    }
+
     selectMsg(action) {
         if (!this.hasMessages()) return false;
         let target;

@@ -69,6 +69,7 @@ class ClankerApp extends BaseComponent {
         { target: 'inputBox', event: 'submit', handler: (e) => { this.#generateResponse(e.detail); } },
         { target: 'keyboardBar', event: 'prompt-selected', handler: () => {
             this.keyboardBar.setExpanded(false);
+            this.messagesBox.clear();
             this.messagesBox.classList.remove('hidden');
             this.inputBox.classList.remove('hidden');
             this.inputBox.focus();
@@ -195,9 +196,7 @@ class ClankerApp extends BaseComponent {
 
         const { domain, prompt } = this.keyboardBar.getSelected();
         const data = await this.#ingestContent(msg.content, { domain, prompt });
-        if (data?.expanded?.length) {
-            await this.keyboardBar.expandPaths(data.expanded);
-        }
+        if (data) await this.keyboardBar.expandPaths(data.domain, data.prompt);
     }
 
     async #generateResponse(prompt) {
@@ -225,12 +224,12 @@ class ClankerApp extends BaseComponent {
                 const { domain, prompt: selectedPrompt } = this.keyboardBar.getSelected();
                 const data = await this.#ingestContent(assistantMsg.content, { silentEmpty: true, domain, prompt: selectedPrompt });
 
-                if (!data?.expanded?.length) break;
-                const grew = await this.keyboardBar.expandPaths(data.expanded);
-                if (!grew) break;
+                if (!data?.harness_reply) break;
+
+                await this.keyboardBar.expandPaths(data.domain, data.prompt);
 
                 userMsg = document.createElement('user-message');
-                userMsg.content = '[The requested file contents are in repository content]';
+                userMsg.content = data.harness_reply;
             }
         } catch (error) {
             assistantMsg.appendError(error.message);
