@@ -57,7 +57,7 @@ class PromptContentShaper:
         return head, middle, tail
 
     def _evaluate_template(self, content: str) -> str:
-        mod = import_module("backend.asset_ingestion.parsejob copy")
+        mod = import_module("backend.asset_ingestion.assistant_message_parser")
         try:
             names = {name: getattr(mod, name) for name in self._TEMPLATE_NAMES}
             return eval(content, names).reassemble_formatted()

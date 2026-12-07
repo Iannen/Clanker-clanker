@@ -73,7 +73,7 @@ class IngestionServiceImpl(d.IngestionService):
         return self.get_runtime_config()
 
     def apply_file_changes(self, raw_text: str, domain: e.Domain | None = None, prompt: e.Prompt | None = None) -> d.IngestApplyResult:
-        mod = import_module("backend.asset_ingestion.parsejob copy")
+        mod = import_module("backend.asset_ingestion.assistant_message_parser")
         tree = mod.ParseResult.from_text(raw_text)
 
         shows = [node.path.strip() for node in tree.get(mod.Show)]

@@ -7,7 +7,7 @@ from backend.core import engine_deps as d
 from backend.asset_ingestion import IngestionServiceImpl
 
 
-_parser = import_module("backend.asset_ingestion.parsejob copy")
+_parser = import_module("backend.asset_ingestion.assistant_message_parser")
 Create = _parser.Create
 Update = _parser.Update
 Delete = _parser.Delete
