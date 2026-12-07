@@ -48,7 +48,54 @@ III. Bugs under investigation:
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 Backlog tail, Selected item/items:
+3. Remove the superseded parsers and their tests
 
+Fence validation is intentionally not carried forward: strict checking false-flagged prose-opening bodies closing with a fence, the normal shape of the shared markdown assets.
+
+[x] 'content/backend/asset_ingestion/ingestion_parser.py' : delete
+    - the live regex scanner until the tree parser landed; line-oriented, closers had to own the whole stripped line
+    - coupled both ways to `entities.Delims`, which is why it could not be reasoned about without the entities module
+
+[x] 'content/test/ingestion/code_ingestion_parser_tests.py' : delete
+    - heaviest suite of the three parsers at 26 tests, and the only executable record of the fence contract
+    - fence error cases are intentionally not ported; see header
+
+[x] 'content/backend/asset_ingestion/parsejob.py' : delete
+    - inert cursor-oriented iteration; never wired to a caller by design
+    - its `<tcb>`/`<cf>` wire format was chosen to avoid collision with the format it described, then inverted before shipping
+
+[x] 'content/test/ingestion/parsejob_tests.py' : delete
+    - guarded the cursor-correctness edges: unterminated cf implying unterminated tcb, malformed opener falling through to prose, empty path
+    - its imports fail at collection, taking the whole run down rather than one test
+
+[x] 'content/backend/asset_ingestion/__init__.py' : remove the ingestion_parser star-import, change nothing else
+    - package-level ImportError otherwise, not a subtle runtime failure
+    - the surviving service suite imports through this barrel, so a botched edit is loud
+
+4. Rename the live tree parser out of its duplicated-filename shell
+
+    Four files see action: the module itself and the three call sites that reach it by import_module string. The package barrel deliberately does not.
+
+    [ ] 'content/backend/asset_ingestion/parsejob copy.py' : rename to 'assistant_message_parser.py'
+        - the space, not the word 'copy', is the defect: it forces import_module indirection at every call site and quoting in any shell work
+        - 'copy' records the moment of duplication rather than the module's job; this is the shipped lineage, the inverted-format successor to the deleted parser
+        - the name follows the input consumed rather than the inner grammar: callers hand it whole assistant messages with prose around the tags, not bare envelopes
+
+    [ ] 'content/backend/asset_ingestion/ingestion_service.py' : update the import_module string in apply_file_changes
+        - the import is inline in the method, not at module top
+        - primary consumer; feeds tree.errs and to_persist() into the all-or-nothing validation the service suite exercises
+        - a miss here fails loudly as ImportError
+
+    [ ] 'content/backend/render_pipeline/content_shaper.py' : update the import_module string in _evaluate_template
+        - the import is inline in the method; the seven class names are pulled from _TEMPLATE_NAMES by getattr
+        - a miss here fails silently: the surrounding bare except Exception returns the content unformatted, so templates stop emitting their tags instead of raising
+
+    [ ] 'content/test/ingestion/code_ingestion_service_tests.py' : update the module-level import_module string
+        - binds Create, Update, Delete, DocumentEdit for the markup builders
+        - a miss here fails loudly at collection, taking the suite down rather than one test
+
+    Leave the package barrel alone; item 3 kept the parser out of it and every caller addresses the module directly. Hoisting the inline imports to module top is a separate decision, not part of the rename; no cycle blocks it.
+Backlog tail end
 VI. finished stuffs
 
 1. Exclude from/up_to marker lines in multidoc truncation
@@ -400,4 +447,3 @@ Introduce master envelope tag tool_calls for tool calling
         - Same shape and same .bak treatment
         - Two Show nodes; this file already uses literal tags, so it changes only in authoring language
 
-Backlog tail end
