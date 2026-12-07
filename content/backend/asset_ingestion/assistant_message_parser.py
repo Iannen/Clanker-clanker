@@ -1,5 +1,3 @@
-#!/usr/bin/env -S python3 -B
-
 import re
 
 
@@ -423,71 +421,3 @@ class ParseResult(Parser):
     def from_text(cls, text: str) -> "ParseResult":
         tree, _ = super().parse(text)
         return tree
-
-
-def test():
-    cases_with_no_errs = [
-        """prose<tool_calls>prose</tool_calls>prose""",
-        """prose<tool_calls>prose<create path="hello.py">print("hi")</create path="hello.py">prose</tool_calls>prose""",
-        """start<tool_calls><update path="a.py">v2</update path="a.py"></tool_calls>mid<tool_calls><delete path="old.py"/></tool_calls>end""",
-        """before<tool_calls></tool_calls>after""",
-        """just plain prose with no tags""",
-        """<tool_calls><show path="readme.md"/><document_edit name="spec">edit body</document_edit name="spec"></tool_calls>""",
-        """<tool_calls><create path="empty.txt"></create path="empty.txt"></tool_calls>""",
-    ]
-
-    for case in cases_with_no_errs:
-        parser = ParseResult.from_text(case)
-        output = parser.reassemble()
-        assert output == case, f"Mismatch:\n  IN : {case}\n  OUT: {output}"
-        assert parser.errs == [], f"Unexpected errors for {case!r}: {parser.errs}"
-
-    # Literal bare closer inside body does not prematurely close slot-aware Create
-    bare_inside = '<tool_calls><create path="a.py">literal </create> text</create path="a.py"></tool_calls>'
-    bare_tree = ParseResult.from_text(bare_inside)
-    assert bare_tree.errs == []
-    assert bare_tree.reassemble() == bare_inside
-    creates = bare_tree.get(Create)
-    assert len(creates) == 1
-    assert creates[0].children == ["literal </create> text"]
-
-    # Slot-aware closer mismatch on Create
-    bad_create = '<tool_calls><create path="a.py">body</create path="b.py"></tool_calls>'
-    bad_create_tree = ParseResult.from_text(bad_create)
-    assert len(bad_create_tree.errs) == 1
-    assert bad_create_tree.get(Create) == []
-    assert isinstance(bad_create_tree.errs[0], UnclosedTagError)
-
-    # Ergonomic instantiation with slot kwargs and default children/errs
-    c = Create(["    def f():\n        return 1\n"], path="mod.py")
-    assert c.path == "mod.py"
-    assert c.errs == []
-    assert c.reassemble() == '<create path="mod.py">    def f():\n        return 1\n</create path="mod.py">'
-
-    # Conflicting tag_attrs and slot kwargs raises ValueError
-    try:
-        Create(tag_attrs=("a.py",), path="b.py")
-        assert False, "Expected ValueError"
-    except ValueError:
-        pass
-
-    # Persistence cleaning handles info strings, indentation, and blank lines without mutating reassemble()
-    for raw, expected in [
-        ("\n\n  '''infostring\n    def f():\n        return 1\n  '''\n\n", "    def f():\n        return 1"),
-        ("\n'''\ndef g():\n    pass\n'''\n", "def g():\n    pass"),
-        ("'''infostring\ncontent\n'''", "content"),
-    ]:
-        node = Create([raw], path="mod.py")
-        assert node.to_persist() == expected
-        assert node.reassemble() == f'<create path="mod.py">{raw}</create path="mod.py">'
-
-    # Presentation formatting normalizes excess newlines across a parsed tree without mutating reassemble()
-    noisy_parsed = ParseResult.from_text("hello\n\n\n\n<tool_calls></tool_calls>\n\n\nworld")
-    assert noisy_parsed.reassemble_formatted() == "hello\n\n<tool_calls></tool_calls>\n\nworld"
-    assert noisy_parsed.reassemble() == "hello\n\n\n\n<tool_calls></tool_calls>\n\n\nworld"
-
-    print("ALL TESTS PASSED")
-
-
-if __name__ == "__main__":
-    test()

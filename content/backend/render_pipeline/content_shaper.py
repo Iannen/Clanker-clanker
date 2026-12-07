@@ -6,13 +6,10 @@ from backend.core import entities as e
 
 class PromptContentShaper:
 
-    _TOKEN_RE = re.compile(r'§([a-z_]+),\s*([a-z_]+)(?:,\s*([^§]+?))?(?:,\s*([^§]+?))?§')
-
     _TEMPLATE_NAMES = ("ParseResult", "ToolCalls", "Create", "Update", "Delete", "Show", "DocumentEdit")
 
     def process(self, content: str, file: e.File | None) -> str:
         if file is not None and file.name and file.name.endswith(".output-template"):
-            content = self._substitute_placeholders(content)
             content = self._evaluate_template(content)
         truncation_spec = file.truncation_spec if file is not None else None
         head, middle, tail = self.split(content, truncation_spec)
@@ -63,38 +60,6 @@ class PromptContentShaper:
             return eval(content, names).reassemble_formatted()
         except Exception:
             return content
-
-    def _substitute_placeholders(self, content: str) -> str:
-        def _repl(m: re.Match) -> str:
-            verb = m.group(1)
-            op = m.group(2)
-            arg1 = m.group(3).strip() if m.group(3) else None
-            arg2 = m.group(4).strip() if m.group(4) else None
-
-            if verb == "tool_calls":
-                if op == "open":
-                    return e.Delims.TOOL_CALLS_OPEN[1]
-                if op == "close":
-                    return e.Delims.TOOL_CALLS_CLOSE[1]
-                return m.group(0)
-
-            if op == "open":
-                if arg1 is None:
-                    return m.group(0)
-                return e.Delims.OPEN_TMPL.format(verb=verb, path=arg1)
-            elif op == "close":
-                return e.Delims.CLOSE_TMPL.format(verb=verb)
-            elif op == "selfclose":
-                if arg1 is None:
-                    return m.group(0)
-                return e.Delims.SELF_CLOSE_TMPL.format(verb=verb, path=arg1)
-            elif op == "open_name":
-                if arg1 is None:
-                    return m.group(0)
-                return e.Delims.OPEN_NAME_TMPL.format(verb=verb, name=arg1)
-            return m.group(0)
-
-        return self._TOKEN_RE.sub(_repl, content)
 
     def _find_match_idx(self, lines: list[str], pattern_str: str) -> int | None:
         try:
