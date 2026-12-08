@@ -10,14 +10,17 @@ shared_filesets:
   clanker-shared-assets: {includes: [content/a_lib/shared-assets]}
 
 filelists:
-  backlog_excerpt: [{name: backlog.backlog, from_line: 'Backlog tail, Selected item/items:', up_to: 'Backlog tail end'}]
+  backlog_excerpt: [
+    {name: backlog.backlog, from_line: 'Backlog tail, Selected item/items:', up_to: 'Backlog tail end', section: backlog_excerpt},
+    {name: backlog.backlog, from_line: 'testarea_1', up_to: 'testarea_1 end', section: testarea_1},
+    {name: backlog.backlog, from_line: 'testarea_2', up_to: 'testarea_2 end', section: testarea_2}]
 
 prompts:
   plan: 
     render:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [backlog.output-template]}
-        - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]} 
+        - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [plan-mode.mode_instruction]}
   implement:
     render:
@@ -29,7 +32,7 @@ prompts:
     render:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
-              {name: project-history.history, tail_lines: 16},
+              {name: project-history.history, tail_lines: 16, section: 'history tail'},
               history-output-instructions.output_instruction
             ]}
         - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]} 
@@ -72,9 +75,6 @@ shared_domains:
               - { anchor: session instructions, type: multi-document-retrieval, files: [north-star-mode.mode_instruction] }
               - { anchor: repository, type: repo-content, content_fileset: ¤ content-dir }
 
-
-              
-
     debloat:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [domain-debloat.md] }
@@ -93,4 +93,3 @@ shared_domains:
           render:
             resolvers:
               - { anchor: repository, type: repo-content, content_fileset: ¤ presentation }
-

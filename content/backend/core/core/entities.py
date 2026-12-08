@@ -30,6 +30,7 @@ class TruncationSpec(Entity):
     tail_lines: int | None
     from_line: str | None
     up_to: str | None
+    section: str
 
 @dataclass
 class File(Entity):
@@ -122,6 +123,7 @@ class AssetPack(RepoItem):
 class Delims:
     SECTION_HEADER = "# {}"
     FILELIST_BLOCK = "<doc name=\"{}\">\n{}\n</doc>"
+    FILELIST_BLOCK_SECTIONED = "<doc name=\"{}\" section=\"{}\">\n{}\n</doc>"
     FULL_FILE_BLOCK = "<file path=\"{}\">\n{}\n</file>"
 
     SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'

@@ -5,6 +5,7 @@ from backend.stdlib import dataclass
 from backend.core import engine_deps as d
 from . import PromptContentShaper
 
+
 TYPE_ORDER: list[type] = [
     e.RepoContentResolver,
     e.MultiDocResolver,
@@ -86,9 +87,15 @@ class PromptServiceImpl(d.PromptService):
         for file_obj in resolver.files.files:
             raw_content = self.files.get_file_contents(file_obj.path)
             content = self.shaper.process(raw_content, file_obj)
-            fragments.append(
-                e.Delims.FILELIST_BLOCK.format(file_obj.name, content)
-            )
+            spec = file_obj.truncation_spec
+            if spec is None:
+                fragments.append(
+                    e.Delims.FILELIST_BLOCK.format(file_obj.name, content)
+                )
+            else:
+                fragments.append(
+                    e.Delims.FILELIST_BLOCK_SECTIONED.format(file_obj.name, spec.section, content)
+                )
 
         return {resolver.anchor: "\n\n".join(fragments)}
 

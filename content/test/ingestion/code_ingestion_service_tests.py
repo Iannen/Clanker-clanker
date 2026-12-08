@@ -13,6 +13,7 @@ Create = _parser.Create
 Update = _parser.Update
 Delete = _parser.Delete
 DocumentEdit = _parser.DocumentEdit
+DocumentEditSectioned = _parser.DocumentEditSectioned
 
 
 class MockDiskPort(d.DiskPort):
@@ -112,6 +113,14 @@ def _document_edit_open(name: str) -> str:
 
 def _document_edit_close(name: str) -> str:
     return DocumentEdit.build_pattern("CLOSE", (name,))
+
+
+def _document_edit_sectioned_open(name: str, section: str) -> str:
+    return DocumentEditSectioned.build_pattern("OPEN", (name, section))
+
+
+def _document_edit_sectioned_close(name: str, section: str) -> str:
+    return DocumentEditSectioned.build_pattern("CLOSE", (name, section))
 
 
 _ENVELOPE_TAG_RE = re.compile(r"<(?:create|update|document_edit|delete|show) ")
@@ -270,14 +279,14 @@ class TestDocumentEditService(unittest.TestCase):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         files = ContentDiskPort({path: "line1\nmarker\nold\nmarker\nend"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker")
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
         raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
+            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
             "new content",
-            _document_edit_close("backlog.backlog"),
+            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -286,20 +295,20 @@ class TestDocumentEditService(unittest.TestCase):
         self.assertEqual(result.created, [])
         self.assertEqual(result.updated, [])
         self.assertEqual(result.deleted, [])
-        self.assertEqual(files._contents[path], "line1\nmarker\nnew content\nmarker\nend\n")
+        self.assertEqual(files._contents[path], "line1\nmarker\nnew content\nmarker\nend")
 
     def test_markers_remain(self):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         files = ContentDiskPort({path: "start\nmarker\nold\nmarker\nend"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker")
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
         raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
+            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
             "new content",
-            _document_edit_close("backlog.backlog"),
+            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -310,14 +319,14 @@ class TestDocumentEditService(unittest.TestCase):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         files = ContentDiskPort({path: "a\nb\nc\nd"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None)
+        spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None, section="tail")
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
         raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
+            _document_edit_sectioned_open("backlog.backlog", "tail"),
             "new content",
-            _document_edit_close("backlog.backlog"),
+            _document_edit_sectioned_close("backlog.backlog", "tail"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -329,32 +338,32 @@ class TestDocumentEditService(unittest.TestCase):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         files = ContentDiskPort({path: "line1\nmarker\nold\nmarker\nend"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker")
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
         raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
-            _document_edit_close("backlog.backlog"),
+            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
+            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
         self.assertEqual(result.document_edits, ["backlog.backlog"])
         self.assertEqual(result.document_edit_errors, [])
-        self.assertEqual(files._contents[path], "line1\nmarker\nmarker\nend\n")
+        self.assertEqual(files._contents[path], "line1\nmarker\nmarker\nend")
 
     def test_duplicate_isolated_pieces_no_longer_error(self):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         files = ContentDiskPort({path: "a\nb\nc\nd"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None)
+        spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None, section="tail")
         file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
         raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
+            _document_edit_sectioned_open("backlog.backlog", "tail"),
             "new content",
-            _document_edit_close("backlog.backlog"),
+            _document_edit_sectioned_close("backlog.backlog", "tail"),
         ]))
         result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
@@ -383,7 +392,7 @@ class TestDocumentEditService(unittest.TestCase):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         files = ContentDiskPort({path: "content"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None)
+        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None, section="excerpt")
         file_obj = e.File(name="other.backlog", truncation_spec=spec, path=path)
         domain, prompt = self._make_domain_prompt(file_obj)
 
@@ -398,16 +407,56 @@ class TestDocumentEditService(unittest.TestCase):
         self.assertEqual(len(result.document_edit_errors), 1)
         self.assertIn("no matching", result.document_edit_errors[0])
 
-    def test_ambiguous_target_errors(self):
+    def test_ambiguous_section_target_errors(self):
         path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         files = ContentDiskPort({path: "content"})
         service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None)
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        filelist = e.Filelist(name="fl", files=[file_obj, file_obj])
+        spec_a = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="dup")
+        spec_b = e.TruncationSpec(tail_lines=None, from_line=r"^c", up_to=r"^d", section="dup")
+        file_a = e.File(name="backlog.backlog", truncation_spec=spec_a, path=path)
+        file_b = e.File(name="backlog.backlog", truncation_spec=spec_b, path=path)
+        filelist = e.Filelist(name="fl", files=[file_a, file_b])
         resolver = e.MultiDocResolver(anchor="docs", files=filelist)
         prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
         domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
+
+        raw = _wrap("\n".join([
+            _document_edit_sectioned_open("backlog.backlog", "dup"),
+            "new content",
+            _document_edit_sectioned_close("backlog.backlog", "dup"),
+        ]))
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.document_edit_errors), 1)
+        self.assertIn("ambiguous", result.document_edit_errors[0])
+
+    def test_section_not_declared_errors(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "content"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="history tail")
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = _wrap("\n".join([
+            _document_edit_sectioned_open("backlog.backlog", "other"),
+            "new content",
+            _document_edit_sectioned_close("backlog.backlog", "other"),
+        ]))
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.document_edit_errors), 1)
+        self.assertIn("section", result.document_edit_errors[0])
+
+    def test_name_only_edit_without_whole_document_target_errors(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "content"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="excerpt")
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
 
         raw = _wrap("\n".join([
             _document_edit_open("backlog.backlog"),
@@ -418,7 +467,57 @@ class TestDocumentEditService(unittest.TestCase):
 
         self.assertEqual(result.document_edits, [])
         self.assertEqual(len(result.document_edit_errors), 1)
-        self.assertIn("ambiguous", result.document_edit_errors[0])
+
+    def test_two_disjoint_section_edits_to_one_file_apply(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        content = "A\nm1\nx\nm1\nB\nm2\ny\nm2\nC"
+        files = ContentDiskPort({path: content})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec_one = e.TruncationSpec(tail_lines=None, from_line=r"^m1", up_to=r"^m1", section="one")
+        spec_two = e.TruncationSpec(tail_lines=None, from_line=r"^m2", up_to=r"^m2", section="two")
+        file_one = e.File(name="backlog.backlog", truncation_spec=spec_one, path=path)
+        file_two = e.File(name="backlog.backlog", truncation_spec=spec_two, path=path)
+        filelist = e.Filelist(name="fl", files=[file_one, file_two])
+        resolver = e.MultiDocResolver(anchor="docs", files=filelist)
+        prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
+        domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
+
+        raw = _wrap("\n".join([
+            _document_edit_sectioned_open("backlog.backlog", "two"),
+            "Y",
+            _document_edit_sectioned_close("backlog.backlog", "two"),
+            _document_edit_sectioned_open("backlog.backlog", "one"),
+            "X",
+            _document_edit_sectioned_close("backlog.backlog", "one"),
+        ]))
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edit_errors, [])
+        self.assertEqual(sorted(result.document_edits), ["backlog.backlog", "backlog.backlog"])
+        self.assertEqual(files._contents[path], "A\nm1\nX\nm1\nB\nm2\nY\nm2\nC")
+
+    def test_same_section_twice_rejected_as_overlap(self):
+        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
+        files = ContentDiskPort({path: "A\nm\nx\nm\nC"})
+        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^m", up_to=r"^m", section="excerpt")
+        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
+        domain, prompt = self._make_domain_prompt(file_obj)
+
+        raw = _wrap("\n".join([
+            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
+            "first",
+            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
+            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
+            "second",
+            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
+        ]))
+        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.document_edits, [])
+        self.assertTrue(len(result.document_edit_errors) >= 1)
+        self.assertIn("overlap", "\n".join(result.document_edit_errors))
+        self.assertEqual(files._writes, [])
 
     def test_no_domain_prompt_errors(self):
         files = ContentDiskPort({"<PUD>/.clanker/progress-documentation/backlog.backlog": "content"})

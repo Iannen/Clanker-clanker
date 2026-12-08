@@ -4,9 +4,13 @@ from backend.stdlib import re
 from backend.core import entities as e
 
 
+class SectionGeometryError(Exception):
+    """Raised by apply-side geometry resolution when a section cannot be located."""
+
+
 class PromptContentShaper:
 
-    _TEMPLATE_NAMES = ("ParseResult", "ToolCalls", "Create", "Update", "Delete", "Show", "DocumentEdit")
+    _TEMPLATE_NAMES = ("ParseResult", "ToolCalls", "Create", "Update", "Delete", "Show", "DocumentEdit", "DocumentEditSectioned")
 
     def process(self, content: str, file: e.File | None) -> str:
         if file is not None and file.name and file.name.endswith(".output-template"):
@@ -52,6 +56,85 @@ class PromptContentShaper:
             middle = ""
         tail = "\n".join(tail_lines_list) + "\n" if tail_lines_list else ""
         return head, middle, tail
+
+    def section_offsets(self, content: str, spec: e.TruncationSpec) -> tuple[int, int]:
+        """Half-open character offsets [start, end) of the region a spec selects.
+
+        Apply-side only. Strict: a bound that is given but not found, and a spec
+        that declares no bounds at all, are both errors rather than degradations
+        to whole-document replacement. Boundary lines are excluded — markers are
+        not part of the returned region.
+        """
+        if not (
+            self._bound_present(spec.from_line)
+            or self._bound_present(spec.up_to)
+            or self._bound_present(spec.tail_lines)
+        ):
+            raise SectionGeometryError(
+                f"truncation spec for section '{spec.section}' declares no bounds; region would be the whole document"
+            )
+
+        lines = content.splitlines()
+        n = len(lines)
+
+        if self._bound_present(spec.from_line):
+            from_idx = self._find_match_idx(lines, spec.from_line)
+            if from_idx is None:
+                raise SectionGeometryError(
+                    f"from_line not found for section '{spec.section}': {spec.from_line!r}"
+                )
+            start = from_idx + 1
+        else:
+            start = 0
+
+        if self._bound_present(spec.up_to):
+            up_idx = self._find_match_idx(lines[start:], spec.up_to)
+            if up_idx is None:
+                raise SectionGeometryError(
+                    f"up_to not found for section '{spec.section}': {spec.up_to!r}"
+                )
+            end = start + up_idx
+        else:
+            end = n
+
+        if self._bound_present(spec.tail_lines) and spec.tail_lines >= 0:
+            available = end - start
+            if available > spec.tail_lines:
+                start = end - spec.tail_lines
+
+        if start > end:
+            raise SectionGeometryError(
+                f"inverted region for section '{spec.section}': [{start}, {end})"
+            )
+
+        offsets = self._line_offsets(content)
+        return self._offset_at(offsets, content, start), self._offset_at(offsets, content, end)
+
+    @staticmethod
+    def _bound_present(value) -> bool:
+        """Mirror split()'s notion of a bound: empty strings and negative tail_lines are absent."""
+        if isinstance(value, str):
+            return value != ""
+        if value is None:
+            return False
+        if isinstance(value, int) and value < 0:
+            return False
+        return True
+
+    @staticmethod
+    def _line_offsets(content: str) -> list[int]:
+        offsets: list[int] = []
+        pos = 0
+        for line in content.splitlines(keepends=True):
+            offsets.append(pos)
+            pos += len(line)
+        return offsets
+
+    @staticmethod
+    def _offset_at(offsets: list[int], content: str, line_idx: int) -> int:
+        if line_idx >= len(offsets):
+            return len(content)
+        return offsets[line_idx]
 
     def _evaluate_template(self, content: str) -> str:
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
