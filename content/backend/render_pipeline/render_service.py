@@ -32,11 +32,7 @@ class PromptServiceImpl(d.PromptService):
             raise e.CorruptClanker(f"Error loading template for '{prompt.render.template}': {ex}") from ex
 
         resolvers = self._collect_resolvers_from(domain, prompt)
-        text, lines, chars = self._assemble_render(
-            template,
-            resolvers,
-            prompt.expanded_paths,
-        )
+        text, lines, chars = self._assemble_render(template, resolvers)
         return d.PromptRenderOutput(text=text, lines=lines, chars=chars)
 
     def _collect_resolvers_from(self, domain: e.Domain, prompt: e.Prompt) -> list[e.Resolver]:
@@ -50,7 +46,6 @@ class PromptServiceImpl(d.PromptService):
         self,
         template: str,
         resolvers: list[e.Resolver],
-        expanded_paths: list[str],
     ) -> tuple[str, int, int]:
         section_pattern = re.compile(r"§([^§]+)§")
         section_names = [m.group(1).strip() for m in section_pattern.finditer(template)]
@@ -70,7 +65,7 @@ class PromptServiceImpl(d.PromptService):
         for section_name, res_list in sections.items():
             header = e.Delims.SECTION_HEADER.format(section_name)
             fragments = [
-                self._dispatch(res, expanded_paths)
+                self._dispatch(res)
                 for res in res_list
             ]
             section_content = header + "\n\n" + "\n\n".join(fragments)
@@ -79,12 +74,12 @@ class PromptServiceImpl(d.PromptService):
         render = "\n\n\n".join(render_parts) + "\n"
         return render, len(render.splitlines()), len(render)
 
-    def _dispatch(self, res: e.Resolver, expanded_paths: list[str]) -> str:
+    def _dispatch(self, res: e.Resolver) -> str:
         match res:
             case e.MultiDocResolver():
                 return self._res_multi_doc(res)[res.anchor]
             case e.RepoContentResolver():
-                return self._res_repo_content(res, expanded_paths)[res.anchor]
+                return self._res_repo_content(res)[res.anchor]
 
     def _res_multi_doc(self, resolver: e.MultiDocResolver) -> dict[str, str]:
         fragments = []
@@ -97,40 +92,17 @@ class PromptServiceImpl(d.PromptService):
 
         return {resolver.anchor: "\n\n".join(fragments)}
 
-    def _res_repo_content(
-        self,
-        resolver: e.RepoContentResolver,
-        expanded_paths: list[str],
-    ) -> dict[str, str]:
-        user_files = list(resolver.user_selected_files)
-        assistant_files = list(resolver.assistant_selected_files)
-        meta_files = list(resolver.meta_files)
-
-        meta_set = set(meta_files)
-        expanded_set = set(expanded_paths)
-        for p in expanded_paths:
-            if p in meta_set:
-                assistant_files.append(p)
-        remaining_meta = [p for p in meta_files if p not in expanded_set]
-        meta_files = remaining_meta
-
+    def _res_repo_content(self, resolver: e.RepoContentResolver) -> dict[str, str]:
         blocks: list[str] = []
 
-        for p in user_files:
+        for p in resolver.user_selected_files:
             try:
                 content = self.files.get_file_contents(f"{e.PathTokens.PUD}/{p}").rstrip()
                 blocks.append(self._format_full_file(p, content))
             except UnicodeDecodeError:
                 pass
 
-        for p in assistant_files:
-            try:
-                content = self.files.get_file_contents(f"{e.PathTokens.PUD}/{p}").rstrip()
-                blocks.append(self._format_full_file(p, content))
-            except UnicodeDecodeError:
-                pass
-
-        for p in meta_files:
+        for p in resolver.meta_files:
             try:
                 content = self.files.get_file_contents(f"{e.PathTokens.PUD}/{p}")
                 line_count = len(content.splitlines())

@@ -14,8 +14,6 @@ class IngestionServiceImpl(d.IngestionService):
     files: d.DiskPort
     cfg_ingestor: d.ConfigParserPort
 
-    HARNESS_REPLY = "[The requested file contents are in repository content]"
-
     def __post_init__(self) -> None:
         self.shaper = PromptContentShaper()
 
@@ -226,7 +224,7 @@ class IngestionServiceImpl(d.IngestionService):
         catalogue = self._meta_catalogue(domain, prompt)
         ledger = prompt.expanded_paths
         seen: set[str] = set()
-        added = False
+        added: list[str] = []
 
         for path in requested:
             if path in seen:
@@ -238,11 +236,22 @@ class IngestionServiceImpl(d.IngestionService):
 
             if in_catalogue and not in_ledger:
                 ledger.append(path)
-                added = True
+                added.append(path)
             elif in_ledger and not in_catalogue:
                 ledger.remove(path)
 
-        return self.HARNESS_REPLY if added else None
+        if not added:
+            return None
+
+        blocks: list[str] = []
+        for p in added:
+            try:
+                body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{p}")
+            except Exception as ex:
+                body = f"[could not read file: {ex}]"
+            blocks.append(e.Delims.FULL_FILE_BLOCK.format(p, body))
+
+        return "\n\n".join(blocks)
 
     def _resolve_document_edit(self, name: str, domain: e.Domain | None, prompt: e.Prompt | None):
         if domain is None or prompt is None:

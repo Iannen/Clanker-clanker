@@ -37,7 +37,6 @@ I. Thoughdump
 II. The wishlist
 
 - polystrata provider
-- <show/> content temporal fix
 - assistantmsg content unfuck
 - frontend tokenmeter on relevant content bearing elements, instead of charcounter
 
@@ -47,83 +46,33 @@ III. Bugs under investigation:
  
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
+
+
+
+
+toolcall replies
+ - full suite, meaningfull replies
+ - collapsed by default
+
+
+
+- frontend scroll lock
+    - only way to activate -> be in input box, hit escape. not toggle, but num lock set.
+    - then numlock breaks on scroll wheel, on user go to msgs box, kinda like now.
+
 Backlog tail, Selected item/items:
-1. Keyboard-bar prompt highlight accumulates across presses
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Reset prompt button state at the start of each prompt press so only the latest press stays highlighted
-        - '#onPromptKey' pokes the pressed button to 'kb-highlighted' and never clears prior presses, so pressing 'a' then 's' leaves both dark; only a domain-key press (via '#refreshAllStates') ever clears them
-        - add a small reset helper that restores the prompt buttons to 'kb-active'/'kb-inactive' based on whether the index exists in '#previewDomain.prompts'; call it at the top of '#onPromptKey', before the '#busy' check and the render call
-        - do NOT reuse '#refreshAllStates' for the reset: it derives prompt highlighting from '#previewPrompt', which is null at repaint time, so it would clear the active/inactive distinction instead of restoring it
-        - keep the existing success-path poke of the pressed button after the render resolves
-        - scope prohibition: visual reset only. Do not touch '#previewPrompt'/'#previewRendered' assignment, do not convert the '#refreshAllStates' identity comparisons to name-based, and do not address the stale-preview-commit where Enter commits the previously rendered prompt after a failed render
-        - known residual, out of scope: collapsing and re-expanding the bar does not repaint, so a stale highlight survives until the next prompt press
 
-2. Backend becomes responsible for bookkeeping of show requests and reports whether a valid expansion occurred
-    [ ] 'content/backend/asset_ingestion/ingestion_service.py': Gate the expanded_paths ledger on show requests being valid members of the meta catalogue, and emit a harness reply only when a valid addition was made
-        - currently 'shows = [node.path.strip() for node in tree.get(mod.Show)]' is harvested with no validation and returned verbatim as 'expanded' at all three return sites, so out-of-catalogue and already-expanded paths are indistinguishable from real expansions
-        - collect the catalogue at ingest time by traversing resolvers the way '_resolve_document_edit' already does ('prompt.render.inherit_domain' then domain resolvers then prompt resolvers), and union 'meta_files' across every 'RepoContentResolver' found; the catalogue is per-resolver while 'expanded_paths' is a flat prompt-level list
-        - 'meta_files' is already concrete and deduplicated by boot-time validation ('_resolve_fileset_paths' returns a sorted set), so read it directly rather than re-resolving filesets
-        - implement the four cases over parsed paths (P), catalogue (C), and the request-provided ledger (E):
-            - in C and not in E: valid novel expansion. Append to E, and set harness_reply to the marker string
-            - in C and in E: already available. No ledger mutation, no harness_reply
-            - in neither C nor E: invalid request. No ledger mutation, no harness_reply
-            - in E and not in C: must not arise from this logic but is reachable from client-supplied state, so remove it from E defensively and emit no harness_reply
-        - deduplicate P within a single round using a local seen-set before applying the cases, so the same path emitted twice in one message is counted once
-        - preserve first-occurrence order in E; block order in the render follows list order, so normalization must not reorder
-        - scope prohibition: do not normalize path form before comparison and do not strip '<PUD>'/'<SHARED>' tokens from P or C. The model must emit unprefixed catalogue-relative paths; a token-prefixed request is simply not a catalogue member and falls into the invalid case
-        - when domain or prompt is absent the controller skips deserialization, so no catalogue exists: apply no ledger mutation and leave harness_reply null
-        - on the pre-flight rejection returns (parse errors, missing/unexpected paths, document_edit_errors) apply no ledger mutation and leave harness_reply null
-        - keep the marker string exactly '[The requested file contents are in repository content]'; do not attempt to name the layout section anchor this iteration
-        - scope prohibition: do not remove the 'expanded' field from 'IngestApplyResult' or from the return sites; the shape is shared and only gains a member
-    [ ] 'content/backend/core/engine_deps/result.py': Add a nullable harness_reply member to the ingest apply result
-        - 'harness_reply: str | None' defaulting to None, carrying the marker string when a valid novel expansion was applied
-        - must be a plain field so it survives 'asdict' in the controller's '/api/ingest' response
-        - scope prohibition: do not add per-path acceptance/rejection detail lists; advanced feedback is deferred
 
-3. Frontend stores the server-mutated domain and prompt, and stops validating show requests locally
-    [ ] 'content/web-ui/frontend/keyboard-bar.js': Replace path-diffing expansion with storage of the returned entities followed by a render re-request
-        - the backend now decides validity, so the frontend must stop pushing to 'expanded_paths' and must stop deduping paths locally
-        - on receiving the ingest result, set '#selectedDomain'/'#selectedPrompt' from the returned domain/prompt, then — only when both are non-null — request '/api/render-prompt' with that prompt and store the result as the sole member of '#msgs', and update 'headerStatus' with the returned line/char counts as it does today
-        - order matters: the render must be requested after the returned entities are stored, since the render consumes the mutated ledger
-        - 'expandPaths' returns no signal any more; its three-way false return and its dedup against '#selectedPrompt.expanded_paths' are removed
-        - do NOT reassign '#sharedDomains'/'#pudDomains' from the response: keeping the boot arrays pristine is what keeps the '#refreshAllStates' identity comparisons ('dom === previewDomain', 'prompt === this.#previewPrompt') working, and what makes re-selection discard the accumulated ledger
-        - scope prohibition: do not convert those identity comparisons to name-based
-        - known residual, out of scope: the preview pane reads the derived 'rendered' prop from '#previewRendered', which is not invalidated, so it keeps displaying the earlier preview render while 'headerStatus' shows fresh counts
+dead asset cleanup
+ - files not used -> delete
 
-4. clanker-app re-enters the generation loop on the harness reply, and clears the message history when a new domain/prompt is selected
-    [ ] 'content/web-ui/frontend/clanker-app.js': Drive the expansion loop from the ingest result's harness_reply instead of the expansion call's return value
-        - remove both break checks around the expansion call ('if (!data?.expanded?.length) break' and the 'grew' check) and replace them with a single check on harness_reply being present
-        - when harness_reply is present, create the synthetic user message carrying that string and re-enter the loop; when null, the round is finished
-        - do NOT stop requesting the render in the loop, and do NOT move file contents into the reply; delivery into the synthesized turn is deferred to a later iteration
-        - clear the messages box in the existing 'prompt-selected' listener from keyboard-bar, so selecting a new domain/prompt via Enter discards prior history
-        - scope prohibition: do not special-case re-selecting the domain and prompt already selected; Enter always clears
-    [ ] 'content/web-ui/frontend/messages-box.js': Add a clear operation
-        - remove the message nodes by iterating '#messages' and removing each element, NOT by clearing the container: the component's own html holds the welcome div, which must survive so the welcome line can reappear
-        - reset the '#messages' array together with the node removal, since 'addMessages' derives 'counter' from its length
-        - null '#selectedMsg' so 'getSelectedMsg' returns null and the copy/ingest paths fall through to their 'No message selected' toasts
-        - restore 'welcomeHidden' to false so the welcome line reappears
-        - leave '#scrollLocked' alone; the box is empty so 'scrollToBottom' is a no-op and the next 'addMessages' re-locks
-    - landing note: items 2, 3 and 4 must land together; the frontend no longer validates and the loop no longer inspects the expansion return, so partial application leaves the loop unable to terminate correctly
+work on configs & config template
+ - prune dead declarations
+ - post implementation step, checking off and xfer from one bl section to another?
+    - so plan -> impl -> approve
+    - then migrate to deal with accumulation?
+
 Backlog tail end
 
 VI. finished items
 
-1. Tool call envelopes require an operation count on both open and close tag
-    [x] 'content/backend/asset_ingestion/assistant_message_parser.py': Add required num_calls slot to ToolCalls open and close tuples
-        - extend ToolCalls.OPEN to ('<{TAG} num_calls="', '$num_calls', '">') and ToolCalls.CLOSE to ('</{TAG} num_calls="', '$num_calls', '">')
-        - declare num_calls = "$num_calls" as a class attribute so __init_subclass__ tag substitution, _declared_slots and _bind_slot_attrs apply unchanged
-        - rely on the existing end_tag slot-echo comparison; open/close disagreement already returns NoMatch, drops the envelope and yields UnclosedTagError
-        - no counting logic, no validator, no new error class, no change to match_pattern / open_tag / build_pattern / parse
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': Supply a constructor count matching the ops demonstrated
-        - repr form is eval'd by PromptContentShaper._evaluate_template and rendered via reassemble_formatted
-        - pass num_calls="6" to ToolCalls(...) to match the 2 Update, 2 Create, 2 Delete examples
-        - without it tag_attrs is empty and build_pattern emits a truncated '<tool_calls' with no closing bracket, returned as prompt text by the bare except
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/backlog.output-template': Emit the num_calls attribute in place of the bare envelope tag
-        - single document_edit example, so num_calls="1" on open and close
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Emit the num_calls attribute in place of the bare envelope tag
-        - two show examples, so num_calls="2" on open and close
-    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Update the _wrap helper to emit the num_calls attribute
-        - every service test routes through _wrap; bare <tool_calls> is skipped silently by the root parse loop, yielding empty lists and a 200 with nothing written
-    [x] 'content/test/ingestion/assistant_message_parser_tests.py': Update TestReassembleFidelity CASES to emit the num_calls attribute
-        - round-trip equality passes vacuously on a bare envelope because reassemble() echoes the skipped input back unchanged and errs stays empty
-        - assert parsed node presence alongside round-trip equality so a silent skip is caught
-    - scope boundary: no audit of layouts, config.template, doctrine files, lost_and_found or shared_cfg.yaml is required; the six entries above are the complete surface

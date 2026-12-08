@@ -9,6 +9,7 @@ pud_filesets:
   web_clank: 
     includes:
       - content
+      - .clanker/config.yaml
     excludes:
       - content/a__old_tui
 

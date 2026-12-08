@@ -77,7 +77,6 @@ class RepoContentResolver(Resolver):
     content_fileset: PudFileset | None
     meta_fileset: PudFileset | None
     user_selected_files: list[str] = field(default_factory=list)
-    assistant_selected_files: list[str] = field(default_factory=list)
     meta_files: list[str] = field(default_factory=list)
     type: str = "repo-content"
 

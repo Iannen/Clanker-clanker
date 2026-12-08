@@ -2358,3 +2358,37 @@ CCXXXXIV: DOCUMENT_EDIT END TO END
     - newcontent normalisation matters at the write site: content that does not end in a newline concatenates onto whatever follows it
     - domain and prompt are optional all the way down, which is what lets the frontend send null without a second code path
     - The continuation-message change is cosmetic but load-bearing: pointing the assistant at repository content rather than asserting completion tells it where to look next
+
+CCXXXXV: TOOL-CALL ENVELOPE CARRIES AN OPERATION COUNT
+    Purpose: Bind the model to emit the envelope's operation count from the first token, so open and close tags carry the same attribute and count validation can be added later without introducing a second parsing pass
+    - The count is echoed rather than enforced this iteration: compliance pressure first, arithmetic checks deferred
+    Actions:
+    - 'content/backend/asset_ingestion/assistant_message_parser.py': ToolCalls.OPEN and CLOSE extended to ('<{TAG} num_calls="', '$num_calls', '">') and ('</{TAG} num_calls="', '$num_calls', '">'); num_calls declared as a class attribute so __init_subclass__ tag substitution, _declared_slots and _bind_slot_attrs apply unchanged; the existing end-tag slot-echo comparison turns open/close disagreement into NoMatch, dropped envelope and UnclosedTagError
+    - 'content/a_lib/shared-assets/prompt-fragments/output-instructions/': the three templates emit a literal count matching their demonstrated operations — code-generation num_calls="6", backlog "1", repo_content_request "2"; the repr form is eval'd by PromptContentShaper._evaluate_template, and without it build_pattern emits a truncated '<tool_calls' returned as prompt text by the bare except
+    - 'content/test/ingestion/code_ingestion_service_tests.py': _wrap emits the attribute; bare <tool_calls> was skipped silently by the root parse loop, so every service test returned 200 with nothing written
+    - 'content/test/ingestion/assistant_message_parser_tests.py': TestReassembleFidelity CASES emit the attribute and now assert parsed-node presence alongside round-trip equality
+    - scope boundary: no layouts, config.template, doctrine, lost_and_found or shared_cfg.yaml audit
+    Reflection: The vacuous test case was the real find — round-trip fidelity passed on a bare envelope because reassemble() echoed the skipped input back unchanged with errs empty, so a parser that silently drops a construct still looks like it round-trips; assertions on parsed structure, not on equality alone, are what make the harness honest
+
+CCXXXXVI: PROMPT HIGHLIGHT NO LONGER ACCUMULATES ACROSS PRESSES
+    Purpose: Bug fix — pressing two prompt keys in sequence left both highlighted, since only a domain-key press ever cleared prior prompt state
+    Actions:
+    - 'content/web-ui/frontend/keyboard-bar.js': a reset helper restores the prompt buttons to 'kb-active'/'kb-inactive' based on index membership in '#previewDomain.prompts', called at the top of '#onPromptKey' before the '#busy' check and the render call
+    - '#refreshAllStates' deliberately not reused for the reset: it derives prompt highlighting from '#previewPrompt', which is null at repaint time, so it would erase the active/inactive distinction rather than restore it
+    - the post-render poke of the pressed button on the success path retained; visual reset only, no change to '#previewPrompt'/'#previewRendered' assignment and no move to name-based identity comparison
+    Reflection: Narrow fix, narrow blast radius — the residual is that collapsing and re-expanding the bar does not repaint, so a stale highlight survives until the next prompt press; deferred rather than folded in
+
+CCXXXXVII: REQUESTED FILE CONTENT IS DELIVERED IN THE FOLLOWING TURN
+    Purpose: Content the assistant asks for via show is delivered as the next user turn, where the assistant expects to find it, instead of being injected at the head of the conversation where its position contradicted the assistant's own reasoning and produced confusion
+    - The backend becomes the sole authority on whether a show request is real; the frontend stops holding a duplicate of that rule
+    Actions:
+    - 'content/backend/asset_ingestion/ingestion_service.py': show paths validated against a meta catalogue assembled by traversing resolvers the way '_resolve_document_edit' does, unioning 'meta_files' across every RepoContentResolver; four cases over parsed paths (P), catalogue (C) and request ledger (E) — novel-valid appends and sets the reply, already-available and out-of-catalogue stay silent, and an E-but-not-C entry is removed defensively; P deduplicated locally before applying, first-occurrence order preserved because block order follows list order
+    - 'content/backend/core/engine_deps/result.py': harness_reply added as a plain nullable field so it survives asdict into the '/api/ingest' response; every pre-flight rejection, parse-error and absent-domain/prompt return leaves it null
+    - 'content/web-ui/frontend/clanker-app.js': the generation loop breaks on harness_reply presence rather than on the expansion call's return value or a grew check; the messages box is cleared in the 'prompt-selected' listener so selecting a new domain/prompt discards prior history
+    - 'content/web-ui/frontend/messages-box.js': clear removes message nodes individually rather than emptying the container, so the welcome div survives; '#messages' reset, '#selectedMsg' nulled, welcomeHidden restored, '#scrollLocked' untouched
+    - 'content/web-ui/frontend/keyboard-bar.js': expandPaths no longer pushes to 'expanded_paths' or dedupes locally; it stores the returned domain/prompt and only then re-requests '/api/render-prompt'; '#sharedDomains'/'#pudDomains' deliberately not reassigned, since pristine boot arrays are what keeps the identity comparisons working and makes re-selection discard the accumulated ledger
+    - 'content/backend/render_pipeline/render_service.py': '_res_repo_content' stops consuming expanded_paths; the promotion loop, the remaining_meta/expanded_set filter and the assistant_selected_files block group are deleted, and every meta file renders as file_meta on every render
+    - 'content/backend/core/core/entities.py': assistant_selected_files removed from RepoContentResolver as structurally dead — promotion was its only producer; Prompt.expanded_paths kept as the client-held ledger the delta gate and demote branch depend on
+    - HARNESS_REPLY constant deleted: the reply is now None or concatenated Delims.FULL_FILE_BLOCK bodies read only for freshly-added paths under the PUD token, with read failures substituted as a short error body inside the same framing rather than dropping the file; no truncation, since meta_files carry no TruncationSpec
+    - landing constraint: the backend validity move, the frontend storage change and the loop change had to land together, since the frontend stopped validating while the loop stopped inspecting the return
+    Reflection: Position in the turn was the bug, not the delivery mechanism — the same bytes served the model when they arrived after its request rather than before it; moving the catalogue check server-side removed a rule the frontend had reimplemented badly, at the cost of coupling three components into a single landing; the frontend still shows the earlier preview render while headerStatus reports fresh counts, since '#previewRendered' is not invalidated
