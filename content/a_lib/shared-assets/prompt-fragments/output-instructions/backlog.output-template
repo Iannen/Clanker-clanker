@@ -8,5 +8,5 @@ ParseResult([
             "        - task / prohibition / other info 2",
         ], name="{{doc name}}"),
     ], num_calls="1"),
-    "Remember to envelop tool calls, lest they be ignored by the parser!",
+    "Always include attributes in closing tag as the example demonstrates",
 ])

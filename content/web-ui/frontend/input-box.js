@@ -50,7 +50,7 @@ class InputBox extends BaseComponent {
         if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.metaKey) {
             event.stopPropagation();
             event.preventDefault();
-            this.dispatchEvent(new CustomEvent('toggle-scroll-lock', { bubbles: true }));
+            this.dispatchEvent(new CustomEvent('engage-scroll-lock', { bubbles: true }));
             return;
         }
 
@@ -92,6 +92,7 @@ class InputBox extends BaseComponent {
         if (!prompt) return;
 
         this.promptInput.value = '';
+        this.dispatchEvent(new CustomEvent('engage-scroll-lock', { bubbles: true }));
         this.dispatchEvent(new CustomEvent('submit', { detail: prompt }));
     }
 }

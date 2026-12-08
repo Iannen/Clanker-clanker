@@ -3,5 +3,6 @@ ParseResult([
         Show(path="some_path"),
         Show(path="another_path"),
     ], num_calls="2"),
-    "use the above to see file contents not provided. always envelop as demonstrated above",
+    "use the above to see file contents not provided",
+    "Always include attributes in closing tag as the example demonstrates"
 ])

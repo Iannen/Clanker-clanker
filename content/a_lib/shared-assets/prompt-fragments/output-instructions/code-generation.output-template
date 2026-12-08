@@ -8,4 +8,5 @@ ParseResult([
         Delete(path="path6"),
     ], num_calls="6"),
     "Use the above to effectuate changes on the codebase",
+    "Always include attributes in closing tag as the example demonstrates"
 ])

@@ -42,6 +42,28 @@ II. The wishlist
 
 III. Items under development
 
+When this is in place:
+2. workflow concepts for the mode cycle: settle the plan -> impl -> approve shape
+    - post-implementation step: checking items off and xfering content from one backlog section to another?
+    - sequence to confirm: plan -> impl -> approve
+    - then migrate to deal with accumulation?
+    - undecided and unscoped: no files named, no verification step, no decision on where approval state lives
+
+III. Bugs under investigation:
+ 
+ - backend dont send PP data -> phased footer info collapses untill streaming is done.
+
+
+
+
+
+toolcall replies: full suite, meaningfull replies
+
+
+
+3. dead asset cleanup: delete files not used
+
+Backlog tail, Selected item/items:
 ## New item: document section presentation and section-targeted updates
 
 **Scope.** A prerequisite for item 2, not part of it. Item 2 designs the workflow; this makes the machinery the workflow needs to exist. Nothing else in the repo depends on it today — the only sliced document is `backlog.backlog`, declared once with no section.
@@ -83,53 +105,9 @@ Two section edits in one message clobber, because `head`/`middle`/`tail` are com
 
 `File` gains no path work: `path` already round-trips through the boot-serialised payload, so nothing needed there. But `section` must not collide conceptually with the layout's `§anchor§` section names, which appear in the same rendered prompt and would be described in the same instructions.
 
-When this is in place:
-2. workflow concepts for the mode cycle: settle the plan -> impl -> approve shape
-    - post-implementation step: checking items off and xfering content from one backlog section to another?
-    - sequence to confirm: plan -> impl -> approve
-    - then migrate to deal with accumulation?
-    - undecided and unscoped: no files named, no verification step, no decision on where approval state lives
-
-III. Bugs under investigation:
- 
- - backend dont send PP data -> phased footer info collapses untill streaming is done.
-
-
-
-
-
-toolcall replies: full suite, meaningfull replies
-
-
-
-3. dead asset cleanup: delete files not used
-
-Backlog tail, Selected item/items:
-
-4. Harness reply messages start collapsed by default
-    [ ] 'content/web-ui/frontend/clanker-app.js': Set open=false on the user-message built from data.harness_reply in #generateResponse, assigned alongside content and before addMessages inserts it
-        - relies on BaseComponent #initBindings adopting own props set pre-connectedCallback as initial; user-message.js spec.initial stays as-is
-        - no provenance labelling, no change to assistant-message.js messageContentExpand
-
-5. frontend scroll lock: activation moves to input-box-only, from two sites
-    [ ] 'content/web-ui/frontend/messages-box.js': remove every non-input-box activation path and default the lock off
-        - delete the `setScrollLocked(true)` closing `addMessages()`; replace with `scrollIfLocked()` (no state mutation) so an engaged send still tracks the appended user/assistant pair
-        - delete `#handleScroll` and its `scroll` listener — bottom-detection re-engagement is gone, leaving no activation path outside input-box
-        - flip `#scrollLocked` initial to false
-        - resolve the optional-argument toggle in `setScrollLocked()`; expose an explicit engage so no caller can toggle implicitly
-        - decouple engaging the state from `scrollToBottom()` — a keypress must not yank the view to the bottom
-        - leave the `wheel` and `focusin` release handlers untouched ("kinda like now")
-    [ ] 'content/web-ui/frontend/input-box.js': dispatch an engage-scroll-lock event from two sites
-        - bare-Escape branch (no ctrl/alt/meta) emits engage rather than toggle, replacing the current `toggle-scroll-lock` dispatch
-        - `#dispatchSubmit`, after the `#halted` and empty-prompt guards, beside the existing `submit` dispatch — one site covers Enter and the Send button
-    [ ] 'content/web-ui/frontend/clanker-app.js': retarget the listener
-        - `toggle-scroll-lock` handler becomes an engage call on `messagesBox`, no-arg toggle removed
-        - `addMessages`-driven activation needs no change here; harness-reply iterations in `#generateResponse` inherit the new behaviour with no edit
-
 Backlog tail end
 
 VI. finished items
-
 
 1. work on configs & config template: prune dead declarations, align template to viable minimal config
     [x] '.clanker/config.yaml': cruft cleared out — old_tui and web_clank_essentials removed
@@ -150,3 +128,23 @@ VI. finished items
         - add no `shared_domains` — fragments supply those; boot scope is a separate question
         - `system` block left as the echo placeholders
     [x] 'content/a_lib/shared-assets/config-fragments/system_cfg.yaml' deliberately untouched: its role in the post-tui app is unsettled — key rows duplicate the hardcoded sets in `keyboard-bar.js` and one key row per domain is now surplus
+
+2. Harness reply messages start collapsed by default
+    [x] 'content/web-ui/frontend/clanker-app.js': Set open=false on the user-message built from data.harness_reply in #generateResponse, assigned alongside content and before addMessages inserts it
+        - relies on BaseComponent #initBindings adopting own props set pre-connectedCallback as initial; user-message.js spec.initial stays as-is
+        - no provenance labelling, no change to assistant-message.js messageContentExpand
+
+3. frontend scroll lock: activation moves to input-box-only, from two sites
+    [x] 'content/web-ui/frontend/messages-box.js': remove every non-input-box activation path and default the lock off
+        - delete the `setScrollLocked(true)` closing `addMessages()`; replace with `scrollIfLocked()` (no state mutation) so an engaged send still tracks the appended user/assistant pair
+        - delete `#handleScroll` and its `scroll` listener — bottom-detection re-engagement is gone, leaving no activation path outside input-box
+        - flip `#scrollLocked` initial to false
+        - resolve the optional-argument toggle in `setScrollLocked()`; expose an explicit engage so no caller can toggle implicitly
+        - decouple engaging the state from `scrollToBottom()` — a keypress must not yank the view to the bottom
+        - leave the `wheel` and `focusin` release handlers untouched ("kinda like now")
+    [x] 'content/web-ui/frontend/input-box.js': dispatch an engage-scroll-lock event from two sites
+        - bare-Escape branch (no ctrl/alt/meta) emits engage rather than toggle, replacing the current `toggle-scroll-lock` dispatch
+        - `#dispatchSubmit`, after the `#halted` and empty-prompt guards, beside the existing `submit` dispatch — one site covers Enter and the Send button
+    [x] 'content/web-ui/frontend/clanker-app.js': retarget the listener
+        - `toggle-scroll-lock` handler becomes an engage call on `messagesBox`, no-arg toggle removed
+        - `addMessages`-driven activation needs no change here; harness-reply iterations in `#generateResponse` inherit the new behaviour with no edit

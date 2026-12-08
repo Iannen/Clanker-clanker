@@ -78,24 +78,17 @@ class MessagesBox extends BaseComponent {
         this.setScrollLocked(false);
     };
 
-    #handleScroll = () => {
-        if (this.scrollTop + this.clientHeight >= this.scrollHeight) {
-            this.setScrollLocked(true);
-        }
-    };
-
     listeners = [
         { target: 'self', event: 'keydown', handler: this.#handleKeydown },
         { target: 'self', event: 'focusout', handler: this.#handleFocusout },
         { target: 'self', event: 'focusin', handler: this.#handleUnlockScroll },
         { target: 'self', event: 'wheel', handler: this.#handleUnlockScroll },
-        { target: 'self', event: 'scroll', handler: this.#handleScroll },
         { target: 'self', event: 'message-updated', handler: () => this.scrollIfLocked() },
     ];
 
     #messages = [];
     #selectedMsg = null;
-    #scrollLocked = true;
+    #scrollLocked = false;
 
     hasMessages() { return this.#messages.length > 0; }
 
@@ -136,10 +129,12 @@ class MessagesBox extends BaseComponent {
         return true;
     }
 
-    setScrollLocked(locked = undefined) {
-        if (locked === undefined) locked = !this.#scrollLocked;
+    setScrollLocked(locked) {
         this.#scrollLocked = locked;
-        if (locked) this.scrollToBottom();
+    }
+
+    engageScrollLock() {
+        this.#scrollLocked = true;
     }
 
     scrollIfLocked() {
@@ -160,7 +155,7 @@ class MessagesBox extends BaseComponent {
         this.#selectedMsg = assistantMsg;
         assistantMsg.setSelected(true);
 
-        this.setScrollLocked(true);
+        this.scrollIfLocked();
     }
 
     scrollToBottom() { this.scrollTop = this.scrollHeight; }

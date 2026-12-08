@@ -77,8 +77,8 @@ class ClankerApp extends BaseComponent {
         { target: 'keyboardBar', event: 'prompt-copied', handler: () => {
             this.toast.show('📋 Prompt copied to clipboard');
         } },
-        { target: 'self', event: 'toggle-scroll-lock', handler: () => {
-            this.messagesBox.setScrollLocked();
+        { target: 'self', event: 'engage-scroll-lock', handler: () => {
+            this.messagesBox.engageScrollLock();
         } },
         { target: 'messagesBox', event: 'focus-input', handler: () => {
             this.inputBox.focus();
@@ -230,6 +230,7 @@ class ClankerApp extends BaseComponent {
 
                 userMsg = document.createElement('user-message');
                 userMsg.content = data.harness_reply;
+                userMsg.open = false;
             }
         } catch (error) {
             assistantMsg.appendError(error.message);
