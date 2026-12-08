@@ -15,6 +15,11 @@ filelists:
     {name: backlog.backlog, from_line: 'testarea_1', up_to: 'testarea_1 end', section: testarea_1},
     {name: backlog.backlog, from_line: 'testarea_2', up_to: 'testarea_2 end', section: testarea_2}]
 
+  planner: [
+    {name: backlog.backlog, from_line: 'I. Under development', up_to: 'II. Slated for implementation', section: Under development},
+    {name: backlog.backlog, from_line: 'II. Slated for implementation', up_to: 'III. Implemented', section: Slated for implementation},
+    {name: backlog.backlog, from_line: 'III. Implemented', section: Implemented}]
+
 prompts:
   plan: 
     render:

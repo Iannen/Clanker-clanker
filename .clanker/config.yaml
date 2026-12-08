@@ -14,7 +14,7 @@ pud_domains:
   web-clank:
     resolvers:
       - { anchor: repository, type: repo-content, meta_fileset: ¤ web_clank }
-      - { anchor: project documentation, type: multi-document-retrieval, files: ¤ backlog_excerpt }
+      - { anchor: project documentation, type: multi-document-retrieval, files: ¤ planner }
     prompts:
       - ¤ plan
       - ¤ implement
