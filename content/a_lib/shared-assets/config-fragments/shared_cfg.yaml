@@ -10,23 +10,6 @@ shared_filesets:
   clanker-shared-assets: {includes: [content/a_lib/shared-assets]}
 
 filelists:
-  plan_mode: [
-    plan-mode.mode_instruction, 
-    backlog.output-template, 
-    {name: backlog.backlog, from_line: 'Backlog tail, Selected item/items:', up_to: 'Backlog tail end'}
-    ]
-  do_mode: [
-    do-mode.mode_instruction, 
-    code-generation.output-template,  
-    {name: backlog.backlog, from_line: 'Backlog tail, Selected item/items:', up_to: 'Backlog tail end'}
-    ]
-  doc_migration_mode: [
-    doc-management-mode.mode_instruction, 
-    {name: project-history.history, tail_lines: 16}, 
-    history-output-instructions.output_instruction, 
-    {name: backlog.backlog, from_line: 'Backlog tail, Selected item/items:', up_to: 'Backlog tail end'}
-    ] 
-
   backlog_excerpt: [{name: backlog.backlog, from_line: 'Backlog tail, Selected item/items:', up_to: 'Backlog tail end'}]
 
 prompts:
@@ -63,16 +46,6 @@ shared_domains:
           render:
             resolvers:
               - { anchor: session instructions, type: multi-document-retrieval, files: [config-development.mode_instruction, config-style.doctrine] }
-
-    manifest-analysis:
-      resolvers:
-        - { anchor: session instructions, type: multi-document-retrieval, files: [system_cfg.yaml, shared_cfg.yaml, config.yaml] }
-      prompts:
-        - name: core
-          render:
-            resolvers:
-              - { anchor: project documentation, type: multi-document-retrieval, files: [config-development.mode_instruction] }
-              - { anchor: repository, type: repo-content, content_fileset: ¤ content-dir }
 
     readme:
       resolvers:
