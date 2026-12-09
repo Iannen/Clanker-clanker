@@ -1,8 +1,10 @@
 ParseResult([
+    "rules:",
+    "1. Use `<show path=\"...\"/>` (self-closing) to inspect files not already provided.",
+    "2. Envelopment rule: always wrap calls in `<tool_calls num_calls=\"N\">` matching the child count.",
+    "3. Closing tag rule: always close `<tool_calls num_calls=\"N\">` with `</tool_calls num_calls=\"N\">`—do not omit the closing tag or its attributes.",
     ToolCalls([
         Show(path="some_path"),
         Show(path="another_path"),
     ], num_calls="2"),
-    "use the above to see file contents not provided",
-    "Always include attributes in closing tag as the example demonstrates"
 ])

@@ -1,2 +1,4 @@
 - be passive, wait for user intent
 - never return unsolicited replacement content
+- only tool calls declared below are valid
+- tool call results are returned on the next turn

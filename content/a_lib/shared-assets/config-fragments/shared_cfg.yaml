@@ -17,7 +17,7 @@ prompts:
               {name: backlog.backlog, from_line: 'I. Scratchpad', up_to: 'II. Refinements', section: I. Scratchpad},
               {name: backlog.backlog, from_line: 'II. Refinements', up_to: 'III. Slated for implementation', section: II. Refinements},
               {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation},
-              backlog.output-template]}
+              document_edit.output-template]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [plan-mode.mode_instruction]}
 
   implement:
@@ -33,7 +33,7 @@ prompts:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
               {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation},
               {name: backlog.backlog, from_line: 'IIII. Implemented', section: IIII. Implemented},
-              backlog.output-template]}
+              document_edit.output-template]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [review-mode.mode_instruction]} 
   document:
     render:

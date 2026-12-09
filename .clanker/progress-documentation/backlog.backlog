@@ -1,5 +1,4 @@
 I. Scratchpad
-
 4. Git / repo-embedded PR-inspired workflow
    - Combine "integrate git ops" with a clanker-native PR-inspired concept:
      repo-local requests, not GitHub/API-backed PRs.
@@ -12,7 +11,7 @@ I. Scratchpad
      - Boundary: local review/merge gate vs actual git commits/branch flow
      - Git integration: commits, branches, status, history — how much stays clanker-native
 
-7. Promptable/persisted backlog items 
+7. Promptable/persisted backlog items
    - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
    - What to consider:
      - Persistence: one-file-per-backlog (or one-file-per-item) vs registry/state files
@@ -28,30 +27,74 @@ I. Scratchpad
    - For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
    - GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
 
-1. Add GET /api/repositories and drop the cwd concept
+12. Add GET /api/repositories and drop the cwd concept
    - Add a route/endpoint listing sibling projects and clanker itself
    - Frontend queries it on boot to discover projects and choose the target
    - Remove the backend's reliance on cwd; the PUD path is supplied by the client, not inferred from working directory
-
-
 
 - polystrata provider
 - assistantmsg content unfuck
 - frontend tokenmeter on relevant content bearing elements, instead of charcounter
 
- - backend dont send PP data -> phased footer info collapses untill streaming is done.
-
-
-
-
-
-toolcall replies: full suite, meaningfull replies
-
-
+- backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 3. dead asset cleanup: delete files not used
-
-
 II. Refinements
+1. A message containing tool calls receives a single reply accounting for all of them
+- why: the model's only feedback is file content arriving on a later turn, so a successful call, a refused call, and a call that was never parsed are indistinguishable to it; results are grouped into flat lists by operation type with no correspondence back to individual calls, and those lists reach the frontend rather than the model
+- done when: a message carrying a tool call block returns one reply covering every call in it, with a stated reason for anything that did not execute; a message carrying no tool call block returns nothing
+- scope: what the model receives as reply; frontend notification is unchanged and separate
+- open: how the reply is composed — per-call lines mirroring call order, or a grouped account; and whether an unrecognised call can be reported at all without re-opening the shape-match that false-positives on quoted prose
+
+2. A tool call is acted on only when intended, permitted in context, and provably what was meant to be sent
+- why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
+- done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
+- mitigations:
+  - declared count validation
+    - the envelope count is emitted but never compared to what parsed; a mismatch refuses the envelope with a stated reason and no file operation runs
+    - catches calls appearing outside an envelope, which are silently discarded today so the model believes work happened and nothing reports it
+    - does not reduce rejections from quoted prose, and does not catch a quoted envelope that is internally consistent
+  - two-tier execution
+    - classify calls as immediate (read-only, reversible) vs confirmation-gated (irreversible)
+    - withheld operations return a specific summary of proposed actions; the model affirms or rejects before the repo is touched
+    - the gate is only real if the summary names target and operation — a blanket proceed prompt makes confirmation theatre
+    - rides the existing ping-back channel rather than a new round-trip
+  - context-scoped availability
+    - the permitted call set binds to the prompt/mode entity that rendered the message; enforcement moves from which templates happened to be shown to apply-time structure
+    - a call outside the permitted set refuses regardless of being otherwise well formed
+    - shrinks the collision surface per context — a mode that cannot emit removal cannot be talked into a phantom removal
+    - couples the parser to prompt context, which it currently is not
+  - repository collision scan
+    - run the real parser over repository content; report every file it reads as containing a call or a parse error
+    - assert call nodes and parse errors separately — one is silent application, the other a refused message, and they need different responses
+    - a pattern-match grep was considered and rejected: it fires on documentation that is deliberately call-shaped, and the exemption list rots until the check is ignored
+- scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
+- open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
+5. Ingest always returns the domain and prompt it was given, and the client always hands them back
+- done when:
+    [ ] 'content/backend/asset_ingestion/ingestion_service.py': every early return that reports
+      parse errors, missing paths, unexpected paths, or document edit errors carries the same
+      domain and prompt it received; the success return carries them unconditionally
+    [ ] 'content/web-ui/frontend/clanker-app.js': the domain and prompt from an ingest response are
+      handed to the keyboard bar whatever the response's outcome, so the stored prompt is
+      re-rendered after every ingest
+    [ ] 'content/test/ingestion/code_ingestion_service_tests.py': rejection paths assert the
+      returned result carries back the domain and prompt passed in
+  - add 'domain=domain, prompt=prompt' to the parse-error return and the pre-flight rejection return
+    in apply_file_changes; both are already in scope as function parameters
+  - replace 'domain=domain if attach else None' and the prompt equivalent on the success return
+    with unconditional attachment, and delete the now-unused 'attach' local — nothing else reads it
+  - in '#ingestContent', stop discarding the response body on the 400 and 500 paths: the response
+    carries the entities on those paths too, and they are currently thrown away with the early
+    return
+  - apply the same change to '#ingestSelected'
+  - do not remove the 'if (!domain || !prompt) return' guard in keyboard-bar.js 'expandPaths' — it
+    still covers boot and no-context selection
+  - do not change 'if (!data?.harness_reply) break' in '#generateResponse'; the loop terminator is
+    item 1's concern and stays as it is
+  - do not touch TestIngestionServiceProseAdjacency; it pins current parser behaviour and is
+    item 2's concern, not this one
+  - accept the redundant '/api/render-prompt' call per turn: the render is byte-identical when
+    expanded_paths has not grown, which is every turn that does not produce a harness reply
 IIII. Implemented
