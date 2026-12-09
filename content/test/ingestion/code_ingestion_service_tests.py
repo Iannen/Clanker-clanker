@@ -533,3 +533,96 @@ class TestDocumentEditService(unittest.TestCase):
         self.assertEqual(result.document_edits, [])
         self.assertEqual(len(result.document_edit_errors), 1)
         self.assertIn("no domain/prompt context", result.document_edit_errors[0])
+
+
+class TestIngestionServiceContextRoundTrip(unittest.TestCase):
+    """Every return — accepted or rejected — hands back the domain and prompt it was given."""
+
+    def setUp(self):
+        self.files = MockDiskPort()
+        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
+
+    @staticmethod
+    def _ctx():
+        resolver = e.MultiDocResolver(anchor="docs", files=e.Filelist(name="fl", files=[]))
+        prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
+        domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
+        return domain, prompt
+
+    def test_parse_error_return_carries_context(self):
+        domain, prompt = self._ctx()
+        raw = _wrap("\n".join([
+            _create_open("src/foo.py"),
+            "```python",
+            "x = 1",
+            "```",
+        ]))
+        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(len(result.parse_errors), 1)
+        self.assertIs(result.domain, domain)
+        self.assertIs(result.prompt, prompt)
+
+    def test_unexpected_path_return_carries_context(self):
+        tokenized = "<PUD>/src/calculator.py"
+        self.files = MockDiskPort(existing_paths={tokenized})
+        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
+        domain, prompt = self._ctx()
+
+        raw = _wrap("\n".join([
+            _create_open("src/calculator.py"),
+            "```python",
+            "def new_thing(): pass",
+            "```",
+            _create_close("src/calculator.py"),
+        ]))
+        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.unexpected_paths, ["src/calculator.py"])
+        self.assertIs(result.domain, domain)
+        self.assertIs(result.prompt, prompt)
+
+    def test_missing_path_return_carries_context(self):
+        domain, prompt = self._ctx()
+        raw = _wrap("\n".join([
+            _update_open("src/ghost.py"),
+            "```python",
+            "def ghost(): pass",
+            "```",
+            _update_close("src/ghost.py"),
+        ]))
+        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.missing_paths, ["src/ghost.py"])
+        self.assertIs(result.domain, domain)
+        self.assertIs(result.prompt, prompt)
+
+    def test_document_edit_error_return_carries_context(self):
+        domain, prompt = self._ctx()
+        raw = _wrap("\n".join([
+            _document_edit_open("backlog.backlog"),
+            "new content",
+            _document_edit_close("backlog.backlog"),
+        ]))
+        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(len(result.document_edit_errors), 1)
+        self.assertIs(result.domain, domain)
+        self.assertIs(result.prompt, prompt)
+
+    def test_success_return_carries_context_without_harness_reply(self):
+        domain, prompt = self._ctx()
+        raw = _wrap("\n".join([
+            _create_open("src/brand_new.py"),
+            "```python",
+            "x = 1",
+            "```",
+            _create_close("src/brand_new.py"),
+        ]))
+        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+
+        self.assertEqual(result.created, ["src/brand_new.py"])
+        self.assertEqual(result.document_edit_errors, [])
+        self.assertIsNone(result.harness_reply)
+        self.assertIs(result.domain, domain)
+        self.assertIs(result.prompt, prompt)

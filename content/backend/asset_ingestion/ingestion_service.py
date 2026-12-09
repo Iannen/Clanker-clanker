@@ -95,6 +95,7 @@ class IngestionServiceImpl(d.IngestionService):
                 parse_errors=[str(err) for err in tree.errs],
                 expanded=shows,
                 document_edits=[], document_edit_errors=[],
+                domain=domain, prompt=prompt,
             )
 
         # Pre-flight: create paths must NOT exist
@@ -175,6 +176,7 @@ class IngestionServiceImpl(d.IngestionService):
                 expanded=shows,
                 document_edits=[],
                 document_edit_errors=document_edit_errors,
+                domain=domain, prompt=prompt,
             )
 
         # All checks passed – perform disk operations
@@ -225,7 +227,6 @@ class IngestionServiceImpl(d.IngestionService):
                 raise RuntimeError(f"Document edit failed for {path}: {ex}") from ex
 
         harness_reply = self._apply_expansions(shows, domain, prompt)
-        attach = harness_reply is not None
 
         return d.IngestApplyResult(
             created=created, updated=updated, deleted=deleted,
@@ -234,8 +235,8 @@ class IngestionServiceImpl(d.IngestionService):
             document_edits=document_edits_done,
             document_edit_errors=[],
             harness_reply=harness_reply,
-            domain=domain if attach else None,
-            prompt=prompt if attach else None,
+            domain=domain,
+            prompt=prompt,
         )
 
     @staticmethod

@@ -24,11 +24,13 @@ Backlog flow (generally promote I. Scratchpad -> II. Refinements -> III. Slated 
     - scope: <optional: named areas in and explicitly out>
     - open: <optional: unresolved question blocking implementation>
 - III. Slated for implementation: self-contained specs to be dispatched to an implementing agent with zero prior context.
+  No section III content can reference other sections
   Format:
     n. <directive carried forward from II. Refinements>
-    - done when: <testable completion criteria>
+      [optional preamble]
         [ ] 'path/to/file.ext': <synopsis of the change>
-    - concrete task or prohibition
-    - concrete task or prohibition
+        - bullet 1 of N (changes, edge cases, or constraints)
+        - ...
         [ ] 'path/to/other.ext': <synopsis of the change>
-    - concrete task or prohibition
+        - bullet 1 of N
+      [optional closing notes]

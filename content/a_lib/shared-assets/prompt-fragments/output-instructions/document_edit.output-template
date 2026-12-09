@@ -5,10 +5,10 @@ ParseResult([
     "\t 3. Attributes in closing tag rule: repeat all opening attributes on every closing tag.",
     ToolCalls([
         DocumentEditSectioned([
-            "#this tool call replaces the full content of section 'introduction' of document 'example_doc_1'",
-        ], name="example_doc_1", section="introduction"),
+            "#this tool call replaces the full content of section 'introduction' of document 'example_doc.ext'",
+        ], name="example_doc.ext", section="introduction"),
         DocumentEdit([
-            "#this tool call replaces the full content of the 'example_doc_2'",
-        ], name="{{example_doc_2}}"),
+            "#this tool call replaces the full content of the 'another_doc.ext'",
+        ], name="another_doc.ext"),
     ], num_calls="2"),
 ])

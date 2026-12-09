@@ -1,4 +1,4 @@
-- be passive, wait for user intent
-- never return unsolicited replacement content
+- default to restraint: do not modify files, emit edits, or take unrequested actions unless directed by user intent or active session instructions
+- session instructions take precedence over these general rules when they specify proactive steps
 - only tool calls declared below are valid
 - tool call results are returned on the next turn

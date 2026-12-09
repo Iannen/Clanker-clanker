@@ -153,9 +153,11 @@ class ClankerApp extends BaseComponent {
         try {
             const { status, data } = await apiClient.ingestFileChanges(content, domain, prompt);
 
+            // The 400 and 500 bodies still carry the entities that were sent in, so the
+            // response is handed back on every path rather than discarded with the error.
             if (status === 500) {
                 this.toast.show('❌ Server error: ' + (data?.error || 'Ingest failed'));
-                return null;
+                return data;
             }
 
             if (status === 400) {
@@ -165,7 +167,7 @@ class ClankerApp extends BaseComponent {
                 if (data.unexpected_paths?.length) parts.push(`unexpected: ${data.unexpected_paths.join(', ')}`);
                 if (data.document_edit_errors?.length) parts.push(`document edits: ${data.document_edit_errors.join('; ')}`);
                 this.toast.show('❌ ' + parts.join(' · '));
-                return null;
+                return data;
             }
 
             const parts = [];
@@ -224,7 +226,10 @@ class ClankerApp extends BaseComponent {
                 const { domain, prompt: selectedPrompt } = this.keyboardBar.getSelected();
                 const data = await this.#ingestContent(assistantMsg.content, { silentEmpty: true, domain, prompt: selectedPrompt });
 
-                if (!data?.harness_reply) break;
+                if (!data?.harness_reply) {
+                    if (data) await this.keyboardBar.expandPaths(data.domain, data.prompt);
+                    break;
+                }
 
                 await this.keyboardBar.expandPaths(data.domain, data.prompt);
 
