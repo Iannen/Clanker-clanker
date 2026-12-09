@@ -72,6 +72,30 @@ class IngestionServiceImpl(d.IngestionService):
             self.files.copy_file(from_path=from_path, to_path=to_path)
         return self.get_runtime_config()
 
+    def process_message(self, body: dict) -> d.IngestApplyResult:
+        """Wire entry point: owns the flat {content, domain, prompt} contract.
+
+        'content' is required; 'domain' and 'prompt' are supplied together or not
+        at all. Deserialization happens here so nothing above this layer has to
+        know the shape of the entities.
+        """
+        if not isinstance(body, dict):
+            raise ValueError("Expected a dict")
+        if "content" not in body:
+            raise ValueError("Missing 'content' key")
+
+        raw_domain = body.get("domain")
+        raw_prompt = body.get("prompt")
+        if (raw_domain is None) != (raw_prompt is None):
+            raise ValueError("'domain' and 'prompt' must be supplied together")
+
+        domain: e.Domain | None = None
+        prompt: e.Prompt | None = None
+        if raw_domain is not None and raw_prompt is not None:
+            domain, prompt = self.deserialize_domain_prompt(body)
+
+        return self.apply_file_changes(body["content"], domain=domain, prompt=prompt)
+
     def apply_file_changes(self, raw_text: str, domain: e.Domain | None = None, prompt: e.Prompt | None = None) -> d.IngestApplyResult:
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         tree = mod.ParseResult.from_text(raw_text)
@@ -93,7 +117,7 @@ class IngestionServiceImpl(d.IngestionService):
                 created=[], updated=[], deleted=[],
                 missing_paths=[], unexpected_paths=[],
                 parse_errors=[str(err) for err in tree.errs],
-                expanded=shows,
+                expanded=[],
                 document_edits=[], document_edit_errors=[],
                 domain=domain, prompt=prompt,
             )
@@ -167,13 +191,15 @@ class IngestionServiceImpl(d.IngestionService):
                             f"edits to one document must not touch the same region"
                         )
 
+        # Every pre-flight failure reports no expansions: the ledger is only ever
+        # told about paths the model actually received as file bodies.
         if unexpected_paths or missing_paths or document_edit_errors:
             return d.IngestApplyResult(
                 created=[], updated=[], deleted=[],
                 missing_paths=missing_paths,
                 unexpected_paths=unexpected_paths,
                 parse_errors=[],
-                expanded=shows,
+                expanded=[],
                 document_edits=[],
                 document_edit_errors=document_edit_errors,
                 domain=domain, prompt=prompt,
@@ -226,15 +252,13 @@ class IngestionServiceImpl(d.IngestionService):
             except Exception as ex:
                 raise RuntimeError(f"Document edit failed for {path}: {ex}") from ex
 
-        harness_reply = self._apply_expansions(shows, domain, prompt)
-
+        # The apply path composes no reply and touches no ledger.
         return d.IngestApplyResult(
             created=created, updated=updated, deleted=deleted,
             missing_paths=[], unexpected_paths=[], parse_errors=[],
             expanded=shows,
             document_edits=document_edits_done,
             document_edit_errors=[],
-            harness_reply=harness_reply,
             domain=domain,
             prompt=prompt,
         )
@@ -250,67 +274,22 @@ class IngestionServiceImpl(d.IngestionService):
             return s2 >= s1 and s2 <= e1
         return s1 < e2 and s2 < e1
 
-    def _collect_resolvers(self, domain: e.Domain | None, prompt: e.Prompt | None) -> list[e.Resolver]:
-        if prompt is None:
-            return []
-        resolvers: list[e.Resolver] = []
-        if prompt.render.inherit_domain and domain is not None:
-            resolvers.extend(domain.resolvers)
-        resolvers.extend(prompt.render.resolvers)
-        return resolvers
-
-    def _meta_catalogue(self, domain: e.Domain | None, prompt: e.Prompt | None) -> set[str]:
-        catalogue: set[str] = set()
-        for res in self._collect_resolvers(domain, prompt):
-            if isinstance(res, e.RepoContentResolver):
-                catalogue.update(res.meta_files)
-        return catalogue
-
-    def _apply_expansions(self, requested: list[str], domain: e.Domain | None, prompt: e.Prompt | None) -> str | None:
-        if domain is None or prompt is None:
-            return None
-
-        catalogue = self._meta_catalogue(domain, prompt)
-        ledger = prompt.expanded_paths
-        seen: set[str] = set()
-        added: list[str] = []
-
-        for path in requested:
-            if path in seen:
-                continue
-            seen.add(path)
-
-            in_catalogue = path in catalogue
-            in_ledger = path in ledger
-
-            if in_catalogue and not in_ledger:
-                ledger.append(path)
-                added.append(path)
-            elif in_ledger and not in_catalogue:
-                ledger.remove(path)
-
-        if not added:
-            return None
-
-        blocks: list[str] = []
-        for p in added:
-            try:
-                body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{p}")
-            except Exception as ex:
-                body = f"[could not read file: {ex}]"
-            blocks.append(e.Delims.FULL_FILE_BLOCK.format(p, body))
-
-        return "\n\n".join(blocks)
-
     def _resolve_document_edit(self, name: str, section: str | None, domain: e.Domain | None, prompt: e.Prompt | None):
         if domain is None or prompt is None:
             return f"Document edit '{name}': no domain/prompt context", None
+
+        sources: list[list[e.Resolver]] = []
+        if prompt.render.inherit_domain:
+            sources.append(domain.resolvers)
+        sources.append(prompt.render.resolvers)
+
         matches: list[e.File] = []
-        for res in self._collect_resolvers(domain, prompt):
-            if isinstance(res, e.MultiDocResolver):
-                for f in res.files.files:
-                    if f.name == name:
-                        matches.append(f)
+        for resolvers in sources:
+            for res in resolvers:
+                if isinstance(res, e.MultiDocResolver):
+                    for f in res.files.files:
+                        if f.name == name:
+                            matches.append(f)
         if not matches:
             return f"Document edit '{name}': no matching MultiDocResolver file", None
 

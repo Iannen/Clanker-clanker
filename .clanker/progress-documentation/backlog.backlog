@@ -11,6 +11,10 @@ I. Scratchpad
      - Boundary: local review/merge gate vs actual git commits/branch flow
      - Git integration: commits, branches, status, history — how much stays clanker-native
 
+5. Test tool call
+   - LLM can call a test command and get the output back as a tool result.
+   - Not detailed yet: what commands, where they run, what comes back.
+
 7. Promptable/persisted backlog items
    - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
    - What to consider:
@@ -39,7 +43,6 @@ I. Scratchpad
 - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 3. dead asset cleanup: delete files not used
-
 II. Refinements
 1. A message containing tool calls receives a single reply accounting for all of them
 - why: the model's only feedback is file content arriving on a later turn, so a successful call, a refused call, and a call that was never parsed are indistinguishable to it; results are grouped into flat lists by operation type with no correspondence back to individual calls, and those lists reach the frontend rather than the model
@@ -72,93 +75,99 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
-5. Automated roundtrip collapses to a single-status ingest dispatch
-   Controller stops interpreting apply results. Every business outcome returns 200;
-   500 is reserved for genuine backend failure and is terminal for the frontend loop.
-   Reply composition and ledger ownership move from ingestion to the render pipeline.
+6. Rewrite the ingestion and render test files to derive all tag syntax from the
+   node classes
+   Test files currently hand-write tag strings that the node classes can already
+   produce. The output templates already establish this principle - they are
+   expressions over the node classes, evaluated at render time to produce the
+   examples the model receives. Tests should hold the same line: instantiate nodes,
+   derive strings from them, then parse back. Syntax experiments then stop turning
+   the suite red.
+   Tests import the node classes directly and construct them. They do not route
+   through the renderer's expression-evaluation path, which exists only to load
+   the template text files.
+   Net effect is fewer lines and a smaller failure surface. No new coverage is in
+   scope; no coverage is removed.
 
-   Wire format stays flat — {content, domain, prompt} — with domain/prompt both
-   present or both absent. Any nesting is local to the caller and never sent.
+    [ ] 'content/test/ingestion/code_ingestion_service_tests.py': derive tag
+        construction, collapse setup, correct the file-entry builder
+      - Replace the envelope wrapper, which assembles the tool_calls envelope as a
+        literal string and counts opening tags with a regex to compute num_calls,
+        with construction of ToolCalls from node children. num_calls becomes the
+        child count and is true by construction.
+      - Pass num_calls as a string, matching how the templates pass it.
+      - This removes the envelope-counting regex, which silently reports zero matches
+        if tag spelling changes, producing a parse error that misreports its cause.
+      - Replace the two hand-written show and create literals in the prose-adjacency
+        tests with node construction. Self-closing verbs take no children argument.
+        Constructing nodes is slot-order independent by construction; prefer it over
+        any form of tag-string assembly.
+      - Prose coexists with the envelope node as plain strings, the same shape the
+        templates use, so the prose-adjacency tests need no string concatenation.
+      - Delete the per-verb open/close helper functions once call sites construct
+        nodes directly.
+      - Replace the two disk doubles with one double parameterized on a contents dict.
+        Nothing asserts the write and delete accumulators on the read-only variant.
+        The overlap test asserts that nothing was written against the content-backed
+        variant, and must keep working.
+      - Correct the file-entry builder so 'name' is the basename and 'path' carries
+        the full tokenized path. The service matches document edits against 'name'.
+        In production a validator resolves name to path from the asset manifest, but
+        that validator never runs in these tests, so the builder emits entities that
+        could not exist at boot. Ten tests fail on this alone.
+      - Define the backlog path literal once as a module constant. It is repeated
+        inline in thirteen tests.
+      - Add a setup helper for the service-construction pair repeated in every
+        doc-edit test.
+      - Delete the test whose name describes a duplicate-pieces regression but whose
+        body is a strict subset of the discarded-tail-lines test: same fixture, same
+        spec, same request, fewer assertions.
+      - Delete the markers-remain test. The happy-path test already asserts the exact
+        resulting string, which necessarily contains the markers.
+      - After the builder fix, the missing-target test will fail: its entry declares a
+        truncation spec, so a name-only edit takes the whole-document branch, whose
+        message reads "no whole-document target ... declares a truncation spec; supply
+        section=". Change the assertion to match that message, and rename the test -
+        its fixture does supply the file, so the name is wrong either way.
+      - Leave every assertion about final file contents untouched. Where a test asserts
+        an exact resulting string, that is the load-bearing assertion; do not weaken it.
 
-   [ ] 'content/backend/controller.py': rewrite /api/ingest as three statements in
-       one try — validate via ReplyParseReq, ingestion.process_message,
-       prompt_service.generate_harness_reply — then return 200 with asdict(res).
-       - delete the `has_errors` line; the controller must not enumerate result
-         fields, or a future failure channel reports as success at the transport
-       - bare `except Exception` returns 500 text/plain; no result inspection on
-         either path
-       - leave /api/render-prompt untouched
+    [ ] 'content/test/render/render_contentshaper_tests.py': tabulate repeated spec
+        constructions
+      - The fourteen split tests and seven section_offsets tests each construct a
+        truncation spec inline and differ by one field. Move them to a cases table
+        driven by subTest, following the pattern already used in the parser test file.
+      - Do not drop edge cases in translation: negative tail_lines, invalid regex,
+        marker on the last line, empty middle, and up_to immediately after from_line
+        are each load-bearing.
+      - The five process tests and the seven section_offsets rejection tests are
+        already economical; leave them.
+      - The two process tests covering expression evaluation and the raw-content
+        fallback stay as written. They test the renderer's decision to evaluate based
+        on filename suffix, not tag syntax.
+      - Leave the hand-written section-marker strings in the pass-through tests. They
+        are test data, not tag syntax, and that marker syntax is defined in the render
+        service rather than in the delimiter class.
 
-   [ ] 'content/backend/core/engine_deps/result.py': add ReplyParseReq and
-       declare the two new methods.
-       - ReplyParseReq(body) raises on __init__ when the shape does not match, and
-         enforces both-or-neither for domain/prompt
-       - it fronts ingest only; /api/render-prompt sends no content and keeps using
-         ingestion.deserialize_domain_prompt
-       - IngestionService.process_message(req) -> IngestApplyResult
-       - PromptService.generate_harness_reply(res) -> IngestApplyResult
-       - IngestApplyResult's field set is unchanged
+    [ ] 'content/test/ingestion/assistant_message_parser_tests.py': derive the
+        round-trip cases from node construction
+      - The seven round-trip cases are hand-written strings. Construct the
+        corresponding nodes, derive the string, then parse back and assert structure.
+        This is what the output templates already do.
+      - Keep the literal-body strings in the persistence and presentation cases. The
+        raw body is the input under test, not derived syntax.
+      - Accept that the suite no longer asserts literal tag spelling. Protection moves
+        to the output templates, which are the thing that should track syntax.
+      - The slot-conflict and slot-mismatch cases stay as they are. The literal-bare-
+        closer case specifically tests that a hand-written malformed closer does not
+        close a body early, so its input must remain a literal.
 
-   [ ] 'content/backend/asset_ingestion/ingestion_service.py': rename
-       apply_file_changes to process_message; delete _apply_expansions and
-       _meta_catalogue.
-       - process_message does parse -> preflight -> disk apply, and reports the
-         requested show paths; it composes no reply and does not touch the ledger
-       - populate expanded only on the success path, empty on every preflight-failure
-         return — otherwise the ledger records paths the model never received, and
-         re-requesting them deadlocks the loop
-       - _collect_resolvers moves to render_service with its new caller;
-         _resolve_document_edit and _prefix_path stay
-
-   [ ] 'content/backend/render_pipeline/render_service.py': add
-       generate_harness_reply(res), which evaluates the result, constructs the
-       harness_reply, and sets it on that same object.
-       - owns the ledger: diff res.expanded against res.prompt.expanded_paths and
-         the resolver catalogue, apply additions and removals, build the reply from
-         what was newly added
-       - return the identical object, not a rebuilt one — the suite asserts
-         domain/prompt by identity
-       - no-op when domain or prompt is absent: shows may be requested on a
-         null-entity round, and res.prompt would be None
-       - move _collect_resolvers here; _res_repo_content already interprets
-         RepoContentResolver.meta_files, so the catalogue is reachable from entities
-         this service already understands
-       - fetch each new body via the files port, wrap in Delims.FULL_FILE_BLOCK
-       - res.domain and res.prompt are echoed regardless of whether a reply was
-         built
-
-   [ ] 'content/web-ui/frontend/api-client.js': throw on non-ok.
-       - ingestFileChanges(content, selection) — two args, destructure inside
-       - non-ok throws Error with the body, truncated to ~160 chars; 500 bodies are
-         formatted tracebacks
-       - prefix throw messages with their origin (stream/ingest/render) so callers
-         inherit attribution without tracking phase
-
-   [ ] 'content/web-ui/frontend/keyboard-bar.js': replace expandPaths with
-       setSelected(data).
-       - store data.domain/data.prompt, call renderPrompt, and reassign #msgs from
-         the render — #msgs is the next round's prompt seed, not display state
-       - clear the preview trio and call #refreshAllStates(), or the highlighted
-         prompt button survives the selection moving
-       - reset headerStatus to its 'Domain → Prompt' default rather than a new
-         spelling of "nothing selected"
-
-   [ ] 'content/web-ui/frontend/clanker-app.js': collapse #ingestContent to one
-       path and rework both callers.
-       - #ingestContent returns the parsed body or null; the 500/400/200 branches
-         and the silentEmpty flag are gone
-       - #generateResponse per round: stream -> ingest -> setSelected(data) -> break
-         if no harness_reply, else push it as a new collapsed user message
-       - #ingestSelected needs the same treatment; both callers use expandPaths
-       - catch shows one attributed toast and still calls
-         assistantMsg.appendError, so the turn records what it produced
-
-   [ ] 'content/test/ingestion/code_ingestion_service_tests.py': align tests with
-       the renamed method; keep the context-round-trip assertions as they are.
-
-   Out: what the model receives as reply, iteration caps on the round loop, and
-   recovery for a 500 raised mid-apply after some writes succeeded — the 500 path
-   discards the echoed entities by design.
+   Closing notes: the implementing agent may use show to inspect any file it needs;
+   the node classes, the disk ports, the service and the shaper are all readable.
+   Verify by the suite going green, not by inspection - consolidation loses edge
+   cases silently. One test is expected to surface as failing after the builder fix;
+   it is failing for a reason this rewrite addresses. Coverage gaps are out of scope.
+   The structure parity test is out of scope and stays parked as-is.
 IIII. Implemented
 5. Ingest always returns the domain and prompt it was given, and the client always hands them back
 - done when:
@@ -186,3 +195,42 @@ IIII. Implemented
     item 2's concern, not this one
   - accept the redundant '/api/render-prompt' call per turn: the render is byte-identical when
     expanded_paths has not grown, which is every turn that does not produce a harness reply
+
+5. Automated roundtrip collapses to a single-status ingest dispatch
+- done when:
+    [x] 'content/backend/controller.py': /api/ingest is two statements in one try —
+      process_message(body) then generate_harness_reply(res) — returning 200 with asdict(res);
+      the has_errors line is gone, no result field is enumerated, no body key is read, and a bare
+      except Exception returns 500 text/plain on either path
+    [x] 'content/backend/core/engine_deps/result.py': IngestionService.process_message and
+      PromptService.generate_harness_reply are declared with their signatures; IngestApplyResult's
+      field set is unchanged
+    [x] 'content/backend/asset_ingestion/ingestion_service.py': process_message is the wire entry
+      point — requires 'content', accepts domain/prompt both present or both absent, deserializes
+      via the retained deserialize_domain_prompt, then delegates; _apply_expansions and
+      _meta_catalogue are deleted, and _collect_resolvers has moved out while _resolve_document_edit
+      and _prefix_path stay
+    [x] 'content/backend/render_pipeline/render_service.py': generate_harness_reply evaluates the
+      result, diffs res.expanded against prompt.expanded_paths and the resolver catalogue, applies
+      additions and removals, and composes the reply from what was newly added onto that same
+      object; it is a no-op when domain or prompt is absent and carries both through either way
+    [x] 'content/web-ui/frontend/api-client.js': ingestFileChanges takes (content, selection),
+      destructures inside, sends both entity keys or neither, and throws on non-ok with the body
+      truncated to ~160 chars; stream/ingest/render/mode origins prefix every throw
+    [x] 'content/web-ui/frontend/keyboard-bar.js': expandPaths is replaced by setSelected(data) —
+      stores both entities, clears the preview trio, calls #refreshAllStates(), resets headerStatus
+      to its default, and reassigns #msgs from the re-render
+    [x] 'content/web-ui/frontend/clanker-app.js': #ingestContent returns the parsed body or null
+      with the 500/400/200 branches and silentEmpty flag gone; both callers run
+      stream -> ingest -> setSelected(data) -> break, and the catch shows one attributed toast
+      while still calling assistantMsg.appendError
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': tests build the request dict via
+      _request and drive process_message throughout, asserting domain/prompt are echoed by value
+      rather than by identity
+  - every pre-flight failure returns expanded=[], so the ledger never records show paths the model
+    never received as file bodies and re-requesting them cannot deadlock the round loop
+  - 'content/backend/controller.py': /api/render-prompt is left untouched and still calls
+    deserialize_domain_prompt directly, which is why that method stays in ingestion
+  - out of scope and deliberately unaddressed: reply composition shape, iteration caps on the
+    round loop, and recovery for a 500 raised mid-apply after some writes succeeded — the 500 path
+    discards the echoed entities by design

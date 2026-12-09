@@ -147,46 +147,9 @@ class ClankerApp extends BaseComponent {
         }
     }
 
-    async #ingestContent(content, { silentEmpty = false, domain = null, prompt = null } = {}) {
+    async #ingestContent(content, selection) {
         if (!content) return null;
-
-        try {
-            const { status, data } = await apiClient.ingestFileChanges(content, domain, prompt);
-
-            // The 400 and 500 bodies still carry the entities that were sent in, so the
-            // response is handed back on every path rather than discarded with the error.
-            if (status === 500) {
-                this.toast.show('❌ Server error: ' + (data?.error || 'Ingest failed'));
-                return data;
-            }
-
-            if (status === 400) {
-                const parts = [];
-                if (data.parse_errors?.length) parts.push(`parse errors (${data.parse_errors.length})`);
-                if (data.missing_paths?.length) parts.push(`missing: ${data.missing_paths.join(', ')}`);
-                if (data.unexpected_paths?.length) parts.push(`unexpected: ${data.unexpected_paths.join(', ')}`);
-                if (data.document_edit_errors?.length) parts.push(`document edits: ${data.document_edit_errors.join('; ')}`);
-                this.toast.show('❌ ' + parts.join(' · '));
-                return data;
-            }
-
-            const parts = [];
-            if (data.created?.length) parts.push(`${data.created.length} created`);
-            if (data.updated?.length) parts.push(`${data.updated.length} updated`);
-            if (data.deleted?.length) parts.push(`${data.deleted.length} deleted`);
-            if (data.document_edits?.length) parts.push(`${data.document_edits.length} document edits`);
-
-            if (parts.length === 0 && silentEmpty) {
-                // suppress empty toast to avoid noise on auto-ingest
-            } else {
-                this.toast.show('✅ ' + (parts.join(', ') || 'No changes applied'));
-            }
-
-            return data;
-        } catch (error) {
-            this.toast.show('❌ ' + (error.message || 'Ingest failed'));
-            return null;
-        }
+        return await apiClient.ingestFileChanges(content, selection);
     }
 
     async #ingestSelected() {
@@ -196,9 +159,12 @@ class ClankerApp extends BaseComponent {
             return;
         }
 
-        const { domain, prompt } = this.keyboardBar.getSelected();
-        const data = await this.#ingestContent(msg.content, { domain, prompt });
-        if (data) await this.keyboardBar.expandPaths(data.domain, data.prompt);
+        try {
+            const data = await this.#ingestContent(msg.content, this.keyboardBar.getSelected());
+            await this.keyboardBar.setSelected(data);
+        } catch (error) {
+            this.toast.show('❌ ' + (error.message || 'Ingest failed'));
+        }
     }
 
     async #generateResponse(prompt) {
@@ -223,21 +189,17 @@ class ClankerApp extends BaseComponent {
                     onTimings: (t) => assistantMsg.setPerformanceTimings(t),
                 });
 
-                const { domain, prompt: selectedPrompt } = this.keyboardBar.getSelected();
-                const data = await this.#ingestContent(assistantMsg.content, { silentEmpty: true, domain, prompt: selectedPrompt });
+                const data = await this.#ingestContent(assistantMsg.content, this.keyboardBar.getSelected());
+                await this.keyboardBar.setSelected(data);
 
-                if (!data?.harness_reply) {
-                    if (data) await this.keyboardBar.expandPaths(data.domain, data.prompt);
-                    break;
-                }
-
-                await this.keyboardBar.expandPaths(data.domain, data.prompt);
+                if (!data?.harness_reply) break;
 
                 userMsg = document.createElement('user-message');
                 userMsg.content = data.harness_reply;
                 userMsg.open = false;
             }
         } catch (error) {
+            this.toast.show('❌ ' + (error.message || 'Request failed'));
             assistantMsg.appendError(error.message);
         } finally {
             this.inputBox.setDisabled(false);

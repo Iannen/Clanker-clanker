@@ -32,16 +32,71 @@ class PromptServiceImpl(d.PromptService):
         except d.NoSuchFile as ex:
             raise e.CorruptClanker(f"Error loading template for '{prompt.render.template}': {ex}") from ex
 
-        resolvers = self._collect_resolvers_from(domain, prompt)
+        resolvers = self._collect_resolvers(domain, prompt)
         text, lines, chars = self._assemble_render(template, resolvers)
         return d.PromptRenderOutput(text=text, lines=lines, chars=chars)
 
-    def _collect_resolvers_from(self, domain: e.Domain, prompt: e.Prompt) -> list[e.Resolver]:
+    def generate_harness_reply(self, res: d.IngestApplyResult) -> d.IngestApplyResult:
+        """Owns the expansion ledger and composes the reply onto the same result.
+
+        Nothing else is touched: the result is mutated and returned as-is, carrying
+        domain and prompt through whether or not a reply was built, because the
+        frontend reads both off this response.
+        """
+        domain = res.domain
+        prompt = res.prompt
+        # A round may legitimately request shows with no entities in flight.
+        if domain is None or prompt is None:
+            return res
+
+        catalogue = self._meta_catalogue(domain, prompt)
+        ledger = prompt.expanded_paths
+        seen: set[str] = set()
+        added: list[str] = []
+
+        for path in res.expanded:
+            if path in seen:
+                continue
+            seen.add(path)
+
+            in_catalogue = path in catalogue
+            in_ledger = path in ledger
+
+            if in_catalogue and not in_ledger:
+                ledger.append(path)
+                added.append(path)
+            elif in_ledger and not in_catalogue:
+                ledger.remove(path)
+
+        if not added:
+            return res
+
+        blocks: list[str] = []
+        for path in added:
+            try:
+                body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{path}")
+            except Exception as ex:
+                body = f"[could not read file: {ex}]"
+            blocks.append(e.Delims.FULL_FILE_BLOCK.format(path, body))
+
+        res.harness_reply = "\n\n".join(blocks)
+        return res
+
+    def _collect_resolvers(self, domain: e.Domain | None, prompt: e.Prompt | None) -> list[e.Resolver]:
+        if prompt is None:
+            return []
         resolvers: list[e.Resolver] = []
-        if prompt.render.inherit_domain:
+        if prompt.render.inherit_domain and domain is not None:
             resolvers.extend(domain.resolvers)
         resolvers.extend(prompt.render.resolvers)
         return resolvers
+
+    def _meta_catalogue(self, domain: e.Domain | None, prompt: e.Prompt | None) -> set[str]:
+        catalogue: set[str] = set()
+        for resolver in self._collect_resolvers(domain, prompt):
+            if isinstance(resolver, e.RepoContentResolver):
+                catalogue.update(resolver.meta_files)
+        return catalogue
 
     def _assemble_render(
         self,

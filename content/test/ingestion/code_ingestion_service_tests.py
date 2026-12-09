@@ -1,4 +1,3 @@
-import re
 import unittest
 
 from importlib import import_module
@@ -12,46 +11,21 @@ _parser = import_module("backend.asset_ingestion.assistant_message_parser")
 Create = _parser.Create
 Update = _parser.Update
 Delete = _parser.Delete
+Show = _parser.Show
 DocumentEdit = _parser.DocumentEdit
 DocumentEditSectioned = _parser.DocumentEditSectioned
+ToolCalls = _parser.ToolCalls
 
 
-class MockDiskPort(d.DiskPort):
-    def __init__(self, existing_paths: set[str] | None = None):
-        self._existing: set[str] = existing_paths or set()
-        self._writes: list[tuple[str, str]] = []
-        self._deletes: list[str] = []
-
-    def get_file_contents(self, tokenized_path: str) -> str:
-        if tokenized_path in self._existing:
-            return "existing-content"
-        raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
-
-    def create_dir(self, tokenized_path) -> None:
-        pass
-
-    def copy_file(self, from_path: str, to_path: str) -> None:
-        pass
-
-    def write_file(self, tokenized_path: str, content: str) -> None:
-        self._writes.append((tokenized_path, content))
-
-    def delete_file(self, tokenized_path: str) -> None:
-        self._deletes.append(tokenized_path)
-
-    def is_cwd_script_dir(self) -> bool:
-        return False
-
-    def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
-        return set()
-
-    def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
-        return set()
+BACKLOG_PATH = e.PudAssets.Documentation.BACKLOG
+BACKLOG_NAME = BACKLOG_PATH.rsplit("/", 1)[-1]
 
 
-class ContentDiskPort(d.DiskPort):
-    def __init__(self, contents: dict[str, str]):
-        self._contents = contents
+class StubDiskPort(d.DiskPort):
+    """One double for every case: a contents dict the service reads and writes."""
+
+    def __init__(self, contents: dict[str, str] | None = None):
+        self._contents: dict[str, str] = dict(contents or {})
         self._writes: list[tuple[str, str]] = []
 
     def get_file_contents(self, tokenized_path: str) -> str:
@@ -59,7 +33,7 @@ class ContentDiskPort(d.DiskPort):
             return self._contents[tokenized_path]
         raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
 
-    def create_dir(self, tokenized_path) -> None:
+    def create_dir(self, tokenized_path: str) -> None:
         pass
 
     def copy_file(self, from_path: str, to_path: str) -> None:
@@ -70,7 +44,7 @@ class ContentDiskPort(d.DiskPort):
         self._contents[tokenized_path] = content
 
     def delete_file(self, tokenized_path: str) -> None:
-        pass
+        self._contents.pop(tokenized_path, None)
 
     def is_cwd_script_dir(self) -> bool:
         return False
@@ -87,59 +61,78 @@ class StubConfigParserPort(d.ConfigParserPort):
         return {}
 
 
-def _create_open(path: str) -> str:
-    return Create.build_pattern("OPEN", (path,))
+def _service(contents: dict[str, str] | None = None) -> tuple[StubDiskPort, IngestionServiceImpl]:
+    """The disk/service pair every case needs."""
+    files = StubDiskPort(contents)
+    return files, IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
 
 
-def _create_close(path: str) -> str:
-    return Create.build_pattern("CLOSE", (path,))
+def _envelope(*children) -> str:
+    """Assemble a tool_calls envelope from node children.
+
+    num_calls is the child count and is true by construction. Plain string children
+    carry prose and do not count as calls.
+    """
+    calls = [child for child in children if not isinstance(child, str)]
+    return ToolCalls(list(children), num_calls=str(len(calls))).reassemble()
 
 
-def _update_open(path: str) -> str:
-    return Update.build_pattern("OPEN", (path,))
+def _unclosed(node) -> str:
+    """The fragment a node contributes when its closing tag never arrives.
+
+    Derived by dropping the closer the node would itself have emitted, so a case can
+    put malformed markup in front of the service without hand-writing tag spelling.
+    """
+    closer = type(node).build_pattern("CLOSE", node.tag_attrs)
+    return node.reassemble().removesuffix(closer)
 
 
-def _update_close(path: str) -> str:
-    return Update.build_pattern("CLOSE", (path,))
+def _file_entry(path: str, spec: e.TruncationSpec | None = None) -> dict:
+    """A multi-document-retrieval file entry in wire form.
+
+    'name' is what a document_edit addresses; 'path' is where the service reads and
+    writes. In production a validator resolves one from the other against the asset
+    manifest, but that validator never runs in these tests, so the builder emits both
+    or it hands the service entities that could not exist at boot.
+    """
+    return {
+        "name": path.rsplit("/", 1)[-1],
+        "path": path,
+        "truncation_spec": None if spec is None else {
+            "tail_lines": spec.tail_lines,
+            "from_line": spec.from_line,
+            "up_to": spec.up_to,
+            "section": spec.section,
+        },
+    }
 
 
-def _delete_tag(path: str) -> str:
-    return Delete.build_pattern("SELF_CLOSING", (path,))
+def _request(content: str, doc_files: list[dict] | None = None) -> dict:
+    """Build a wire body. domain and prompt are present together or absent together."""
+    body: dict = {"content": content}
+    if doc_files is None:
+        return body
 
-
-def _document_edit_open(name: str) -> str:
-    return DocumentEdit.build_pattern("OPEN", (name,))
-
-
-def _document_edit_close(name: str) -> str:
-    return DocumentEdit.build_pattern("CLOSE", (name,))
-
-
-def _document_edit_sectioned_open(name: str, section: str) -> str:
-    return DocumentEditSectioned.build_pattern("OPEN", (name, section))
-
-
-def _document_edit_sectioned_close(name: str, section: str) -> str:
-    return DocumentEditSectioned.build_pattern("CLOSE", (name, section))
-
-
-_ENVELOPE_TAG_RE = re.compile(r"<(?:create|update|document_edit|delete|show) ")
-
-
-def _wrap(raw: str) -> str:
-    num_calls = len(_ENVELOPE_TAG_RE.findall(raw))
-    return (
-        f'<tool_calls num_calls="{num_calls}">'
-        f"{raw}"
-        f'</tool_calls num_calls="{num_calls}">'
-    )
+    body["domain"] = {"name": "d", "prompts": [], "resolvers": []}
+    body["prompt"] = {
+        "name": "p",
+        "expanded_paths": [],
+        "render": {
+            "resolvers": [{
+                "type": "multi-document-retrieval",
+                "anchor": "docs",
+                "files": doc_files,
+            }],
+            "inherit_domain": False,
+        },
+    }
+    return body
 
 
 class TestIngestionServiceRejection(unittest.TestCase):
 
     def setUp(self):
-        self.files = MockDiskPort()
-        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
+        self.files, self.service = _service()
 
     def _assert_all_or_nothing(self, result: d.IngestApplyResult) -> None:
         error_lists = [result.parse_errors, result.missing_paths, result.unexpected_paths, result.document_edit_errors]
@@ -154,18 +147,14 @@ class TestIngestionServiceRejection(unittest.TestCase):
                 self.assertEqual(l, [], "Error list should be empty when no errors")
 
     def test_reject_parse_error(self):
-        raw = _wrap("\n".join([
-            _create_open("src/foo.py"),
-            "```python",
-            "x = 1",
-            "```",
-        ]))
-        result = self.service.apply_file_changes(raw)
+        path = "src/foo.py"
+        raw = _envelope(_unclosed(Create(["```python\nx = 1\n```"], path=path)))
+        result = self.service.process_message(_request(raw))
 
         self._assert_all_or_nothing(result)
         self.assertEqual(len(result.parse_errors), 1)
         self.assertIn("create", result.parse_errors[0])
-        self.assertIn("src/foo.py", result.parse_errors[0])
+        self.assertIn(path, result.parse_errors[0])
         self.assertEqual(result.created, [])
         self.assertEqual(result.updated, [])
         self.assertEqual(result.deleted, [])
@@ -174,17 +163,12 @@ class TestIngestionServiceRejection(unittest.TestCase):
 
     def test_reject_create_on_existing_path(self):
         tokenized = "<PUD>/src/calculator.py"
-        self.files = MockDiskPort(existing_paths={tokenized})
-        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
+        self.files, self.service = _service({tokenized: "existing-content"})
 
-        raw = _wrap("\n".join([
-            _create_open("src/calculator.py"),
-            "```python",
-            "def new_thing(): pass",
-            "```",
-            _create_close("src/calculator.py"),
-        ]))
-        result = self.service.apply_file_changes(raw)
+        raw = _envelope(
+            Create(["```python\ndef new_thing(): pass\n```"], path="src/calculator.py"),
+        )
+        result = self.service.process_message(_request(raw))
 
         self._assert_all_or_nothing(result)
         self.assertEqual(result.unexpected_paths, ["src/calculator.py"])
@@ -194,15 +178,28 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.parse_errors, [])
         self.assertEqual(result.missing_paths, [])
 
+    def test_failed_preflight_reports_no_expansions(self):
+        tokenized = "<PUD>/src/calculator.py"
+        self.files, self.service = _service({tokenized: "existing-content"})
+
+        raw = _envelope(
+            Show(path="src/calculator.py"),
+            Create(["```python\ndef new_thing(): pass\n```"], path="src/calculator.py"),
+        )
+        result = self.service.process_message(_request(raw))
+
+        self.assertEqual(result.unexpected_paths, ["src/calculator.py"])
+        self.assertEqual(
+            result.expanded,
+            [],
+            "A rejected round must not report shows the model never received as file bodies",
+        )
+
     def test_reject_update_on_missing_path(self):
-        raw = _wrap("\n".join([
-            _update_open("src/ghost.py"),
-            "```python",
-            "def ghost(): pass",
-            "```",
-            _update_close("src/ghost.py"),
-        ]))
-        result = self.service.apply_file_changes(raw)
+        raw = _envelope(
+            Update(["```python\ndef ghost(): pass\n```"], path="src/ghost.py"),
+        )
+        result = self.service.process_message(_request(raw))
 
         self._assert_all_or_nothing(result)
         self.assertEqual(result.missing_paths, ["src/ghost.py"])
@@ -213,8 +210,8 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.unexpected_paths, [])
 
     def test_reject_delete_on_missing_path(self):
-        raw = _wrap(_delete_tag("src/phantom.py"))
-        result = self.service.apply_file_changes(raw)
+        raw = _envelope(Delete(path="src/phantom.py"))
+        result = self.service.process_message(_request(raw))
 
         self._assert_all_or_nothing(result)
         self.assertEqual(result.missing_paths, ["src/phantom.py"])
@@ -225,294 +222,225 @@ class TestIngestionServiceRejection(unittest.TestCase):
         self.assertEqual(result.unexpected_paths, [])
 
 
+class TestProcessMessageWireContract(unittest.TestCase):
+    """process_message owns the flat {content, domain, prompt} contract."""
+
+    def setUp(self):
+        self.files, self.service = _service()
+
+    def test_missing_content_rejected(self):
+        with self.assertRaises(ValueError):
+            self.service.process_message({})
+
+    def test_non_dict_rejected(self):
+        with self.assertRaises(ValueError):
+            self.service.process_message("content")
+
+    def test_domain_without_prompt_rejected(self):
+        with self.assertRaises(ValueError):
+            self.service.process_message({
+                "content": "",
+                "domain": {"name": "d", "prompts": [], "resolvers": []},
+            })
+
+    def test_prompt_without_domain_rejected(self):
+        with self.assertRaises(ValueError):
+            self.service.process_message({
+                "content": "",
+                "prompt": {"name": "p", "render": {"resolvers": []}},
+            })
+
+    def test_content_alone_applies_without_entities(self):
+        raw = _envelope(
+            Create(["```python\nx = 1\n```"], path="src/brand_new.py"),
+        )
+        result = self.service.process_message(_request(raw))
+
+        self.assertEqual(result.created, ["src/brand_new.py"])
+        self.assertIsNone(result.domain)
+        self.assertIsNone(result.prompt)
+        self.assertIsNone(result.harness_reply)
+
+
 class TestIngestionServiceProseAdjacency(unittest.TestCase):
 
     def setUp(self):
-        self.files = MockDiskPort()
-        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
+        self.files, self.service = _service()
 
     def test_prose_adjacent_show_surfaces(self):
-        raw = _wrap('Some prose <show path="src/foo.py"/>')
-        result = self.service.apply_file_changes(raw)
+        raw = _envelope("Some prose ", Show(path="src/foo.py"))
+        result = self.service.process_message(_request(raw))
         self.assertEqual(result.expanded, ["src/foo.py"])
         self.assertEqual(result.parse_errors, [])
         self.assertEqual(result.created, [])
         self.assertEqual(result.deleted, [])
 
     def test_prose_adjacent_create_surfaces(self):
-        raw = _wrap("\n".join([
-            'Some prose <create path="src/foo.py">',
-            "x = 1",
-            _create_close("src/foo.py"),
-        ]))
-        result = self.service.apply_file_changes(raw)
+        raw = _envelope(
+            "Some prose ",
+            Create(["x = 1"], path="src/foo.py"),
+        )
+        result = self.service.process_message(_request(raw))
         self.assertEqual(result.created, ["src/foo.py"])
         self.assertEqual(result.parse_errors, [])
         self.assertEqual(result.expanded, [])
 
     def test_prose_adjacent_delete_surfaces(self):
         tokenized = "<PUD>/src/foo.py"
-        self.files = MockDiskPort(existing_paths={tokenized})
-        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
-        raw = _wrap('Some prose <delete path="src/foo.py"/>')
-        result = self.service.apply_file_changes(raw)
+        self.files, self.service = _service({tokenized: "existing-content"})
+
+        raw = _envelope("Some prose ", Delete(path="src/foo.py"))
+        result = self.service.process_message(_request(raw))
         self.assertEqual(result.deleted, ["src/foo.py"])
         self.assertEqual(result.parse_errors, [])
 
     def test_multiple_shows_on_one_line_surface(self):
-        raw = _wrap('<show path="a.py"/><show path="b.py"/>')
-        result = self.service.apply_file_changes(raw)
+        raw = _envelope(Show(path="a.py"), Show(path="b.py"))
+        result = self.service.process_message(_request(raw))
         self.assertEqual(result.expanded, ["a.py", "b.py"])
         self.assertEqual(result.parse_errors, [])
 
 
 class TestDocumentEditService(unittest.TestCase):
 
-    def _make_domain_prompt(self, file_obj):
-        filelist = e.Filelist(name="fl", files=[file_obj])
-        resolver = e.MultiDocResolver(anchor="docs", files=filelist)
-        prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
-        domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
-        return domain, prompt
-
     def test_happy_path(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "line1\nmarker\nold\nmarker\nend"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: "line1\nmarker\nold\nmarker\nend"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
-            "new content",
-            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEditSectioned(["new content"], name=BACKLOG_NAME, section="excerpt"),
+        )
+        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
-        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edits, [BACKLOG_NAME])
         self.assertEqual(result.document_edit_errors, [])
         self.assertEqual(result.created, [])
         self.assertEqual(result.updated, [])
         self.assertEqual(result.deleted, [])
-        self.assertEqual(files._contents[path], "line1\nmarker\nnew content\nmarker\nend")
-
-    def test_markers_remain(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "start\nmarker\nold\nmarker\nend"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
-
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
-            "new content",
-            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
-
-        self.assertEqual(result.document_edits, ["backlog.backlog"])
-        self.assertIn("marker", files._contents[path])
+        self.assertEqual(files._contents[BACKLOG_PATH], "line1\nmarker\nnew content\nmarker\nend")
 
     def test_discarded_tail_lines_preserved_in_head(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "a\nb\nc\nd"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: "a\nb\nc\nd"})
         spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None, section="tail")
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "tail"),
-            "new content",
-            _document_edit_sectioned_close("backlog.backlog", "tail"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEditSectioned(["new content"], name=BACKLOG_NAME, section="tail"),
+        )
+        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
-        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edits, [BACKLOG_NAME])
         self.assertEqual(result.document_edit_errors, [])
-        self.assertEqual(files._contents[path], "a\nb\nnew content\n")
+        self.assertEqual(files._contents[BACKLOG_PATH], "a\nb\nnew content\n")
 
     def test_empty_newcontent_allowed(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "line1\nmarker\nold\nmarker\nend"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: "line1\nmarker\nold\nmarker\nend"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
-            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEditSectioned([], name=BACKLOG_NAME, section="excerpt"),
+        )
+        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
-        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edits, [BACKLOG_NAME])
         self.assertEqual(result.document_edit_errors, [])
-        self.assertEqual(files._contents[path], "line1\nmarker\nmarker\nend")
-
-    def test_duplicate_isolated_pieces_no_longer_error(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "a\nb\nc\nd"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None, section="tail")
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
-
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "tail"),
-            "new content",
-            _document_edit_sectioned_close("backlog.backlog", "tail"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
-
-        self.assertEqual(result.document_edits, ["backlog.backlog"])
-        self.assertEqual(result.document_edit_errors, [])
+        self.assertEqual(files._contents[BACKLOG_PATH], "line1\nmarker\nmarker\nend")
 
     def test_no_truncation_spec_replaces_whole_file(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "line1\nline2\nline3"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-        file_obj = e.File(name="backlog.backlog", truncation_spec=None, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
+        files, service = _service({BACKLOG_PATH: "line1\nline2\nline3"})
 
-        raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
-            "new content",
-            _document_edit_close("backlog.backlog"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEdit(["new content"], name=BACKLOG_NAME),
+        )
+        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH)]))
 
-        self.assertEqual(result.document_edits, ["backlog.backlog"])
+        self.assertEqual(result.document_edits, [BACKLOG_NAME])
         self.assertEqual(result.document_edit_errors, [])
-        self.assertEqual(files._contents[path], "new content\n")
+        self.assertEqual(files._contents[BACKLOG_PATH], "new content\n")
 
-    def test_missing_target_errors(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "content"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+    def test_name_only_edit_reports_whole_document_target_error(self):
+        files, service = _service({BACKLOG_PATH: "content"})
         spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None, section="excerpt")
-        file_obj = e.File(name="other.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
-            "new content",
-            _document_edit_close("backlog.backlog"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEdit(["new content"], name=BACKLOG_NAME),
+        )
+        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
         self.assertEqual(result.document_edits, [])
         self.assertEqual(len(result.document_edit_errors), 1)
-        self.assertIn("no matching", result.document_edit_errors[0])
+        self.assertIn("no whole-document target", result.document_edit_errors[0])
+        self.assertIn("declares a truncation spec", result.document_edit_errors[0])
 
     def test_ambiguous_section_target_errors(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "content"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: "content"})
         spec_a = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="dup")
         spec_b = e.TruncationSpec(tail_lines=None, from_line=r"^c", up_to=r"^d", section="dup")
-        file_a = e.File(name="backlog.backlog", truncation_spec=spec_a, path=path)
-        file_b = e.File(name="backlog.backlog", truncation_spec=spec_b, path=path)
-        filelist = e.Filelist(name="fl", files=[file_a, file_b])
-        resolver = e.MultiDocResolver(anchor="docs", files=filelist)
-        prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
-        domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
 
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "dup"),
-            "new content",
-            _document_edit_sectioned_close("backlog.backlog", "dup"),
+        raw = _envelope(
+            DocumentEditSectioned(["new content"], name=BACKLOG_NAME, section="dup"),
+        )
+        result = service.process_message(_request(raw, [
+            _file_entry(BACKLOG_PATH, spec_a),
+            _file_entry(BACKLOG_PATH, spec_b),
         ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
         self.assertEqual(result.document_edits, [])
         self.assertEqual(len(result.document_edit_errors), 1)
         self.assertIn("ambiguous", result.document_edit_errors[0])
 
     def test_section_not_declared_errors(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "content"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: "content"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="history tail")
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "other"),
-            "new content",
-            _document_edit_sectioned_close("backlog.backlog", "other"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEditSectioned(["new content"], name=BACKLOG_NAME, section="other"),
+        )
+        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
         self.assertEqual(result.document_edits, [])
         self.assertEqual(len(result.document_edit_errors), 1)
         self.assertIn("section", result.document_edit_errors[0])
 
     def test_name_only_edit_without_whole_document_target_errors(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "content"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: "content"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="excerpt")
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
-            "new content",
-            _document_edit_close("backlog.backlog"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEdit(["new content"], name=BACKLOG_NAME),
+        )
+        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
         self.assertEqual(result.document_edits, [])
         self.assertEqual(len(result.document_edit_errors), 1)
 
     def test_two_disjoint_section_edits_to_one_file_apply(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
         content = "A\nm1\nx\nm1\nB\nm2\ny\nm2\nC"
-        files = ContentDiskPort({path: content})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: content})
         spec_one = e.TruncationSpec(tail_lines=None, from_line=r"^m1", up_to=r"^m1", section="one")
         spec_two = e.TruncationSpec(tail_lines=None, from_line=r"^m2", up_to=r"^m2", section="two")
-        file_one = e.File(name="backlog.backlog", truncation_spec=spec_one, path=path)
-        file_two = e.File(name="backlog.backlog", truncation_spec=spec_two, path=path)
-        filelist = e.Filelist(name="fl", files=[file_one, file_two])
-        resolver = e.MultiDocResolver(anchor="docs", files=filelist)
-        prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
-        domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
 
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "two"),
-            "Y",
-            _document_edit_sectioned_close("backlog.backlog", "two"),
-            _document_edit_sectioned_open("backlog.backlog", "one"),
-            "X",
-            _document_edit_sectioned_close("backlog.backlog", "one"),
+        raw = _envelope(
+            DocumentEditSectioned(["Y"], name=BACKLOG_NAME, section="two"),
+            DocumentEditSectioned(["X"], name=BACKLOG_NAME, section="one"),
+        )
+        result = service.process_message(_request(raw, [
+            _file_entry(BACKLOG_PATH, spec_one),
+            _file_entry(BACKLOG_PATH, spec_two),
         ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
 
         self.assertEqual(result.document_edit_errors, [])
-        self.assertEqual(sorted(result.document_edits), ["backlog.backlog", "backlog.backlog"])
-        self.assertEqual(files._contents[path], "A\nm1\nX\nm1\nB\nm2\nY\nm2\nC")
+        self.assertEqual(sorted(result.document_edits), [BACKLOG_NAME, BACKLOG_NAME])
+        self.assertEqual(files._contents[BACKLOG_PATH], "A\nm1\nX\nm1\nB\nm2\nY\nm2\nC")
 
     def test_same_section_twice_rejected_as_overlap(self):
-        path = "<PUD>/.clanker/progress-documentation/backlog.backlog"
-        files = ContentDiskPort({path: "A\nm\nx\nm\nC"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: "A\nm\nx\nm\nC"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^m", up_to=r"^m", section="excerpt")
-        file_obj = e.File(name="backlog.backlog", truncation_spec=spec, path=path)
-        domain, prompt = self._make_domain_prompt(file_obj)
 
-        raw = _wrap("\n".join([
-            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
-            "first",
-            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
-            _document_edit_sectioned_open("backlog.backlog", "excerpt"),
-            "second",
-            _document_edit_sectioned_close("backlog.backlog", "excerpt"),
-        ]))
-        result = service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEditSectioned(["first"], name=BACKLOG_NAME, section="excerpt"),
+            DocumentEditSectioned(["second"], name=BACKLOG_NAME, section="excerpt"),
+        )
+        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
         self.assertEqual(result.document_edits, [])
         self.assertTrue(len(result.document_edit_errors) >= 1)
@@ -520,15 +448,12 @@ class TestDocumentEditService(unittest.TestCase):
         self.assertEqual(files._writes, [])
 
     def test_no_domain_prompt_errors(self):
-        files = ContentDiskPort({"<PUD>/.clanker/progress-documentation/backlog.backlog": "content"})
-        service = IngestionServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+        files, service = _service({BACKLOG_PATH: "content"})
 
-        raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
-            "new content",
-            _document_edit_close("backlog.backlog"),
-        ]))
-        result = service.apply_file_changes(raw)
+        raw = _envelope(
+            DocumentEdit(["new content"], name=BACKLOG_NAME),
+        )
+        result = service.process_message(_request(raw))
 
         self.assertEqual(result.document_edits, [])
         self.assertEqual(len(result.document_edit_errors), 1)
@@ -536,93 +461,64 @@ class TestDocumentEditService(unittest.TestCase):
 
 
 class TestIngestionServiceContextRoundTrip(unittest.TestCase):
-    """Every return — accepted or rejected — hands back the domain and prompt it was given."""
+    """Every return — accepted or rejected — echoes the domain and prompt it was given."""
 
     def setUp(self):
-        self.files = MockDiskPort()
-        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
+        self.files, self.service = _service()
 
-    @staticmethod
-    def _ctx():
-        resolver = e.MultiDocResolver(anchor="docs", files=e.Filelist(name="fl", files=[]))
-        prompt = e.Prompt(name="p", render=e.Render(resolvers=[resolver], inherit_domain=False))
-        domain = e.Domain(name="d", prompts=[prompt], resolvers=[])
-        return domain, prompt
+    def _assert_echoed(self, result: d.IngestApplyResult) -> None:
+        self.assertIsNotNone(result.domain)
+        self.assertIsNotNone(result.prompt)
+        self.assertEqual(result.domain.name, "d")
+        self.assertEqual(result.prompt.name, "p")
+        self.assertEqual(result.prompt.expanded_paths, [])
 
     def test_parse_error_return_carries_context(self):
-        domain, prompt = self._ctx()
-        raw = _wrap("\n".join([
-            _create_open("src/foo.py"),
-            "```python",
-            "x = 1",
-            "```",
-        ]))
-        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            _unclosed(Create(["```python\nx = 1\n```"], path="src/foo.py")),
+        )
+        result = self.service.process_message(_request(raw, []))
 
         self.assertEqual(len(result.parse_errors), 1)
-        self.assertIs(result.domain, domain)
-        self.assertIs(result.prompt, prompt)
+        self._assert_echoed(result)
 
     def test_unexpected_path_return_carries_context(self):
         tokenized = "<PUD>/src/calculator.py"
-        self.files = MockDiskPort(existing_paths={tokenized})
-        self.service = IngestionServiceImpl(files=self.files, cfg_ingestor=StubConfigParserPort())
-        domain, prompt = self._ctx()
+        self.files, self.service = _service({tokenized: "existing-content"})
 
-        raw = _wrap("\n".join([
-            _create_open("src/calculator.py"),
-            "```python",
-            "def new_thing(): pass",
-            "```",
-            _create_close("src/calculator.py"),
-        ]))
-        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            Create(["```python\ndef new_thing(): pass\n```"], path="src/calculator.py"),
+        )
+        result = self.service.process_message(_request(raw, []))
 
         self.assertEqual(result.unexpected_paths, ["src/calculator.py"])
-        self.assertIs(result.domain, domain)
-        self.assertIs(result.prompt, prompt)
+        self._assert_echoed(result)
 
     def test_missing_path_return_carries_context(self):
-        domain, prompt = self._ctx()
-        raw = _wrap("\n".join([
-            _update_open("src/ghost.py"),
-            "```python",
-            "def ghost(): pass",
-            "```",
-            _update_close("src/ghost.py"),
-        ]))
-        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            Update(["```python\ndef ghost(): pass\n```"], path="src/ghost.py"),
+        )
+        result = self.service.process_message(_request(raw, []))
 
         self.assertEqual(result.missing_paths, ["src/ghost.py"])
-        self.assertIs(result.domain, domain)
-        self.assertIs(result.prompt, prompt)
+        self._assert_echoed(result)
 
     def test_document_edit_error_return_carries_context(self):
-        domain, prompt = self._ctx()
-        raw = _wrap("\n".join([
-            _document_edit_open("backlog.backlog"),
-            "new content",
-            _document_edit_close("backlog.backlog"),
-        ]))
-        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            DocumentEdit(["new content"], name=BACKLOG_NAME),
+        )
+        result = self.service.process_message(_request(raw, []))
 
         self.assertEqual(len(result.document_edit_errors), 1)
-        self.assertIs(result.domain, domain)
-        self.assertIs(result.prompt, prompt)
+        self._assert_echoed(result)
 
     def test_success_return_carries_context_without_harness_reply(self):
-        domain, prompt = self._ctx()
-        raw = _wrap("\n".join([
-            _create_open("src/brand_new.py"),
-            "```python",
-            "x = 1",
-            "```",
-            _create_close("src/brand_new.py"),
-        ]))
-        result = self.service.apply_file_changes(raw, domain=domain, prompt=prompt)
+        raw = _envelope(
+            Create(["```python\nx = 1\n```"], path="src/brand_new.py"),
+        )
+        result = self.service.process_message(_request(raw, []))
 
         self.assertEqual(result.created, ["src/brand_new.py"])
         self.assertEqual(result.document_edit_errors, [])
         self.assertIsNone(result.harness_reply)
-        self.assertIs(result.domain, domain)
-        self.assertIs(result.prompt, prompt)
+        self._assert_echoed(result)

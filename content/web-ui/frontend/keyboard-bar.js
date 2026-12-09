@@ -9,6 +9,8 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
 
 const boundKeys = new Set([...sharedDomKeys, ...pudDomKeys, ...promptKeys, 'Enter']);
 
+const DEFAULT_HEADER_STATUS = 'Domain → Prompt';
+
 function buildRow(label, keys) {
     const buttons = keys.map(key =>
         `<button type="button" class="kb-btn kb-inactive" data-key="${key}">
@@ -99,7 +101,7 @@ class KeyboardBar extends BaseComponent {
 
     boundProps = {
         collapsed: { initial: true },
-        headerStatus: { initial: 'Domain → Prompt' },
+        headerStatus: { initial: DEFAULT_HEADER_STATUS },
         previewLabel: { initial: '— → —' },
         rendered: { derive: this.#deriveRendered },
         glyph: { derive: this.#deriveGlyph },
@@ -229,24 +231,30 @@ class KeyboardBar extends BaseComponent {
 
     toggleExpanded() { this.setExpanded(!this.isExpanded()); }
 
-    async expandPaths(domain, prompt) {
-        if (!domain || !prompt) return;
+    async setSelected(data) {
+        if (!data) return;
 
-        this.#selectedDomain = domain;
-        this.#selectedPrompt = prompt;
+        this.#selectedDomain = data.domain ?? null;
+        this.#selectedPrompt = data.prompt ?? null;
 
-        const response = await apiClient.renderPrompt(domain, prompt);
+        // The selection has moved, so any in-flight preview is stale — clearing the
+        // trio and refreshing keeps a highlighted prompt button from surviving it.
+        this.#previewDomain = null;
+        this.#previewPrompt = null;
+        this.#previewRendered = null;
+        this.#refreshAllStates();
+        this.headerStatus = DEFAULT_HEADER_STATUS;
+
+        if (!this.#selectedDomain || !this.#selectedPrompt) return;
+
+        const response = await apiClient.renderPrompt(this.#selectedDomain, this.#selectedPrompt);
+        // #msgs seeds the next round; it is not display state.
         this.#msgs = [{ role: 'user', content: response.text }];
-
-        const lines = response.lines ?? 0;
-        const chars = response.chars ?? 0;
-        this.headerStatus =
-            `Prompt "${prompt.name}" of "${domain.name}" — ${lines} lines, ${chars} chars`;
     }
 
     #updateHeaderLabel() {
         if (!this.#selectedDomain) {
-            this.headerStatus = 'Domain → Prompt';
+            this.headerStatus = DEFAULT_HEADER_STATUS;
         } else if (!this.#selectedPrompt) {
             this.headerStatus = `${this.#selectedDomain.name} → ?`;
         } else {

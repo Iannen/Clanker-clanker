@@ -57,21 +57,17 @@ class ClankController:
 
     @POST("/api/ingest")
     def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
+        # The controller reads no body keys and inspects no result field: the wire
+        # contract belongs to ingestion, the reply and the ledger belong to render.
+        # Every business outcome is a 200; only a genuine backend failure is a 500,
+        # and a 500 is terminal for the frontend round loop.
         try:
-            content = body["content"]
-            domain = None
-            prompt = None
-            if body.get("domain") is not None and body.get("prompt") is not None:
-                domain, prompt = self.ingestion.deserialize_domain_prompt({"domain": body["domain"], "prompt": body["prompt"]})
-            result = self.ingestion.apply_file_changes(content, domain=domain, prompt=prompt)
-        except ValueError as ex:
-            return (400, "text/plain", str(ex))
+            res = self.ingestion.process_message(body)
+            res = self.prompt_service.generate_harness_reply(res)
         except Exception as ex:
             return (500, "text/plain", f"Ingest failed: {ex}")
 
-        has_errors = bool(result.missing_paths or result.unexpected_paths or result.parse_errors or result.document_edit_errors)
-        status = 400 if has_errors else 200
-        return (status, "application/json", asdict(result))
+        return (200, "application/json", asdict(res))
 
     @POST("/v1/chat/completions")
     @POST("/api/mode/desktop")
