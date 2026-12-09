@@ -17,4 +17,5 @@ ParseResult([
         ], name="{{doc name}}", section="{{section name}}"),
     ], num_calls="2"),
     "Always include attributes in closing tag as the example demonstrates",
+    "Always enumerate tool calls in the attribute of the wrapping envelope"
 ])

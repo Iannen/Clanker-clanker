@@ -14,8 +14,9 @@ prompts:
     render:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
-              {name: backlog.backlog, from_line: 'I. Under development', up_to: 'II. Slated for implementation', section: Under development},
-              {name: backlog.backlog, from_line: 'II. Slated for implementation', up_to: 'III. Implemented', section: Slated for implementation},
+              {name: backlog.backlog, from_line: 'I. Scratchpad', up_to: 'II. Refinements', section: I. Scratchpad},
+              {name: backlog.backlog, from_line: 'II. Refinements', up_to: 'III. Slated for implementation', section: II. Refinements},
+              {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation},
               backlog.output-template]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [plan-mode.mode_instruction]}
 
@@ -24,14 +25,14 @@ prompts:
       resolvers:
         - { anchor: repository, type: multi-document-retrieval, files: [code-generation.output-template]} 
         - { anchor: project documentation, type: multi-document-retrieval, files: [
-              {name: backlog.backlog, from_line: 'II. Slated for implementation', up_to: 'III. Implemented', section: Slated for implementation}]}
+              {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation}]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [do-mode.mode_instruction]} 
   review:
     render:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
-              {name: backlog.backlog, from_line: 'II. Slated for implementation', up_to: 'III. Implemented', section: Slated for implementation},
-              {name: backlog.backlog, from_line: 'III. Implemented', section: Implemented},
+              {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation},
+              {name: backlog.backlog, from_line: 'IIII. Implemented', section: IIII. Implemented},
               backlog.output-template]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [review-mode.mode_instruction]} 
   document:
@@ -39,6 +40,7 @@ prompts:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
               {name: project-history.history, tail_lines: 16, section: 'history tail'},
+              {name: backlog.backlog, from_line: 'IIII. Implemented', section: IIII. Implemented},
               history-output-instructions.output_instruction]}
         - {anchor: session instructions, type: multi-document-retrieval, files: [doc-management-mode.mode_instruction]}
 

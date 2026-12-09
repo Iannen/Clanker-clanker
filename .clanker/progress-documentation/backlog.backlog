@@ -1,6 +1,6 @@
-I. Thoughdump
+I. Scratchpad
 
-4. Git / repo-embedded PR-inspired workflow (aspirational)
+4. Git / repo-embedded PR-inspired workflow
    - Combine "integrate git ops" with a clanker-native PR-inspired concept:
      repo-local requests, not GitHub/API-backed PRs.
    - What to consider:
@@ -12,7 +12,7 @@ I. Thoughdump
      - Boundary: local review/merge gate vs actual git commits/branch flow
      - Git integration: commits, branches, status, history — how much stays clanker-native
 
-7. Promptable/persisted backlog items (aspirational)
+7. Promptable/persisted backlog items 
    - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
    - What to consider:
      - Persistence: one-file-per-backlog (or one-file-per-item) vs registry/state files
@@ -34,16 +34,11 @@ I. Thoughdump
    - Remove the backend's reliance on cwd; the PUD path is supplied by the client, not inferred from working directory
 
 
-II. The wishlist
 
 - polystrata provider
 - assistantmsg content unfuck
 - frontend tokenmeter on relevant content bearing elements, instead of charcounter
 
-III. Items under development
-
-III. Bugs under investigation:
- 
  - backend dont send PP data -> phased footer info collapses untill streaming is done.
 
 
@@ -57,106 +52,6 @@ toolcall replies: full suite, meaningfull replies
 3. dead asset cleanup: delete files not used
 
 
-I. Under development
-II. Slated for implementation
-III. Implemented
-1. work on configs & config template: prune dead declarations, align template to viable minimal config
-    [x] '.clanker/config.yaml': cruft cleared out — old_tui and web_clank_essentials removed
-        - `pud_filesets.old_tui` and `pud_domains.old_tui` deleted; `web-clank` stands as the sole pud domain
-        - `pud_filesets.web_clank_essentials` deleted; no resolver referenced it, so removal is inert
-        - `pud_filesets.nothing` deleted together with the `content_fileset: ¤ nothing` key it served — the `web-clank` repo-content resolver now declares `meta_fileset` only
-        - `excludes: [content/a__old_tui]` deliberately retained: the directory is still on disk, so the exclusion stays load-bearing until item 3's sweep removes it
-    [x] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': cruft cleared out — filelists and manifest-analysis removed
-        - `filelists.plan_mode`, `filelists.do_mode`, `filelists.doc_migration_mode` deleted; each prompt's resolvers now carry that composition directly
-        - `backlog_excerpt` retained as the sole remaining filelist — both config and every shared domain resolve it
-        - `shared_domains.manifest-analysis` deleted
-        - still unreferenced, not yet removed: `pud_filesets.empty`, `shared_filesets.clanker-shared-assets`; `presentation` domain remains inert
-    [x] 'content/a_lib/templates/config.template': rewrite as minimal viable config — resolvable from fragments alone
-        - `anchor: repo_content` -> `anchor: repository`: repairs a live `CorruptClanker` from `_assemble_render`, since `prompt.layout` declares only general instructions / repository / project documentation / session instructions
-        - add a `project documentation` resolver on `¤ backlog_excerpt`: without it `_resolve_document_edit` cannot match `backlog.backlog`, so backlog edits fail with "no matching MultiDocResolver file"
-        - inline prompt bodies replaced by `- ¤ plan` / `- ¤ implement` / `- ¤ document`; settles the dangling `¤ plan_mode` / `¤ do_mode` / `¤ doc_migration_mode` lookups left by the filelists deletion, and renames `impl` -> `implement`, `drain` -> `document`
-        - drop the template's own `pud_filesets` block: `¤ content-dir` and `¤ backlog_excerpt` resolve cross-config from `shared_cfg.yaml`, and `build_ordered_parsers` parses filesets ahead of resolvers so ordering is safe
-        - add no `shared_domains` — fragments supply those; boot scope is a separate question
-        - `system` block left as the echo placeholders
-    [x] 'content/a_lib/shared-assets/config-fragments/system_cfg.yaml' deliberately untouched: its role in the post-tui app is unsettled — key rows duplicate the hardcoded sets in `keyboard-bar.js` and one key row per domain is now surplus
-
-2. Harness reply messages start collapsed by default
-    [x] 'content/web-ui/frontend/clanker-app.js': Set open=false on the user-message built from data.harness_reply in #generateResponse, assigned alongside content and before addMessages inserts it
-        - relies on BaseComponent #initBindings adopting own props set pre-connectedCallback as initial; user-message.js spec.initial stays as-is
-        - no provenance labelling, no change to assistant-message.js messageContentExpand
-
-3. frontend scroll lock: activation moves to input-box-only, from two sites
-    [x] 'content/web-ui/frontend/messages-box.js': remove every non-input-box activation path and default the lock off
-        - delete the `setScrollLocked(true)` closing `addMessages()`; replace with `scrollIfLocked()` (no state mutation) so an engaged send still tracks the appended user/assistant pair
-        - delete `#handleScroll` and its `scroll` listener — bottom-detection re-engagement is gone, leaving no activation path outside input-box
-        - flip `#scrollLocked` initial to false
-        - resolve the optional-argument toggle in `setScrollLocked()`; expose an explicit engage so no caller can toggle implicitly
-        - decouple engaging the state from `scrollToBottom()` — a keypress must not yank the view to the bottom
-        - leave the `wheel` and `focusin` release handlers untouched ("kinda like now")
-    [x] 'content/web-ui/frontend/input-box.js': dispatch an engage-scroll-lock event from two sites
-        - bare-Escape branch (no ctrl/alt/meta) emits engage rather than toggle, replacing the current `toggle-scroll-lock` dispatch
-        - `#dispatchSubmit`, after the `#halted` and empty-prompt guards, beside the existing `submit` dispatch — one site covers Enter and the Send button
-    [x] 'content/web-ui/frontend/clanker-app.js': retarget the listener
-        - `toggle-scroll-lock` handler becomes an engage call on `messagesBox`, no-arg toggle removed
-        - `addMessages`-driven activation needs no change here; harness-reply iterations in `#generateResponse` inherit the new behaviour with no edit
-
-3. Document sections: full round-trip — schema, outbound addressing, and disjoint-region application
-    [x] 'content/backend/core/core/entities.py': Add `section` to `TruncationSpec` and section support to the doc tag
-        - `section: str` non-nullable, no default, alongside `tail_lines`/`from_line`/`up_to`. Optionality lives one level up: `File.truncation_spec` stays `None` for whole-document files; any `File` with a spec carries a section.
-        - Must be a declared dataclass field — `ParserCtx` reads `data.get(raw_field.name)` over `fields(entity_cls)`, so an undeclared YAML key is invisible to the `asdict` → deserialize round-trip.
-        - No field-ordering hazard: every existing `TruncationSpec` field is undefaulted.
-        - `Delims.FILELIST_BLOCK` is a two-slot format string; the section attribute needs assembly or a second constant. Rule: spec present → emit `section="..."`; absent → omit the attribute entirely.
-        - Accept that a required atomic field with no registered parser raises `Exception("No parse class registered for str")` if omitted. That path is unreachable in practice because both specs are migrated in this change. Do not "fix" the parser to report it — pre-existing weakness, separate concern.
-    [x] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': Declare `section` on both trunc specs
-        - `backlog_excerpt` (`from_line`/`up_to`) and `project-history.history` (`tail_lines: 16`) — two specs, not one. Both break at boot if missed.
-        - `.clanker/config.yaml` needs no edit: `¤` references are opaque lookup keys (`data[1:].lstrip()`) and cannot carry attributes, so the definition site is the only place. References also share the same entity instances, so per-reference override is impossible in principle.
-        - `FileParser.preprocess` passes the remainder through as `truncation_spec`, so `section` lands inside the spec wherever it appears in the YAML.
-    [x] 'content/backend/render_pipeline/render_service.py': Emit the section attribute in the enveloping tag
-        - `_res_multi_doc` builds one `<doc>` fragment per `File` and joins by anchor — no dedup exists and none is needed. Same name under multiple sections renders as its own block.
-        - Section attribute is omitted when `truncation_spec is None`; this is the only outbound change.
-    [x] 'content/backend/asset_ingestion/assistant_message_parser.py': Accept `section` on document edits
-        - `DocumentEdit` gains a `$section` slot. Open/close matching is free — `end_tag` already compares `open_slots` against the close's values.
-        - Two classes in `transitions`: `match_pattern` joins literal parts with a fixed capture and has no optional-literal support, so sectioned and section-less forms cannot be one class.
-        - Gather both classes and concatenate — `tree.get(mod.DocumentEdit)` finds only one.
-        - Add the sectioned class to `PromptContentShaper._TEMPLATE_NAMES`; `_evaluate_template` evals templates against that binding, and a missing name silently reverts to raw content.
-    [x] 'content/backend/render_pipeline/content_shaper.py': Add an apply-side geometry method
-        - New method returning offsets, strict about unfound bounds. `split` stays as-is for the render path.
-        - Do NOT make `split` strict: `test_invalid_regex_treated_as_no_match` and `test_negative_tail_lines_treated_as_no_truncation` assert leniency, and a raising render path turns a config typo into a boot failure via the unhandled `_res_multi_doc`.
-        - Offsets derive from marker line indices, never back-solved from block strings: `split` prepends `"**truncated**\n"` to `middle` and joins each block with a trailing newline, so blocks do not reassemble byte-exactly. `test_discarded_tail_lines_preserved_in_head` shows the marker present in the returned middle and absent from the file.
-        - Reuse `_find_match_idx`; do not duplicate marker finding.
-        - Strictness distinguishes bound-is-`None` (nothing to find) from bound-given-and-not-found (error). `split` currently degrades the latter to whole-file replacement.
-        - Also reject a spec where every bound is `None` — it splits to whole-document and silently wipes the file, and strictness as framed does not reach it.
-    [x] 'content/backend/asset_ingestion/ingestion_service.py': Section-aware resolution and two-phase disjoint application
-        - Resolution: name-only requires ≥1 `File` with `truncation_spec is None`, take first; name+section requires exactly one `File` with that name *and* section.
-        - Distinct internal messages for section-supplied-but-no-spec / spec-present-but-different-section / name-unknown. These are log-only — errors do not reach the model, so nothing routes on them.
-        - Group edits by name. `FilelistValidator2._resolve_and_collect_collisions` resolves filename→path globally and warns on collision, so name grouping and path grouping are the same partition.
-        - Phase 1, per target file: read once, compute every region as half-open `[start, end)`, reject any pairwise overlap. Same-section-twice falls out as span identity. A whole-document edit spans `[0, len(raw))` and therefore overlaps any sectioned edit on the same file — free rejection.
-        - Phase 2: `temp` = the original content, sort by `start` offset ascending, splice `temp[:start] + newcontent + temp[end:]`, carry growth (`len(newcontent) - (end - start)`, including the trailing newline the current code appends) into the offset accumulator.
-        - Do NOT re-split against mutated `temp` in phase 2 — the validated geometry must be the written geometry. Re-searching lets prior insertions match a later edit's boundary pattern, and `_find_match_idx` is `pattern.search` with first-match-wins, so the region is replaced from the wrong offset. Disjointness is what makes carried offsets exact.
-        - Gate before any write, preserving `_assert_all_or_nothing`: any error ⇒ all happy lists empty.
-        - This absorbs the composition item. Carried offsets make order irrelevant within a file, so the clobber is not constructible rather than detected. No existing test covers two edits to one file.
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/backlog.output-template': Teach both edit forms and boundary exclusivity
-        - Show a whole-document edit with no section attribute and a section-targeted edit with one.
-        - State that a section edit reproduces the *whole* slice, not a delta.
-        - State that the slice excludes its boundary lines — markers are not reproduced. Already the code's behavior (`test_happy_path`, `test_markers_remain` assert both marker lines survive); unaddressed, duplicates accumulate across turns and phase 1 matches the wrong marker next time.
-    [x] 'content/test/render/render_contentshaper_tests.py' and 'content/test/ingestion/code_ingestion_service_tests.py': Align tests to the new regime
-        - ~20 `TruncationSpec(...)` call sites need `section=` — mechanical cost of the required-field decision.
-        - `_document_edit_open/close` helpers need sectioned variants; `_ENVELOPE_TAG_RE` matches on leading `<`, so a same-tag second class needs no change there.
-        - `test_ambiguous_target_errors` contradicts "several name-only matches is fine, pick first" — rewrite as a section-scoped ambiguity case with two distinct `File` objects, or delete it.
-        - Preserve asserted substrings `"no matching"`, `"ambiguous"`, `"no domain/prompt context"` or update those three tests.
-
-4. Sectioned write addressing: implementation landed, its tests did not follow it — 7 failures, all test-side, no source change required
-    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Migrate the five name-only tests onto the sectioned form
-        - `test_happy_path`, `test_markers_remain`, `test_discarded_tail_lines_preserved_in_head`, `test_empty_newcontent_allowed`, `test_duplicate_isolated_pieces_no_longer_error` each declare a `File` with a non-`None` `truncation_spec` and then edit with `_document_edit_open`. Strict resolution requires a spec-less target for name-only, so `_resolve_document_edit` errors and the all-or-nothing gate empties `document_edits` — hence `[] != ['backlog.backlog']`.
-        - Switch each to `_document_edit_sectioned_open/_close`, passing the section its own spec declares, in test order: `"excerpt"`, `"excerpt"`, `"tail"`, `"excerpt"`, `"tail"`.
-        - All five asserted content strings are already correct — the sectioned regions reproduce them byte-exactly. Change call form only; do not touch the expectations.
-        - Do NOT relax resolution into a lenient name-only fallback to make these pass. `test_name_only_edit_without_whole_document_target_errors` would still pass under a fallback — its `from_line: ^a` is unfound in `"content"`, so the fallback path errors on geometry too — so it discriminates nothing and is not evidence for leniency.
-    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Correct the disjoint-pair expectation
-        - `test_two_disjoint_section_edits_to_one_file_apply` expects `"A\nm1\nX\nm1\nB\nm2\nY\nm2\nC"`; the produced `"A\nm1\nX\nm1\nB\nm2\nY\nm2\nC"` is correct. Section `one` is `[5,7)` = `"x\n"`, section `two` is `[15,17)` = `"y\n"` — both exclude their markers, and the first splice is length-neutral so `two` carries unshifted.
-        - The expected string drops a marker line, which is the exact failure mode the regime exists to prevent. Fix the expectation, not the splicer.
-    [x] 'content/test/render/render_contentshaper_tests.py': Align the region-newline assertion with its sibling
-        - `test_section_offsets_between_markers` asserts `"c"`; the region is `[4,6)` = `"c\n"`. `test_section_offsets_excludes_boundary_lines` already pins the trailing newline (`"b\nc\n"`) and passes — this is the lone test asserting exclusion.
-        - Newline inclusion is load-bearing: `test_empty_newcontent_allowed` needs the region to own the previous terminator or empty content leaves a stray blank line, and non-empty content depends on phase 2 appending `"\n"`.
-    [x] Same two files: two assertions are vacuous or order-dependent — repair while in these files
-        - `assertNotIn("a", content[start:end])` in `test_section_offsets_excludes_boundary_lines` passes only because `"b\nc\n"` happens to contain no `a`. It asserts nothing about boundary exclusion; replace with an assertion on the region's first and last characters.
-        - `test_same_section_twice_rejected_as_overlap` indexes `document_edit_errors[0]` for `"overlap"` while the pairwise loop may append several messages. Assert against the joined list rather than position zero.
+II. Refinements
+III. Slated for implementation
+IIII. Implemented
