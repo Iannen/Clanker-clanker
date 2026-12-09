@@ -10,12 +10,27 @@ pud_filesets:
     excludes:
       - content/a__old_tui
 
+  test: 
+    includes:
+      - .clanker/config.yaml
+
 pud_domains:
-  web-clank:
+  test:
     resolvers:
-      - { anchor: repository, type: repo-content, meta_fileset: ¤ web_clank }
-      - { anchor: project documentation, type: multi-document-retrieval, files: ¤ planner }
+      - { anchor: repository, type: repo-content, meta_fileset: ¤ test }
+      - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]}
     prompts:
       - ¤ plan
       - ¤ implement
+      - ¤ review
+      - ¤ document
+
+  web-clank:
+    resolvers:
+      - { anchor: repository, type: repo-content, meta_fileset: ¤ web_clank }
+      - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]}
+    prompts:
+      - ¤ plan
+      - ¤ implement
+      - ¤ review
       - ¤ document

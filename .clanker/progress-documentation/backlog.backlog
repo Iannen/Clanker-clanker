@@ -56,21 +56,10 @@ toolcall replies: full suite, meaningfull replies
 
 3. dead asset cleanup: delete files not used
 
-Backlog tail, Selected item/items:
-Backlog tail end
-testarea_1
-testarea_1 end
-testarea_2
-testarea_2 end
-
 
 I. Under development
-
-
 II. Slated for implementation
-
 III. Implemented
-
 1. work on configs & config template: prune dead declarations, align template to viable minimal config
     [x] '.clanker/config.yaml': cruft cleared out — old_tui and web_clank_essentials removed
         - `pud_filesets.old_tui` and `pud_domains.old_tui` deleted; `web-clank` stands as the sole pud domain

@@ -119,7 +119,7 @@ class PromptServiceImpl(d.PromptService):
             except UnicodeDecodeError:
                 pass
 
-        return {resolver.anchor: "\n\n".join(blocks)}
+        return {resolver.anchor: "\n".join(blocks)}
 
     @staticmethod
     def _format_full_file(path: str, content: str) -> str:

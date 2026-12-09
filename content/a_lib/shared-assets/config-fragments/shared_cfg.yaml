@@ -9,40 +9,38 @@ pud_filesets:
 shared_filesets:
   clanker-shared-assets: {includes: [content/a_lib/shared-assets]}
 
-filelists:
-  backlog_excerpt: [
-    {name: backlog.backlog, from_line: 'Backlog tail, Selected item/items:', up_to: 'Backlog tail end', section: backlog_excerpt},
-    {name: backlog.backlog, from_line: 'testarea_1', up_to: 'testarea_1 end', section: testarea_1},
-    {name: backlog.backlog, from_line: 'testarea_2', up_to: 'testarea_2 end', section: testarea_2}]
-
-  planner: [
-    {name: backlog.backlog, from_line: 'I. Under development', up_to: 'II. Slated for implementation', section: Under development},
-    {name: backlog.backlog, from_line: 'II. Slated for implementation', up_to: 'III. Implemented', section: Slated for implementation},
-    {name: backlog.backlog, from_line: 'III. Implemented', section: Implemented}]
-
 prompts:
   plan: 
     render:
       resolvers:
-        - { anchor: project documentation, type: multi-document-retrieval, files: [backlog.output-template]}
-        - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]}
+        - { anchor: project documentation, type: multi-document-retrieval, files: [
+              {name: backlog.backlog, from_line: 'I. Under development', up_to: 'II. Slated for implementation', section: Under development},
+              {name: backlog.backlog, from_line: 'II. Slated for implementation', up_to: 'III. Implemented', section: Slated for implementation},
+              backlog.output-template]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [plan-mode.mode_instruction]}
+
   implement:
     render:
       resolvers:
         - { anchor: repository, type: multi-document-retrieval, files: [code-generation.output-template]} 
-        - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]} 
+        - { anchor: project documentation, type: multi-document-retrieval, files: [
+              {name: backlog.backlog, from_line: 'II. Slated for implementation', up_to: 'III. Implemented', section: Slated for implementation}]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [do-mode.mode_instruction]} 
+  review:
+    render:
+      resolvers:
+        - { anchor: project documentation, type: multi-document-retrieval, files: [
+              {name: backlog.backlog, from_line: 'II. Slated for implementation', up_to: 'III. Implemented', section: Slated for implementation},
+              {name: backlog.backlog, from_line: 'III. Implemented', section: Implemented},
+              backlog.output-template]}
+        - { anchor: session instructions, type: multi-document-retrieval, files: [review-mode.mode_instruction]} 
   document:
     render:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
               {name: project-history.history, tail_lines: 16, section: 'history tail'},
-              history-output-instructions.output_instruction
-            ]}
-        - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]} 
+              history-output-instructions.output_instruction]}
         - {anchor: session instructions, type: multi-document-retrieval, files: [doc-management-mode.mode_instruction]}
-
 
 shared_domains:
     config-dev:
@@ -54,47 +52,3 @@ shared_domains:
           render:
             resolvers:
               - { anchor: session instructions, type: multi-document-retrieval, files: [config-development.mode_instruction, config-style.doctrine] }
-
-    readme:
-      resolvers:
-        - { anchor: repository, type: repo-content, includes: [README.md] } 
-      prompts:
-        - name: structure
-          render:
-            resolvers:
-              - { anchor: project documentation, type: multi-document-retrieval, files: [readme.structure_spec] }
-              - { anchor: session instructions, type: multi-document-retrieval, files: [readme_structure.mode_instruction] }
-        - name: content 
-          render:
-            resolvers:
-              - { anchor: project documentation, type: multi-document-retrieval, files: [readme_messaging.intent] }
-              - { anchor: session instructions, type: multi-document-retrieval, files: [readme_content.mode_instruction] }
-
-    north-star:
-      resolvers:
-        - { anchor: project documentation, type: multi-document-retrieval, files: [north-star.cdoc, backlog.backlog] }
-      prompts:
-        - name: core
-          render:
-            resolvers:
-              - { anchor: session instructions, type: multi-document-retrieval, files: [north-star-mode.mode_instruction] }
-              - { anchor: repository, type: repo-content, content_fileset: ¤ content-dir }
-
-    debloat:
-      resolvers:
-        - { anchor: project documentation, type: multi-document-retrieval, files: [domain-debloat.md] }
-      prompts:
-        - name: debloat
-          render:
-            resolvers:
-              - { anchor: session instructions, type: multi-document-retrieval, files: [debloat-instructions.md] }
-              - { anchor: repository, type: repo-content, content_fileset: ¤ content-dir }
-
-    presentation:
-      resolvers:
-        - { anchor: project documentation, type: multi-document-retrieval, files: [] }
-      prompts:
-        - name: debloat
-          render:
-            resolvers:
-              - { anchor: repository, type: repo-content, content_fileset: ¤ presentation }
