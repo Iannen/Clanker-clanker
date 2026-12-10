@@ -14,6 +14,16 @@ class MessagesBox extends BaseComponent {
     html = html;
     className = className;
 
+    scrollLock = false;
+
+    drawCallbacks = [
+        () => {
+            if (this.scrollLock) {
+                this.scrollTop = this.scrollHeight;
+            }
+        }
+    ];
+
     boundProps = {
         welcomeHidden: {
             initial: false,
@@ -74,21 +84,16 @@ class MessagesBox extends BaseComponent {
         }
     };
 
-    #handleUnlockScroll = () => {
-        this.setScrollLocked(false);
-    };
-
     listeners = [
         { target: 'self', event: 'keydown', handler: this.#handleKeydown },
         { target: 'self', event: 'focusout', handler: this.#handleFocusout },
-        { target: 'self', event: 'focusin', handler: this.#handleUnlockScroll },
-        { target: 'self', event: 'wheel', handler: this.#handleUnlockScroll },
-        { target: 'self', event: 'message-updated', handler: () => this.scrollIfLocked() },
+        { target: 'self', event: 'focusin', handler: () => { this.scrollLock = false; } },
+        { target: 'self', event: 'wheel', handler: () => { this.scrollLock = false; } },
+        { target: 'self', event: 'message-updated', handler: () => this.schedulePatch() },
     ];
 
     #messages = [];
     #selectedMsg = null;
-    #scrollLocked = false;
 
     hasMessages() { return this.#messages.length > 0; }
 
@@ -129,18 +134,6 @@ class MessagesBox extends BaseComponent {
         return true;
     }
 
-    setScrollLocked(locked) {
-        this.#scrollLocked = locked;
-    }
-
-    engageScrollLock() {
-        this.#scrollLocked = true;
-    }
-
-    scrollIfLocked() {
-        if (this.#scrollLocked) this.scrollToBottom();
-    }
-
     addMessages(userMsg, assistantMsg) {
         this.welcomeHidden = true;
 
@@ -155,7 +148,7 @@ class MessagesBox extends BaseComponent {
         this.#selectedMsg = assistantMsg;
         assistantMsg.setSelected(true);
 
-        this.scrollIfLocked();
+        this.schedulePatch();
     }
 
     scrollToBottom() { this.scrollTop = this.scrollHeight; }

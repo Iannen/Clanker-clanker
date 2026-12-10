@@ -78,7 +78,7 @@ class ClankerApp extends BaseComponent {
             this.toast.show('📋 Prompt copied to clipboard');
         } },
         { target: 'self', event: 'engage-scroll-lock', handler: () => {
-            this.messagesBox.engageScrollLock();
+            this.messagesBox.scrollLock = true;
         } },
         { target: 'messagesBox', event: 'focus-input', handler: () => {
             this.inputBox.focus();

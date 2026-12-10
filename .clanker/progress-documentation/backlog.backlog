@@ -15,6 +15,18 @@
 I. Scratchpad
 # landing zone
 
+```
+ChatGPT thoughtdump:
+- InputBox.#halted → rename to public disabled; delete setDisabled(). (this must remain so that user can input text while msgs stream, but not send new msg)
+- KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
+```
+
+
+- add grep tool:
+  - `<grep_tool cmd="short grep example"/>`
+  - restrict output, return warning if too large
+  - constrain on meta files only
+
 - git related tool calls
 - give implement prompt access to test tool
 
@@ -25,6 +37,10 @@ I. Scratchpad
   - and then 200 from controller
 
 - documents (like the backlog sections) might be given a static meta-tag representation with `<show>` tool call functionality so they can be lazily loaded instead of pre-delivered
+
+- modernize keyboard-bar DOM manipulation
+  - `#refreshAllStates()` manually toggles CSS classes instead of using `boundProps`
+  - migrate to reactive state for consistency across frontend components
 
 # low value
 
@@ -80,12 +96,29 @@ II. Refinements
     - shrinks the collision surface per context — a mode that cannot emit removal cannot be talked into a phantom removal
     - couples the parser to prompt context, which it currently is not
   - repository collision scan
-    - run the real parser over repository content; report every file it reads as containing a call or a parse error
-    - assert call nodes and parse errors separately — one is silent application, the other a refused message, and they need different responses
-    - a pattern-match grep was considered and rejected: it fires on documentation that is deliberately call-shaped, and the exemption list rots until the check is ignored
+    - run the real parser over repository files; report every file which has non-empty parseresult
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
+3. UI Performance: Defer DOM projections and scroll logic to next frame
+  Refactor the reactive system to batch DOM updates and scroll events into the browser's paint cycle.
+    [ ] 'content/web-ui/frontend/base-component.js': Implement frame-deferred patching and draw callbacks.
+        - Add a `schedulePatch()` method that uses `requestAnimationFrame` with a boolean guard to prevent redundant scheduling.
+        - Update the `boundProps` setter logic to call `schedulePatch()` instead of `#patchBindings()` directly.
+        - The `#patchBindings()` call at the end of `#initBindings()` remains synchronous — initialization is not deferred.
+        - Add a `drawCallbacks` property (default empty array) to the `BaseComponent` class.
+        - Inside the `schedulePatch` frame callback: execute `#patchBindings()` first, then iterate through and execute all functions in `drawCallbacks`.
+    [ ] 'content/web-ui/frontend/messages-box.js': Transition to declarative scroll locking.
+        - Add a public `scrollLock = false` property.
+        - Remove the `#scrollLocked` private field.
+        - Define a `drawCallbacks` list containing a lambda that checks `scrollLock` and, if true, sets `this.scrollTop = this.scrollHeight`.
+        - Replace the existing `message-updated` listener (currently calling `this.scrollIfLocked()`) with one that calls `this.schedulePatch()`.
+        - Remove `scrollIfLocked()`, `engageScrollLock()`, and `setScrollLocked()` methods.
+        - Update `addMessages()` to call `this.schedulePatch()` instead of `this.scrollIfLocked()`.
+        - Remove `#handleUnlockScroll` method.
+        - Update `focusin` and `wheel` listeners to inline `this.scrollLock = false` assignment.
+    [ ] 'content/web-ui/frontend/clanker-app.js': Update lock activation logic.
+        - Update the `engage-scroll-lock` event listener to directly set `this.messagesBox.scrollLock = true`.
 IIII. Implemented
 3. Test tool call
    [Llm emits <run_tests/> to trigger the configured test command; output returns as harness reply]
