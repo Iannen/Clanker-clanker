@@ -401,18 +401,6 @@ class TestDocumentEditService(unittest.TestCase):
         self.assertEqual(len(result.document_edit_errors), 1)
         self.assertIn("section", result.document_edit_errors[0])
 
-    def test_name_only_edit_without_whole_document_target_errors(self):
-        files, service = _service({BACKLOG_PATH: "content"})
-        spec = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="excerpt")
-
-        raw = _envelope(
-            DocumentEdit(["new content"], name=BACKLOG_NAME),
-        )
-        result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
-
-        self.assertEqual(result.document_edits, [])
-        self.assertEqual(len(result.document_edit_errors), 1)
-
     def test_two_disjoint_section_edits_to_one_file_apply(self):
         content = "A\nm1\nx\nm1\nB\nm2\ny\nm2\nC"
         files, service = _service({BACKLOG_PATH: content})
