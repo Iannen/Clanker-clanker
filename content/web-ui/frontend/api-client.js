@@ -69,7 +69,7 @@ export class ApiClient {
         return this.#post(paths[mode], {}, 'mode');
     }
 
-    async streamChatCompletion({ messages, max_tokens, onToken, onReasoning, onPrefill, onTimings } = {}) {
+    async streamChatCompletion({ messages, max_tokens, onContent, onReasoning, onPrefill, onPerformanceTimings } = {}) {
         const response = await fetch('/v1/chat/completions', {
             method: 'POST',
             headers: {
@@ -132,7 +132,7 @@ export class ApiClient {
                 const token = toDeltaString(delta.content);
 
                 if (token) {
-                    onToken(token);
+                    onContent(token);
                 }
             } catch {}
         };
@@ -156,7 +156,7 @@ export class ApiClient {
 
         if (buffer) processLine(buffer);
 
-        if (timings) onTimings(timings);
+        if (timings) onPerformanceTimings(timings);
     }
 }
 

@@ -16,7 +16,7 @@ I. Scratchpad
 # landing zone
 
 - git related tool calls
-- rename '.clanker/config.yaml' to '.clanker/pud_config.yaml'
+- give implement prompt access to test tool
 
 - new service, to handle tool calls
   - ingestion becomes responsible for converting domain and prompt json to entities, assitantmsg to parseresult
@@ -48,8 +48,6 @@ Test tool call
 
 Add GET /api/repositories and drop the cwd concept
   - let user select active repo from the frontend on boot.
-
-- frontend tokenmeter on relevant content bearing elements, instead of charcounter
 
 - dead asset cleanup: delete files not used
   - clanker work? ingestion work?
@@ -132,3 +130,44 @@ IIII. Implemented
    [Clarify that <show> only resolves paths from the rendered file_meta set]
      [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Update rules
        - <show> only resolves paths listed as <file_meta> in the rendered prompt.
+
+5. Frontend Message Footer & Token Estimation Refactor
+    Refactor the assistant message component to use an event-driven phase state machine and a standardized token estimation footer.
+    [x] 'content/web-ui/frontend/assistant-message.js': Implement event-driven phase tracking, token estimation, and a cumulative footer switch.
+        - Rename/standardize lifecycle methods to `onPrefill`, `onReasoning`, `onContent`, and `onPerformanceTimings`.
+        - Remove heuristic `#derivePhase()` and `#deriveCharsPerToken()` methods.
+        - Set `this.phase` directly within each lifecycle hook (init state is `null`).
+        - Implement default `charsPerToken` of 4; refine this ratio continuously within `onPrefill` as data drips in (`this.sentChars / pp.processed`).
+        - Replace the nested `if/else` logic in `#buildStatsLine` with a `switch` on `this.phase`.
+        - Implement the cumulative, left-to-right footer format. 
+        - Footer examples per phase:
+          P1 (init): `Waiting for server response N s`
+          P2 (prefill): `Prefill: 450/1200 tok (37%) · 1.2s  🕛 375 tok/s`
+          P3 (reasoning): `Prefill: 1200 tok · 3.4s · 352 tok/s │ Reasoning: ~310 t · 4.2s  🕛 74 tok/s`
+          P4 (content): `Prefill: 1200 tok · 3.4s · 352 tok/s │ Reasoning: ~310 t · 4.2s │ Content: ~180 t · 1.8s  🕛 76 tok/s`
+          P5 (final): `Prefill: 1200 tok · 3.4s · 352 tok/s │ Reasoning: ~310 t · 4.2s │ Content: ~180 t · 1.8s · 74 tok/s`
+          Fallback (if no PP data): `Prefill: N/A │ Reasoning: ~310 t · 4.2s │ Content: ~180 t · 1.8s · 74 tok/s`
+    [x] 'content/web-ui/frontend/clanker-app.js'
+      - Update references to renamed methods of assistant message class
+    [x] 'content/web-ui/frontend/api-client.js'
+      - align as required by above
+
+6. Rename project configuration file
+    Rename the project-level configuration file to improve naming consistency and update internal asset mappings.
+    [x] 'content/backend/core/core/entities.py': Update asset mapping to reflect the new filename.
+        - Update `PudAssets.Configs.configuration_file` to point to `PathTokens.PUD + "/.clanker/pud_config.yaml"`.
+    [x] '.clanker/config.yaml': Rename file to 'pud_config.yaml'.
+        - Issue create towards new filename (updating internal file reference to self), delete towards old 
+
+7. Refactor AssistantMessage waiting timer to decouple from DOM lifecycle
+  Remove lifecycle overrides (`connectedCallback`/`disconnectedCallback`) by moving the waiting interval into explicit start/stop methods managed by the network request cycle.
+
+    [x] 'content/web-ui/frontend/assistant-message.js': Add explicit timer lifecycle methods
+    - Remove `connectedCallback` and `disconnectedCallback` overrides entirely to comply with `BaseComponent` contracts.
+    - Implement `startWaiting()`: resets `this.phase = null` and `this.waitingTime = 0`, then assigns `this.#timerId` to a 1-second `setInterval` that increments `this.waitingTime`.
+    - Implement `stopWaiting()`: clears `this.#timerId` and sets it to `null` if it exists.
+    - Inject `this.stopWaiting()` as the first operation inside the `onPrefill`, `onReasoning`, and `onContent` methods to kill the timer instantly upon first token.
+
+    [x] 'content/web-ui/frontend/clanker-app.js': Orchestrate the timer around the API call
+    - In `#generateResponse`, invoke `assistantMsg.startWaiting()` immediately prior to `await apiClient.streamChatCompletion(...)`.
+    - Invoke `assistantMsg.stopWaiting()` inside the `catch` block as a failsafe to ensure the timer halts if the request throws before any stream callbacks fire.

@@ -30,15 +30,24 @@ class AssistantMessage extends BaseComponent {
     counter = 0;
     sentChars = 0;
 
+
     refs = {
         contentBody: '.content-section .content-body',
     };
+
+    #reasoningStart = null;
+    #reasoningEnd = null;
+    #contentStart = null;
+    #timerId = null;
 
     boundProps = {
         content: { initial: '' },
         reasoning: { initial: '' },
         prefillData: { initial: null },
         timings: { initial: null },
+        phase: { initial: null },
+        charsPerToken: { initial: 4 },
+        waitingTime: { initial: 0 },
         reasonContentExpand: { initial: false },
         messageContentExpand: { initial: true },
         reasoningIcon: { derive: () => this.reasonContentExpand ? '▼' : '▶' },
@@ -49,36 +58,57 @@ class AssistantMessage extends BaseComponent {
         contentHidden: { derive: () => !this.content },
         renderedContent: { derive: () => this.content ? renderMarkdown(this.content) : '' },
         statsLine: { derive: () => this.#buildStatsLine() },
-        phase: { derive: () => this.#derivePhase() },
-        charsPerToken: { derive: () => this.#deriveCharsPerToken() },
     };
 
-    #reasoningStart = null;
-    #reasoningEnd = null;
-    #contentStart = null;
-
-    #derivePhase() {
-        if (this.timings) return 'final';
-        if (this.content.length > 0) return 'content';
-        if (this.reasoning.length > 0) return 'reasoning';
-        if (this.prefillData) return 'prefill';
-        return null;
+    startWaiting() {
+        this.phase = null;
+        this.waitingTime = 0;
+        if (this.#timerId) clearInterval(this.#timerId);
+        this.#timerId = setInterval(() => {
+            if (!this.isConnected) {
+                this.stopWaiting();
+                return;
+            }
+            this.waitingTime++;
+        }, 1000);
     }
 
-    #deriveCharsPerToken() {
-        if (this.sentChars > 0 && this.prefillData?.total > 0) {
-            return this.sentChars / this.prefillData.total;
+    stopWaiting() {
+        if (this.#timerId) {
+            clearInterval(this.#timerId);
+            this.#timerId = null;
         }
-        return null;
     }
 
     toggleReasoning() { this.reasonContentExpand = !this.reasonContentExpand; }
 
     toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
 
-    updateContent(token) {
+    onPrefill(pp) {
+        this.stopWaiting();
+        this.prefillData = pp;
+        this.phase = 'prefill';
+        if (pp.processed > 0) {
+            this.charsPerToken = this.sentChars / pp.processed;
+        }
+    }
+
+    onReasoning(token) {
+        this.stopWaiting();
+        const prev = this.reasoning;
+        this.reasoning = (this.reasoning ?? '') + String(token ?? '');
+        if (this.phase !== 'final') this.phase = 'reasoning';
+        if (this.reasoning.length > 0 && prev.length === 0) {
+            this.#reasoningStart = performance.now();
+        }
+        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
+    }
+
+    onContent(token) {
+        this.stopWaiting();
         const prev = this.content;
         this.content = (this.content ?? '') + String(token ?? '');
+        if (this.phase !== 'final') this.phase = 'content';
         if (this.content.length > 0 && prev.length === 0) {
             if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
             this.#contentStart = performance.now();
@@ -86,97 +116,73 @@ class AssistantMessage extends BaseComponent {
         this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
-    updateReasoning(token) {
-        const prev = this.reasoning;
-        this.reasoning = (this.reasoning ?? '') + String(token ?? '');
-        if (this.reasoning.length > 0 && prev.length === 0) {
-            this.#reasoningStart = performance.now();
-        }
-        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
-    }
-
-    onPrefill(pp) {
-        this.prefillData = pp;
-    }
-
-    setPerformanceTimings(timings) {
+    onPerformanceTimings(timings) {
         this.timings = timings;
+        this.phase = 'final';
+    }
+
+    #getPrefillPart() {
+        if (!this.prefillData) return `Prefill: N/A`;
+        const pd = this.prefillData;
+        const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
+        const tps = (pd.time_ms > 0 && pd.processed > 0) ? ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s` : '';
+        return `Prefill: ${pd.total} tok · ${elapsed}s${tps}`;
     }
 
     #buildStatsLine() {
-        const parts = [];
-        const phase = this.phase;
-        const charsPerToken = this.charsPerToken;
-        const prefillData = this.prefillData;
-        const timings = this.timings;
-
-        if (prefillData) {
-            const pd = prefillData;
-            if (phase === 'final' && timings) {
-                const t = timings;
-                parts.push(`Prefill: ${t.prompt_n} tok · ${Number(t.prompt_per_second).toFixed(2)} tok/s`);
-                if (t.cache_n != null && t.prompt_n > 0) {
-                    parts.push(`cache: ${Math.round((t.cache_n / t.prompt_n) * 100)}%`);
-                }
-            } else if (phase === 'prefill') {
+        switch (this.phase) {
+            case null:
+                return `Waiting for server response ${this.waitingTime} s`;
+            case 'prefill': {
+                const pd = this.prefillData;
+                if (!pd) return `Prefill: N/A`;
                 const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
                 const pct = pd.total > 0 ? Math.round((pd.processed / pd.total) * 100) : 0;
-                let tps = '';
-                if (pd.time_ms > 0 && pd.processed > 0) tps = ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s`;
-                const cacheStr = pd.cache != null
-                    ? ` · cache: ${Math.round(pd.cache <= 1 ? pd.cache * 100 : pd.cache)}%`
-                    : '';
-                parts.push(`⏳ Prefill: ${pd.processed}/${pd.total} tok (${pct}%) · ${elapsed}s${tps}${cacheStr}`);
-            } else {
-                const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
-                let tps = '';
-                if (pd.time_ms > 0 && pd.processed > 0) tps = ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s`;
-                const cacheStr = pd.cache != null
-                    ? ` · cache: ${Math.round(pd.cache <= 1 ? pd.cache * 100 : pd.cache)}%`
-                    : '';
-                parts.push(`Prefill: ${pd.total} tok · ${elapsed}s${tps}${cacheStr}`);
+                const tps = (pd.time_ms > 0 && pd.processed > 0) ? Math.round(pd.processed / (pd.time_ms / 1000)) : 0;
+                return `Prefill: ${pd.processed}/${pd.total} tok (${pct}%) · ${elapsed}s  🕛 ${tps} tok/s`;
             }
+            case 'reasoning': {
+                const parts = [this.#getPrefillPart()];
+                const rElapsed = ((performance.now() - this.#reasoningStart) / 1000).toFixed(1);
+                const rTok = Math.round(this.reasoning.length / this.charsPerToken);
+                const rTps = rElapsed > 0 ? Math.round(rTok / rElapsed) : 0;
+                parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s  🕛 ${rTps} tok/s`);
+                return parts.join(' │ ');
+            }
+            case 'content': {
+                const parts = [this.#getPrefillPart()];
+                if (this.reasoning.length > 0) {
+                    const rEnd = this.#reasoningEnd ?? performance.now();
+                    const rElapsed = ((rEnd - this.#reasoningStart) / 1000).toFixed(1);
+                    const rTok = Math.round(this.reasoning.length / this.charsPerToken);
+                    parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s`);
+                }
+                const cElapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
+                const cTok = Math.round(this.content.length / this.charsPerToken);
+                const cTps = cElapsed > 0 ? Math.round(cTok / cElapsed) : 0;
+                parts.push(`Content: ~${cTok} t · ${cElapsed}s  🕛 ${cTps} tok/s`);
+                return parts.join(' │ ');
+            }
+            case 'final': {
+                const parts = [this.#getPrefillPart()];
+                if (this.reasoning.length > 0) {
+                    const rEnd = this.#reasoningEnd ?? performance.now();
+                    const rElapsed = ((rEnd - this.#reasoningStart) / 1000).toFixed(1);
+                    const rTok = Math.round(this.reasoning.length / this.charsPerToken);
+                    parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s`);
+                }
+                const cElapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
+                const cTok = Math.round(this.content.length / this.charsPerToken);
+                let finalTps = '';
+                if (this.timings && this.timings.predicted_per_second) {
+                    finalTps = ` · ${Math.round(this.timings.predicted_per_second)} tok/s`;
+                }
+                parts.push(`Content: ~${cTok} t · ${cElapsed}s${finalTps}`);
+                return parts.join(' │ ');
+            }
+            default:
+                return '';
         }
-
-        if (phase === 'final' && timings) {
-            const t = timings;
-            const totalGen = this.reasoning.length + this.content.length;
-            if (t.predicted_n > 0 && totalGen > 0) {
-                const rTok = Math.round(t.predicted_n * (this.reasoning.length / totalGen));
-                const cTok = t.predicted_n - rTok;
-                parts.push(`Gen: ${t.predicted_n} tok · ${Number(t.predicted_per_second).toFixed(2)} tok/s (~${rTok} reasoning, ~${cTok} reply)`);
-            } else {
-                parts.push(`Gen: ${t.predicted_n} tok · ${Number(t.predicted_per_second).toFixed(2)} tok/s`);
-            }
-            if (t.draft_n != null && t.draft_n_accepted != null) {
-                const mtpPct = Math.round((t.draft_n_accepted / t.draft_n) * 100);
-                parts.push(`mtp ${mtpPct}%`);
-            }
-        } else if (phase === 'reasoning' || (phase === 'content' && this.reasoning.length > 0)) {
-            if (phase === 'reasoning') {
-                const elapsed = ((performance.now() - this.#reasoningStart) / 1000).toFixed(1);
-                const estTok = charsPerToken
-                    ? `~${Math.round(this.reasoning.length / charsPerToken)} tok`
-                    : `~${this.reasoning.length} chars`;
-                parts.push(`Reasoning: ${estTok} (${this.reasoning.length} chars) · ${elapsed}s`);
-            } else {
-                const rElapsed = ((this.#reasoningEnd - this.#reasoningStart) / 1000).toFixed(1);
-                const rTok = charsPerToken
-                    ? `~${Math.round(this.reasoning.length / charsPerToken)}`
-                    : this.reasoning.length;
-                parts.push(`Reasoning: ~${rTok} tok · ${rElapsed}s`);
-            }
-        }
-
-        if (phase === 'content') {
-            const elapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-            const estTok = charsPerToken
-                ? `~${Math.round(this.content.length / charsPerToken)}`
-                : `~${this.content.length} chars`;
-            parts.push(`Content: ${estTok} (${this.content.length} chars) · ${elapsed}s`);
-        }
-
-        return parts.join(' │ ');
     }
 
     appendError(message) {

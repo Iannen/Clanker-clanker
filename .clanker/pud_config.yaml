@@ -6,13 +6,13 @@ pud_filesets:
   web_clank: 
     includes:
       - content
-      - .clanker/config.yaml
+      - .clanker/pud_config.yaml
     excludes:
       - content/a__old_tui
 
   test: 
     includes:
-      - .clanker/config.yaml
+      - .clanker/pud_config.yaml
 
 pud_domains:
   test:

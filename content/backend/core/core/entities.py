@@ -160,7 +160,7 @@ class ClankerAssets:
 
 class PudAssets:
     class Configs(StrEnum):
-        configuration_file = PathTokens.PUD + "/.clanker/config.yaml"
+        configuration_file = PathTokens.PUD + "/.clanker/pud_config.yaml"
 
     class Directories(StrEnum):
         CONTENTS = PathTokens.PUD + "/content"
