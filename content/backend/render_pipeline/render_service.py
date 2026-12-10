@@ -68,7 +68,13 @@ class PromptServiceImpl(d.PromptService):
             elif in_ledger and not in_catalogue:
                 ledger.remove(path)
 
-        if not added:
+        test_blocks = []
+        for test_node in res.run_tests:
+            if getattr(test_node, "executed", False):
+                test_output = getattr(test_node, "test_output", "")
+                test_blocks.append(f"<test_output>\n{test_output}\n</test_output>")
+
+        if not added and not test_blocks:
             return res
 
         blocks: list[str] = []
@@ -79,7 +85,7 @@ class PromptServiceImpl(d.PromptService):
                 body = f"[could not read file: {ex}]"
             blocks.append(e.Delims.FULL_FILE_BLOCK.format(path, body))
 
-        res.harness_reply = "\n\n".join(blocks)
+        res.harness_reply = "\n\n".join(blocks + test_blocks)
         return res
 
     def _collect_resolvers(self, domain: e.Domain | None, prompt: e.Prompt | None) -> list[e.Resolver]:

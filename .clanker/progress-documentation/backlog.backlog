@@ -16,6 +16,7 @@ I. Scratchpad
 # landing zone
 
 - git related tool calls
+- rename '.clanker/config.yaml' to '.clanker/pud_config.yaml'
 
 - new service, to handle tool calls
   - ingestion becomes responsible for converting domain and prompt json to entities, assitantmsg to parseresult
@@ -87,34 +88,47 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
+IIII. Implemented
 3. Test tool call
    [Llm emits <run_tests/> to trigger the configured test command; output returns as harness reply]
-     [ ] 'content/backend/asset_ingestion/assistant_message_parser.py': Add RunTests parser class
-       - Self-closing tag, no wire-format attributes
+     [x] 'content/backend/asset_ingestion/assistant_message_parser.py': Add RunTests parser class
+       - Self-closing tag, no wire-format attributes (`<run_tests/>`)
        - test_output: str initialized to ""
        - executed: bool initialized to False
-       - test_cmd: str, injected post-parse by ingestion
-       - Add to ToolCalls transitions list
-     [ ] 'content/backend/asset_ingestion/ingestion_service.py': Inject test_cmd into RunTests nodes
-       - Read system config, extract test_command string
-       - Walk parse tree, attach test_cmd to each RunTests node found
-     [ ] 'content/backend/asset_ingestion/new/test_runner.py': New service — test execution
-       - For each RunTests node with test_cmd populated:
-         - Execute the command
-         - Set node.test_output to stdout/stderr or error message
-         - Set node.executed = True
+       - test_cmd: str initialized to ""
+       - Add RunTests to ToolCalls transitions list
+     [x] 'content/backend/core/engine_deps/result.py': Update contracts for new service
+       - Add `run_tests: list[Any] = field(default_factory=list)` to `IngestApplyResult`
+       - Add `ExecutorService(ABC)` port with `@abstractmethod def execute(self, res: IngestApplyResult) -> IngestApplyResult: ...`
+     [x] 'content/backend/asset_ingestion/ingestion_service.py': Extract RunTests and inject test_cmd
+       - Read `test_command` string from `.clanker/config.yaml` (`system.test_command`)
+       - Extract `RunTests` nodes from parse tree and attach `test_cmd` to each
+       - Pass the populated `run_tests` list into all returned `IngestApplyResult` instances (both early return and final return)
+     [x] 'content/backend/executor/__init__.py': Expose ExecutorServiceImpl
+     [x] 'content/backend/executor/executor_service.py': New module for test execution
+       - Implement `@dataclass class ExecutorServiceImpl(d.ExecutorService)`
+       - For each RunTests node with `test_cmd` populated:
+         - Execute the command via subprocess
+         - Set `node.test_output` to stdout/stderr or error message
+         - Set `node.executed = True`
        - Run each instance independently (no dedup)
-     [ ] 'content/backend/render_pipeline/render_service.py': Format test output into harness reply
-       - Find RunTests nodes where executed == True
-       - Format test_output as command output block in harness reply
+       - Return the mutated `IngestApplyResult`
+     [x] 'content/backend/controller.py': Wire ExecutorService into controller
+       - Accept `executor` in `ClankController.__init__`
+       - Update `/api/ingest` to call `self.ingestion.process_message`, then `self.executor.execute`, then `self.prompt_service.generate_harness_reply` in turn
+     [x] 'content/clank-server.py': Initialize ExecutorService
+       - Instantiate `ExecutorServiceImpl` and inject it into `ClankController`
+     [x] 'content/backend/render_pipeline/render_service.py': Format test output into harness reply
+       - Find RunTests nodes where `executed == True`
+       - Format `test_output` as command output block in harness reply
+       - Ensure test output blocks are appended even if no new expanded paths were added (adjust the `if not added` early exit)
        - No truncation
-     [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/run_tests.output-template': Output template
-       - Shows LLM how to emit <run_tests/> inside ToolCalls envelope
-     [ ] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': Wire into review prompt
-       - Add run_tests.output-template to session instructions resolver, before review-mode.mode_instruction
+     [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/run_tests.output-template': Output template
+       - Shows LLM how to emit `<run_tests/>` inside ToolCalls envelope
+     [x] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': Wire into review prompt
+       - Add run_tests.output-template to session instructions resolver for the 'review' prompt, before review-mode.mode_instruction
 
 4. Update show tool description
    [Clarify that <show> only resolves paths from the rendered file_meta set]
-     [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Update rules
-       - Add rule: <show> only resolves paths listed as <file_meta> in the rendered prompt; anything else is silently dropped
-IIII. Implemented
+     [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Update rules
+       - <show> only resolves paths listed as <file_meta> in the rendered prompt.

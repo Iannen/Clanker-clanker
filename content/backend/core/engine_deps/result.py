@@ -76,6 +76,7 @@ class IngestApplyResult:
     expanded: list[str] = field(default_factory=list)
     document_edits: list[str] = field(default_factory=list)
     document_edit_errors: list[str] = field(default_factory=list)
+    run_tests: list[Any] = field(default_factory=list)
     harness_reply: str | None = None
     domain: e.Domain | None = None
     prompt: e.Prompt | None = None
@@ -88,6 +89,11 @@ class IngestionService(ABC):
     def initialize_workspace(self) -> BootResult: ...
     @abstractmethod
     def process_message(self, body: dict) -> IngestApplyResult: ...
+
+
+class ExecutorService(ABC):
+    @abstractmethod
+    def execute(self, res: IngestApplyResult) -> IngestApplyResult: ...
 
 
 class PromptService(ABC):

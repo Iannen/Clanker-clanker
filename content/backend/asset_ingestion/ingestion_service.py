@@ -104,6 +104,16 @@ class IngestionServiceImpl(d.IngestionService):
         creates = [(node.path.strip(), node.to_persist()) for node in tree.get(mod.Create)]
         updates = [(node.path.strip(), node.to_persist()) for node in tree.get(mod.Update)]
         deletes = [node.path.strip() for node in tree.get(mod.Delete)]
+        
+        run_tests = tree.get(mod.RunTests)
+        
+        cfg_res = self._get_config(e.PudAssets.Configs.configuration_file)
+        test_cmd = ""
+        if isinstance(cfg_res, e.Config):
+            test_cmd = cfg_res.data.get("system", {}).get("test_command", "")
+            
+        for node in run_tests:
+            node.test_cmd = test_cmd
 
         doc_edits: list[tuple[str, str | None, str]] = []
         for node in tree.get(mod.DocumentEdit):
@@ -119,6 +129,7 @@ class IngestionServiceImpl(d.IngestionService):
                 parse_errors=[str(err) for err in tree.errs],
                 expanded=[],
                 document_edits=[], document_edit_errors=[],
+                run_tests=run_tests,
                 domain=domain, prompt=prompt,
             )
 
@@ -202,6 +213,7 @@ class IngestionServiceImpl(d.IngestionService):
                 expanded=[],
                 document_edits=[],
                 document_edit_errors=document_edit_errors,
+                run_tests=run_tests,
                 domain=domain, prompt=prompt,
             )
 
@@ -259,6 +271,7 @@ class IngestionServiceImpl(d.IngestionService):
             expanded=shows,
             document_edits=document_edits_done,
             document_edit_errors=[],
+            run_tests=run_tests,
             domain=domain,
             prompt=prompt,
         )

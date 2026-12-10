@@ -417,11 +417,22 @@ class DocumentEditSectioned(Parser):
     section = "$section"
 
 
+class RunTests(Parser):
+    TAG = "run_tests"
+    SELF_CLOSING = ('<{TAG}/>')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.test_output = ""
+        self.executed = False
+        self.test_cmd = ""
+
+
 class ToolCalls(Parser):
     TAG = "tool_calls"
     OPEN = ('<{TAG} num_calls="', '$num_calls', '">')
     CLOSE = ('</{TAG} num_calls="', '$num_calls', '">')
-    transitions = [Create, Update, Delete, Show, DocumentEdit, DocumentEditSectioned]
+    transitions = [Create, Update, Delete, Show, DocumentEdit, DocumentEditSectioned, RunTests]
     num_calls = "$num_calls"
 
 

@@ -34,7 +34,7 @@ prompts:
               {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation},
               {name: backlog.backlog, from_line: 'IIII. Implemented', section: IIII. Implemented},
               document_edit.output-template]}
-        - { anchor: session instructions, type: multi-document-retrieval, files: [review-mode.mode_instruction]} 
+        - { anchor: session instructions, type: multi-document-retrieval, files: [run_tests.output-template, review-mode.mode_instruction] }
   document:
     render:
       resolvers:
