@@ -73,7 +73,40 @@ export class BaseComponent extends HTMLElement {
     }
 
     #initBindings() {
-        for (const [propName, spec] of Object.entries(this.boundProps)) {
+        const combinedSpecs = {};
+
+        const addProp = (name, spec, source) => {
+            if (combinedSpecs[name]) {
+                console.warn(`Prop collision: "${name}" defined in both ${combinedSpecs[name].source} and ${source}.`);
+            }
+            combinedSpecs[name] = { ...spec, source };
+        };
+
+        if (this.boundProps) {
+            for (const [name, spec] of Object.entries(this.boundProps)) {
+                addProp(name, spec, 'boundProps');
+            }
+        }
+
+        if (this.dataProps) {
+            for (const [name, val] of Object.entries(this.dataProps)) {
+                addProp(name, { initial: val }, 'dataProps');
+            }
+        }
+
+        if (this.uiState) {
+            for (const [name, val] of Object.entries(this.uiState)) {
+                addProp(name, { initial: val }, 'uiState');
+            }
+        }
+
+        if (this.viewProps) {
+            for (const [name, fn] of Object.entries(this.viewProps)) {
+                addProp(name, { derive: fn }, 'viewProps');
+            }
+        }
+
+        for (const [propName, spec] of Object.entries(combinedSpecs)) {
             if (spec.derive) {
                 Object.defineProperty(this, propName, {
                     configurable: true,
@@ -122,7 +155,7 @@ export class BaseComponent extends HTMLElement {
 
         this.#autoBindingTokens = [];
         for (const token of this.#bindingTokens) {
-            const spec = this.boundProps[token.prop];
+            const spec = combinedSpecs[token.prop];
             if (!spec || spec.derive) continue;
             const interactive = this.#interactiveSpecFor(token.el);
             if (!interactive) continue;

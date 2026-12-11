@@ -6,7 +6,7 @@ const html = `
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
             (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters
         </summary>
-        <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-bind="reasoning"></div>
+        <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-bind="reasoningRendered"></div>
     </details>
 
     <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-bind-attr="open:messageContentExpand, hidden:contentHidden">
@@ -30,6 +30,32 @@ class AssistantMessage extends BaseComponent {
     counter = 0;
     sentChars = 0;
 
+    dataProps = {
+        content: '',
+        reasoning: '',
+        phase: null,
+        prefillData: null,
+        timings: null,
+        charsPerToken: 4,
+        waitingTime: 0
+    };
+
+    uiState = {
+        reasonContentExpand: false,
+        messageContentExpand: true
+    };
+
+    viewProps = {
+        reasoningIcon: () => this.reasonContentExpand ? '▼' : '▶',
+        contentIcon: () => this.messageContentExpand ? '▼' : '▶',
+        reasoningLength: () => this.reasoning?.length ?? 0,
+        contentLength: () => this.content?.length ?? 0,
+        reasoningHidden: () => !this.reasoning,
+        contentHidden: () => !this.content,
+        renderedContent: () => this.content ? renderMarkdown(this.content) : '',
+        reasoningRendered: () => this.reasoning ?? '',
+        statsLine: () => this.#buildStatsLine()
+    };
 
     refs = {
         contentBody: '.content-section .content-body',
@@ -39,26 +65,6 @@ class AssistantMessage extends BaseComponent {
     #reasoningEnd = null;
     #contentStart = null;
     #timerId = null;
-
-    boundProps = {
-        content: { initial: '' },
-        reasoning: { initial: '' },
-        prefillData: { initial: null },
-        timings: { initial: null },
-        phase: { initial: null },
-        charsPerToken: { initial: 4 },
-        waitingTime: { initial: 0 },
-        reasonContentExpand: { initial: false },
-        messageContentExpand: { initial: true },
-        reasoningIcon: { derive: () => this.reasonContentExpand ? '▼' : '▶' },
-        contentIcon: { derive: () => this.messageContentExpand ? '▼' : '▶' },
-        reasoningLength: { derive: () => this.reasoning?.length ?? 0 },
-        contentLength: { derive: () => this.content?.length ?? 0 },
-        reasoningHidden: { derive: () => !this.reasoning },
-        contentHidden: { derive: () => !this.content },
-        renderedContent: { derive: () => this.content ? renderMarkdown(this.content) : '' },
-        statsLine: { derive: () => this.#buildStatsLine() },
-    };
 
     startWaiting() {
         this.phase = null;

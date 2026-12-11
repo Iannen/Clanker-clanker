@@ -101,6 +101,7 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
+IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
 
@@ -109,36 +110,14 @@ III. Slated for implementation
   - `uiState` (HTML + Value): The interactive UI truth. Direct two-way binding for user interaction (toggles, inputs).
   - `viewProps` (HTML + Func): Computed projections. Derives values for the DOM based on dataProps or uiState.
 
-    [ ] 'content/web-ui/frontend/base-component.js': Update binding initialization to support the new prop dictionaries.
+    [x] 'content/web-ui/frontend/base-component.js': Update binding initialization to support the new prop dictionaries.
     - Add a normalization step (e.g., in `#initBindings`) that reads `dataProps` and `uiState` (plain values) and `viewProps` (functions) and maps them to the existing internal `{initial, derive}` spec shape.
     - Continue to support the existing `boundProps` object for components that have not yet been migrated.
     - Add dev-time console warnings if a prop name collides across the different dictionaries.
-    [ ] 'content/web-ui/frontend/assistant-message.js': Migrate from `boundProps` to the new 3-split system.
+    [x] 'content/web-ui/frontend/assistant-message.js': Migrate from `boundProps` to the new 3-split system.
     - Remove `boundProps`.
     - Add `dataProps`: `content`, `reasoning`, `phase`, `prefillData`, `timings`, `charsPerToken`, `waitingTime`.
     - Add `uiState`: `reasonContentExpand`, `messageContentExpand`.
     - Add `viewProps`: `reasoningIcon`, `contentIcon`, `reasoningLength`, `contentLength`, `reasoningHidden`, `contentHidden`, `renderedContent`, `statsLine`.
     - Add new `viewProp`: `reasoningRendered` to mirror the data/view projection used for content.
     - Update the component's HTML string to change `data-bind="reasoning"` to `data-bind="reasoningRendered"`.
-
-  Target syntax for the prop dictionaries:
-  ```javascript
-  // 1. dataProps (No-HTML / Value)
-  dataProps = {
-      reasoning: '',
-      content: '',
-  };
-
-  // 2. uiState (HTML / Value)
-  uiState = {
-      reasonContentExpand: false,
-      messageContentExpand: true,
-  };
-
-  // 3. viewProps (HTML / Function)
-  viewProps = {
-      reasoningRendered: () => this.reasoning,
-      renderedContent: () => this.content ? renderMarkdown(this.content) : '',
-  };
-  ```
-IIII. Implemented
