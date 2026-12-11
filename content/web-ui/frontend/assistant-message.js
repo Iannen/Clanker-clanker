@@ -30,45 +30,45 @@ class AssistantMessage extends BaseComponent {
     counter = 0;
     sentChars = 0;
 
-    dataProps = {
-        content: '',
+    #phase = 'waitingForData';
+    #charsPerToken = 4;
+
+    reactiveProps = {
+        content: '', 
         reasoning: '',
-        phase: null,
         prefillData: null,
         timings: null,
-        charsPerToken: 4,
         waitingTime: 0
     };
 
-    uiState = {
-        reasonContentExpand: false,
+    reactiveBindings = {
+        reasonContentExpand: false, 
         messageContentExpand: true
     };
 
-    viewProps = {
+    derivedBindings = {
         reasoningIcon: () => this.reasonContentExpand ? '▼' : '▶',
         contentIcon: () => this.messageContentExpand ? '▼' : '▶',
         reasoningLength: () => this.reasoning?.length ?? 0,
         contentLength: () => this.content?.length ?? 0,
-        reasoningHidden: () => !this.reasoning,
-        contentHidden: () => !this.content,
         renderedContent: () => this.content ? renderMarkdown(this.content) : '',
         reasoningRendered: () => this.reasoning ?? '',
-        statsLine: () => this.#buildStatsLine()
+        statsLine: () => this.#buildStatsLine(),
+        reasoningHidden: () => !this.reasoning,
+        contentHidden: () => !this.content
     };
 
     refs = {
         contentBody: '.content-section .content-body',
     };
 
+    
     #reasoningStart = null;
     #reasoningEnd = null;
     #contentStart = null;
     #timerId = null;
 
     startWaiting() {
-        this.phase = null;
-        this.waitingTime = 0;
         if (this.#timerId) clearInterval(this.#timerId);
         this.#timerId = setInterval(() => {
             if (!this.isConnected) {
@@ -93,9 +93,9 @@ class AssistantMessage extends BaseComponent {
     onPrefill(pp) {
         this.stopWaiting();
         this.prefillData = pp;
-        this.phase = 'prefill';
+        this.#phase = 'prefill';
         if (pp.processed > 0) {
-            this.charsPerToken = this.sentChars / pp.processed;
+            this.#charsPerToken = this.sentChars / pp.processed;
         }
     }
 
@@ -103,7 +103,7 @@ class AssistantMessage extends BaseComponent {
         this.stopWaiting();
         const prev = this.reasoning;
         this.reasoning = (this.reasoning ?? '') + String(token ?? '');
-        if (this.phase !== 'final') this.phase = 'reasoning';
+        if (this.#phase !== 'final') this.#phase = 'reasoning';
         if (this.reasoning.length > 0 && prev.length === 0) {
             this.#reasoningStart = performance.now();
         }
@@ -114,7 +114,7 @@ class AssistantMessage extends BaseComponent {
         this.stopWaiting();
         const prev = this.content;
         this.content = (this.content ?? '') + String(token ?? '');
-        if (this.phase !== 'final') this.phase = 'content';
+        if (this.#phase !== 'final') this.#phase = 'content';
         if (this.content.length > 0 && prev.length === 0) {
             if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
             this.#contentStart = performance.now();
@@ -124,7 +124,7 @@ class AssistantMessage extends BaseComponent {
 
     onPerformanceTimings(timings) {
         this.timings = timings;
-        this.phase = 'final';
+        this.#phase = 'final';
     }
 
     #getPrefillPart() {
@@ -136,8 +136,8 @@ class AssistantMessage extends BaseComponent {
     }
 
     #buildStatsLine() {
-        switch (this.phase) {
-            case null:
+        switch (this.#phase) {
+            case 'waitingForData':
                 return `Waiting for server response ${this.waitingTime} s`;
             case 'prefill': {
                 const pd = this.prefillData;
@@ -150,7 +150,7 @@ class AssistantMessage extends BaseComponent {
             case 'reasoning': {
                 const parts = [this.#getPrefillPart()];
                 const rElapsed = ((performance.now() - this.#reasoningStart) / 1000).toFixed(1);
-                const rTok = Math.round(this.reasoning.length / this.charsPerToken);
+                const rTok = Math.round(this.reasoning.length / this.#charsPerToken);
                 const rTps = rElapsed > 0 ? Math.round(rTok / rElapsed) : 0;
                 parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s  🕛 ${rTps} tok/s`);
                 return parts.join(' │ ');
@@ -160,11 +160,11 @@ class AssistantMessage extends BaseComponent {
                 if (this.reasoning.length > 0) {
                     const rEnd = this.#reasoningEnd ?? performance.now();
                     const rElapsed = ((rEnd - this.#reasoningStart) / 1000).toFixed(1);
-                    const rTok = Math.round(this.reasoning.length / this.charsPerToken);
+                    const rTok = Math.round(this.reasoning.length / this.#charsPerToken);
                     parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s`);
                 }
                 const cElapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-                const cTok = Math.round(this.content.length / this.charsPerToken);
+                const cTok = Math.round(this.content.length / this.#charsPerToken);
                 const cTps = cElapsed > 0 ? Math.round(cTok / cElapsed) : 0;
                 parts.push(`Content: ~${cTok} t · ${cElapsed}s  🕛 ${cTps} tok/s`);
                 return parts.join(' │ ');
@@ -174,11 +174,11 @@ class AssistantMessage extends BaseComponent {
                 if (this.reasoning.length > 0) {
                     const rEnd = this.#reasoningEnd ?? performance.now();
                     const rElapsed = ((rEnd - this.#reasoningStart) / 1000).toFixed(1);
-                    const rTok = Math.round(this.reasoning.length / this.charsPerToken);
+                    const rTok = Math.round(this.reasoning.length / this.#charsPerToken);
                     parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s`);
                 }
                 const cElapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-                const cTok = Math.round(this.content.length / this.charsPerToken);
+                const cTok = Math.round(this.content.length / this.#charsPerToken);
                 let finalTps = '';
                 if (this.timings && this.timings.predicted_per_second) {
                     finalTps = ` · ${Math.round(this.timings.predicted_per_second)} tok/s`;

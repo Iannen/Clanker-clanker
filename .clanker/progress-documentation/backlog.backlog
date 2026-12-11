@@ -114,10 +114,31 @@ IIII. Implemented
     - Add a normalization step (e.g., in `#initBindings`) that reads `dataProps` and `uiState` (plain values) and `viewProps` (functions) and maps them to the existing internal `{initial, derive}` spec shape.
     - Continue to support the existing `boundProps` object for components that have not yet been migrated.
     - Add dev-time console warnings if a prop name collides across the different dictionaries.
-    [x] 'content/web-ui/frontend/assistant-message.js': Migrate from `boundProps` to the new 3-split system.
+[x] 'content/web-ui/frontend/assistant-message.js': Migrate from `boundProps` to the new 3-split system.
     - Remove `boundProps`.
     - Add `dataProps`: `content`, `reasoning`, `phase`, `prefillData`, `timings`, `charsPerToken`, `waitingTime`.
     - Add `uiState`: `reasonContentExpand`, `messageContentExpand`.
     - Add `viewProps`: `reasoningIcon`, `contentIcon`, `reasoningLength`, `contentLength`, `reasoningHidden`, `contentHidden`, `renderedContent`, `statsLine`.
     - Add new `viewProp`: `reasoningRendered` to mirror the data/view projection used for content.
     - Update the component's HTML string to change `data-bind="reasoning"` to `data-bind="reasoningRendered"`.
+4. Refine Component State Taxonomy and migrate AssistantMessage
+   Refactor the `BaseComponent` prop dictionaries to align with the refined 3-part taxonomy (`reactiveProps`, `reactiveBindings`, `derivedBindings`) and reorganize `assistant-message.js` to strictly follow it, demoting non-reactive variables to the class floor.
+
+   The refined taxonomy clarifies the flow and interactivity of the state:
+   - `reactiveProps` (formerly `dataProps`): Reactive variables. State-driven, code to DOM one-way (or purely internal state observation).
+   - `reactiveBindings` (formerly `uiState`): Two-way UI bindings. Interactive elements (toggles, inputs) where user actions update the variable and vice versa.
+   - `derivedBindings` (formerly `viewProps`): DOM projections. Functions that calculate a display value based on Groups 1 and 2.
+
+     [x] 'content/web-ui/frontend/base-component.js': Rename dictionaries and update normalization.
+     - Change references of `dataProps` to `reactiveProps`.
+     - Change references of `uiState` to `reactiveBindings`.
+     - Change references of `viewProps` to `derivedBindings`.
+     - Retain the legacy `boundProps` support for now, as it is still actively used by `input-box`, `messages-box`, `sidepanel-left`, `user-message`, and `keyboard-bar`.
+
+     [x] 'content/web-ui/frontend/assistant-message.js': Reorganize state into the new taxonomy.
+     - Rename `dataProps` to `reactiveProps`. Keep `content`, `reasoning`, `prefillData`, `timings`, `waitingTime`.
+     - Rename `uiState` to `reactiveBindings`. Keep `reasonContentExpand`, `messageContentExpand`.
+     - Rename `viewProps` to `derivedBindings`. Keep `reasoningIcon`, `contentIcon`, `reasoningLength`, `contentLength`, `renderedContent`, `reasoningRendered`, `statsLine`, `reasoningHidden`, `contentHidden`.
+     - Demote `phase` and `charsPerToken` to private class floor fields: `#phase = 'waitingForData'` and `#charsPerToken = 4`.
+     - Keep `counter = 0` and `sentChars = 0` as public class floor fields.
+     - Update `startWaiting()` to remove the resets for `phase` and `waitingTime`, since they are initialized on class creation (component lifecycle is progressive).

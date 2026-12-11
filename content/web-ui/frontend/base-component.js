@@ -88,21 +88,21 @@ export class BaseComponent extends HTMLElement {
             }
         }
 
-        if (this.dataProps) {
-            for (const [name, val] of Object.entries(this.dataProps)) {
-                addProp(name, { initial: val }, 'dataProps');
+        if (this.reactiveProps) {
+            for (const [name, val] of Object.entries(this.reactiveProps)) {
+                addProp(name, { initial: val }, 'reactiveProps');
             }
         }
 
-        if (this.uiState) {
-            for (const [name, val] of Object.entries(this.uiState)) {
-                addProp(name, { initial: val }, 'uiState');
+        if (this.reactiveBindings) {
+            for (const [name, val] of Object.entries(this.reactiveBindings)) {
+                addProp(name, { initial: val }, 'reactiveBindings');
             }
         }
 
-        if (this.viewProps) {
-            for (const [name, fn] of Object.entries(this.viewProps)) {
-                addProp(name, { derive: fn }, 'viewProps');
+        if (this.derivedBindings) {
+            for (const [name, fn] of Object.entries(this.derivedBindings)) {
+                addProp(name, { derive: fn }, 'derivedBindings');
             }
         }
 
