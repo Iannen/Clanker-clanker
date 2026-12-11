@@ -181,8 +181,6 @@ class ClankerApp extends BaseComponent {
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
                 assistantMsg.sentChars = totalChars;
 
-                assistantMsg.startWaiting();
-
                 await apiClient.streamChatCompletion({
                     messages: fullHistory,
                     onContent: (token) => assistantMsg.onContent(token),
@@ -190,8 +188,6 @@ class ClankerApp extends BaseComponent {
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),
                     onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
                 });
-
-                assistantMsg.stopWaiting();
 
                 const data = await this.#ingestContent(assistantMsg.content, this.keyboardBar.getSelected());
                 await this.keyboardBar.setSelected(data);
@@ -203,7 +199,6 @@ class ClankerApp extends BaseComponent {
                 userMsg.open = false;
             }
         } catch (error) {
-            assistantMsg.stopWaiting();
             this.toast.show('❌ ' + (error.message || 'Request failed'));
             assistantMsg.appendError(error.message);
         } finally {

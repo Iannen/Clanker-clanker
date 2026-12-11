@@ -30,21 +30,41 @@ class AssistantMessage extends BaseComponent {
     counter = 0;
     sentChars = 0;
 
+    // --- 1. TIMESTAMPS & STATE ---
+    #instantiated = performance.now();
+      
+    #ppStart = null;
+    #reasonStart = null;
+    #contentStart = null;
+    #timingsStart = null;
+      
     #phase = 'waitingForData';
     #charsPerToken = 4;
 
-    reactiveProps = {
+    // --- 2. THE SELF-TERMINATING HEARTBEAT ---
+    // Ticks only while waiting. If disconnected or phase advances, it kills itself.
+    #timer = setInterval(() => {
+        if (!this.isConnected || this.#phase !== 'waitingForData') {
+            clearInterval(this.#timer);
+            return;
+        }
+        this.schedulePatch();
+    }, 1000);
+
+    // --- 3. REACTIVE PROPERTIES & BINDINGS ---
+    reactiveProps = { 
         content: '', 
-        reasoning: '',
+        reasoning: '', 
         prefillData: null,
-        timings: null,
-        waitingTime: 0
+        timings: null
     };
 
     reactiveBindings = {
         reasonContentExpand: false, 
         messageContentExpand: true
     };
+
+    refs = {contentBody: '.content-section .content-body',};
 
     derivedBindings = {
         reasoningIcon: () => this.reasonContentExpand ? '▼' : '▶',
@@ -58,139 +78,96 @@ class AssistantMessage extends BaseComponent {
         contentHidden: () => !this.content
     };
 
-    refs = {
-        contentBody: '.content-section .content-body',
-    };
-
-    
-    #reasoningStart = null;
-    #reasoningEnd = null;
-    #contentStart = null;
-    #timerId = null;
-
-    startWaiting() {
-        if (this.#timerId) clearInterval(this.#timerId);
-        this.#timerId = setInterval(() => {
-            if (!this.isConnected) {
-                this.stopWaiting();
-                return;
-            }
-            this.waitingTime++;
-        }, 1000);
-    }
-
-    stopWaiting() {
-        if (this.#timerId) {
-            clearInterval(this.#timerId);
-            this.#timerId = null;
-        }
-    }
-
     toggleReasoning() { this.reasonContentExpand = !this.reasonContentExpand; }
 
     toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
+    // --- 4. EVENT HANDLERS ---
+    // Note: Mutating reactive props triggers BaseComponent setters,
+    // which automatically call schedulePatch().
 
     onPrefill(pp) {
-        this.stopWaiting();
-        this.prefillData = pp;
+        if (!this.#ppStart) this.#ppStart = performance.now();
         this.#phase = 'prefill';
-        if (pp.processed > 0) {
-            this.#charsPerToken = this.sentChars / pp.processed;
-        }
+        this.prefillData = pp;
+        if (pp.processed > 0) this.#charsPerToken = this.sentChars / pp.processed;
     }
 
     onReasoning(token) {
-        this.stopWaiting();
-        const prev = this.reasoning;
-        this.reasoning = (this.reasoning ?? '') + String(token ?? '');
+        if (!this.#reasonStart) this.#reasonStart = performance.now();
         if (this.#phase !== 'final') this.#phase = 'reasoning';
-        if (this.reasoning.length > 0 && prev.length === 0) {
-            this.#reasoningStart = performance.now();
-        }
+        this.reasoning += String(token);
         this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
     onContent(token) {
-        this.stopWaiting();
-        const prev = this.content;
-        this.content = (this.content ?? '') + String(token ?? '');
+        if (!this.#contentStart) this.#contentStart = performance.now();
         if (this.#phase !== 'final') this.#phase = 'content';
-        if (this.content.length > 0 && prev.length === 0) {
-            if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
-            this.#contentStart = performance.now();
-        }
+        this.content += String(token);
         this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
-    onPerformanceTimings(timings) {
-        this.timings = timings;
+    onPerformanceTimings(t) {
+        if (!this.#timingsStart) this.#timingsStart = performance.now();
+        this.timings = t;
         this.#phase = 'final';
+        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
-    #getPrefillPart() {
-        if (!this.prefillData) return `Prefill: N/A`;
-        const pd = this.prefillData;
-        const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
-        const tps = (pd.time_ms > 0 && pd.processed > 0) ? ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s` : '';
-        return `Prefill: ${pd.total} tok · ${elapsed}s${tps}`;
-    }
-
+    // --- 5. THE FOOTER MATH ---
     #buildStatsLine() {
+        const now = performance.now();
+        const format = (ms) => ms != null ? `${(ms / 1000).toFixed(1)}s` : '0.0s';
+
+        const elapsed = (start, ...ends) => start != null ? Math.min(...[...ends, now].filter(t => t != null)) - start : null;
+
+        const server_latency = format(elapsed(this.#instantiated, this.#ppStart, this.#reasonStart, this.#contentStart, this.#timingsStart, now));
+
+        const pd = this.prefillData;
+        const curr_pp = pd?.processed ?? 0;
+        const total_pp = pd?.total ?? 0;
+        const pp_time_ms = pd?.time_ms ?? 0;
+        const pp_pct = total_pp > 0 ? Math.round((curr_pp / total_pp) * 100) : 0;
+        const prefill_time = format(pd?.time_ms);
+
+        const pp_tps_raw =
+            pd?.tokens_per_second ??
+            pd?.tps ??
+            (pp_time_ms > 0 && curr_pp > 0 ? curr_pp / (pp_time_ms / 1000) : null);
+        const pp_tps = pp_tps_raw != null ? `${pp_tps_raw.toFixed(1)} tok/s` : '—';
+
+        const reason_time = elapsed(this.#reasonStart, this.#contentStart, now);
+        const content_time = elapsed(this.#contentStart, this.#timingsStart, now);
+
+        const reason_tok = Math.round(this.reasoning.length / this.#charsPerToken);
+        const content_tok = Math.round(this.content.length / this.#charsPerToken);
+
+        const elapsed_gen_ms = (reason_time ?? 0) + (content_time ?? 0);
+        const raw_tps = this.timings?.predicted_per_second
+            ?? (elapsed_gen_ms > 0 ? ((reason_tok + content_tok) / elapsed_gen_ms) * 1000 : null);
+        const tps = raw_tps != null ? `${raw_tps.toFixed(1)} tok/s` : '—';
+
+        const latency_running_str = `⏳ Waiting for server ... ${server_latency}`;
+        const latency_str = `⏳ ${server_latency}`;
+        const pp_running_str = `Prefill: ${curr_pp}/${total_pp} tok (${pp_pct}%) · ${prefill_time}  🕛 ${pp_tps}`;
+        const pp_str = `Prefill: ${total_pp} tok · ${prefill_time} · ${pp_tps}`;
+        const reason_str = `Reasoning: ${reason_tok} tok · ${format(reason_time)}`;
+        const content_str = `Content: ${content_tok} tok · ${format(content_time)}`;
+        const tps_running_str = `🕛 ${tps}`;
+        const tps_str = `· ${tps}`;
+
         switch (this.#phase) {
             case 'waitingForData':
-                return `Waiting for server response ${this.waitingTime} s`;
-            case 'prefill': {
-                const pd = this.prefillData;
-                if (!pd) return `Prefill: N/A`;
-                const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
-                const pct = pd.total > 0 ? Math.round((pd.processed / pd.total) * 100) : 0;
-                const tps = (pd.time_ms > 0 && pd.processed > 0) ? Math.round(pd.processed / (pd.time_ms / 1000)) : 0;
-                return `Prefill: ${pd.processed}/${pd.total} tok (${pct}%) · ${elapsed}s  🕛 ${tps} tok/s`;
-            }
-            case 'reasoning': {
-                const parts = [this.#getPrefillPart()];
-                const rElapsed = ((performance.now() - this.#reasoningStart) / 1000).toFixed(1);
-                const rTok = Math.round(this.reasoning.length / this.#charsPerToken);
-                const rTps = rElapsed > 0 ? Math.round(rTok / rElapsed) : 0;
-                parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s  🕛 ${rTps} tok/s`);
-                return parts.join(' │ ');
-            }
-            case 'content': {
-                const parts = [this.#getPrefillPart()];
-                if (this.reasoning.length > 0) {
-                    const rEnd = this.#reasoningEnd ?? performance.now();
-                    const rElapsed = ((rEnd - this.#reasoningStart) / 1000).toFixed(1);
-                    const rTok = Math.round(this.reasoning.length / this.#charsPerToken);
-                    parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s`);
-                }
-                const cElapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-                const cTok = Math.round(this.content.length / this.#charsPerToken);
-                const cTps = cElapsed > 0 ? Math.round(cTok / cElapsed) : 0;
-                parts.push(`Content: ~${cTok} t · ${cElapsed}s  🕛 ${cTps} tok/s`);
-                return parts.join(' │ ');
-            }
-            case 'final': {
-                const parts = [this.#getPrefillPart()];
-                if (this.reasoning.length > 0) {
-                    const rEnd = this.#reasoningEnd ?? performance.now();
-                    const rElapsed = ((rEnd - this.#reasoningStart) / 1000).toFixed(1);
-                    const rTok = Math.round(this.reasoning.length / this.#charsPerToken);
-                    parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s`);
-                }
-                const cElapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-                const cTok = Math.round(this.content.length / this.#charsPerToken);
-                let finalTps = '';
-                if (this.timings && this.timings.predicted_per_second) {
-                    finalTps = ` · ${Math.round(this.timings.predicted_per_second)} tok/s`;
-                }
-                parts.push(`Content: ~${cTok} t · ${cElapsed}s${finalTps}`);
-                return parts.join(' │ ');
-            }
-            default:
-                return '';
+                return latency_running_str;
+            case 'prefill':
+                return `${latency_str} │ ${pp_running_str}`;
+            case 'reasoning':
+                return `${latency_str} │ ${pp_str} │ ${reason_str} ${tps_running_str}`;
+            case 'content':
+                return `${latency_str} │ ${pp_str} │ ${reason_str} │ ${content_str} ${tps_running_str}`;
+            case 'final':
+                return `${latency_str} │ ${pp_str} │ ${reason_str} │ ${content_str} | ${tps_str}`;
         }
     }
-
     appendError(message) {
         this.content += `\n[Error: ${message}]`;
         this.contentBody.classList.remove('text-[#f3f4f6]');

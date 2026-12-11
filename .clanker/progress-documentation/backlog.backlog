@@ -122,23 +122,34 @@ IIII. Implemented
     - Add new `viewProp`: `reasoningRendered` to mirror the data/view projection used for content.
     - Update the component's HTML string to change `data-bind="reasoning"` to `data-bind="reasoningRendered"`.
 4. Refine Component State Taxonomy and migrate AssistantMessage
-   Refactor the `BaseComponent` prop dictionaries to align with the refined 3-part taxonomy (`reactiveProps`, `reactiveBindings`, `derivedBindings`) and reorganize `assistant-message.js` to strictly follow it, demoting non-reactive variables to the class floor.
+  Refactor the `BaseComponent` prop dictionaries to align with the refined 3-part taxonomy (`reactiveProps`, `reactiveBindings`, `derivedBindings`) and reorganize `assistant-message.js` to strictly follow it, demoting non-reactive variables to the class floor.
 
-   The refined taxonomy clarifies the flow and interactivity of the state:
-   - `reactiveProps` (formerly `dataProps`): Reactive variables. State-driven, code to DOM one-way (or purely internal state observation).
-   - `reactiveBindings` (formerly `uiState`): Two-way UI bindings. Interactive elements (toggles, inputs) where user actions update the variable and vice versa.
-   - `derivedBindings` (formerly `viewProps`): DOM projections. Functions that calculate a display value based on Groups 1 and 2.
+  The refined taxonomy clarifies the flow and interactivity of the state:
+  - `reactiveProps` (formerly `dataProps`): Reactive variables. State-driven, code to DOM one-way (or purely internal state observation).
+  - `reactiveBindings` (formerly `uiState`): Two-way UI bindings. Interactive elements (toggles, inputs) where user actions update the variable and vice versa.
+  - `derivedBindings` (formerly `viewProps`): DOM projections. Functions that calculate a display value based on Groups 1 and 2.
 
-     [x] 'content/web-ui/frontend/base-component.js': Rename dictionaries and update normalization.
-     - Change references of `dataProps` to `reactiveProps`.
-     - Change references of `uiState` to `reactiveBindings`.
-     - Change references of `viewProps` to `derivedBindings`.
-     - Retain the legacy `boundProps` support for now, as it is still actively used by `input-box`, `messages-box`, `sidepanel-left`, `user-message`, and `keyboard-bar`.
+    [x] 'content/web-ui/frontend/base-component.js': Rename dictionaries and update normalization.
+    - Change references of `dataProps` to `reactiveProps`.
+    - Change references of `uiState` to `reactiveBindings`.
+    - Change references of `viewProps` to `derivedBindings`.
+    - Retain the legacy `boundProps` support for now, as it is still actively used by `input-box`, `messages-box`, `sidepanel-left`, `user-message`, and `keyboard-bar`.
 
-     [x] 'content/web-ui/frontend/assistant-message.js': Reorganize state into the new taxonomy.
-     - Rename `dataProps` to `reactiveProps`. Keep `content`, `reasoning`, `prefillData`, `timings`, `waitingTime`.
-     - Rename `uiState` to `reactiveBindings`. Keep `reasonContentExpand`, `messageContentExpand`.
-     - Rename `viewProps` to `derivedBindings`. Keep `reasoningIcon`, `contentIcon`, `reasoningLength`, `contentLength`, `renderedContent`, `reasoningRendered`, `statsLine`, `reasoningHidden`, `contentHidden`.
-     - Demote `phase` and `charsPerToken` to private class floor fields: `#phase = 'waitingForData'` and `#charsPerToken = 4`.
-     - Keep `counter = 0` and `sentChars = 0` as public class floor fields.
-     - Update `startWaiting()` to remove the resets for `phase` and `waitingTime`, since they are initialized on class creation (component lifecycle is progressive).
+    [x] 'content/web-ui/frontend/assistant-message.js': Reorganize state into the new taxonomy.
+    - Rename `dataProps` to `reactiveProps`. Keep `content`, `reasoning`, `prefillData`, `timings`, `waitingTime`.
+    - Rename `uiState` to `reactiveBindings`. Keep `reasonContentExpand`, `messageContentExpand`.
+    - Rename `viewProps` to `derivedBindings`. Keep `reasoningIcon`, `contentIcon`, `reasoningLength`, `contentLength`, `renderedContent`, `reasoningRendered`, `statsLine`, `reasoningHidden`, `contentHidden`.
+    - Demote `phase` and `charsPerToken` to private class floor fields: `#phase = 'waitingForData'` and `#charsPerToken = 4`.
+    - Keep `counter = 0` and `sentChars = 0` as public class floor fields.
+    - Update `startWaiting()` to remove the resets for `phase` and `waitingTime`, since they are initialized on class creation (component lifecycle is progressive).
+1. Modernize AssistantMessage timekeeping with self-terminating heartbeat and derived timestamps
+  Refactor the component to use high-resolution monotonic time tracking instead of a state-mutating counter, allowing the UI to derive the "Time to First Sign of Life" dynamically.
+    [x] 'content/web-ui/frontend/assistant-message.js': Refactor timekeeping state and rendering logic
+    - Add `#instantiated = performance.now()` and specific phase trackers (`#ppStart`, `#reasonStart`, `#contentStart`, `#timingsStart`).
+    - Replace `waitingTime`, `startWaiting()`, and `stopWaiting()` with a `#timer` property that ticks every 1s. The timer must call `this.schedulePatch()` but automatically `clearInterval` itself if `!this.isConnected` or if `#phase` advances past `'waitingForData'`.
+    - Update `onPrefill`, `onReasoning`, `onContent`, and `onPerformanceTimings` to capture `performance.now()` into their respective trackers upon the first event. Rely on `BaseComponent` bound property setters to trigger UI updates, rather than manually calling `schedulePatch()` on prop mutations.
+    - Retain `this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }))` in `onReasoning` and `onContent` so `MessagesBox` can maintain auto-scroll during streaming.
+    - Rewrite `#buildStatsLine()` to derive the "Time to First Sign of Life" dynamically: `Math.min(...[all_trackers, now]) - #instantiated` (filtering out nulls).
+    - Ensure `timings` remains in `reactiveProps` so that assigning to it in `onPerformanceTimings` correctly triggers the final draw.
+    [x] 'content/web-ui/frontend/clanker-app.js': Remove external timekeeping orchestration
+    - Remove calls to `assistantMsg.startWaiting()` and `assistantMsg.stopWaiting()` in `#generateResponse` (both in the main flow and the `catch` block), since the component now manages its own timer lifecycle.

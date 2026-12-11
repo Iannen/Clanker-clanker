@@ -14,7 +14,8 @@ class MessagesBox extends BaseComponent {
     html = html;
     className = className;
 
-    scrollLock = false;
+    // i move this to boundprop so clanker app setting it tru  triggers refresh
+    //scrollLock = false;
 
     drawCallbacks = [
         () => {
@@ -25,6 +26,9 @@ class MessagesBox extends BaseComponent {
     ];
 
     boundProps = {
+        scrollLock: {
+            initial: false
+        },
         welcomeHidden: {
             initial: false,
         },
