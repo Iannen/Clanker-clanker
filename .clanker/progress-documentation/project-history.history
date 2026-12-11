@@ -2527,3 +2527,32 @@ That reframes the entry. The echo-always goal isn't met by recovering entities f
     bare-closer case are the input under test rather than derived syntax, and the section markers in the pass-through
     tests are test data defined in the render service, not in the delimiter class. Out of scope: coverage gaps, and
     the structure parity test stays parked.
+
+XI: AGENT TOOLING & CONTEXT SEMANTICS
+    Purpose: Close the agent's verification loop by letting it trigger test execution, while tightening context rules and naming to prevent tool-calling hallucinations.
+    - The agent could read files but had no way to run tests; additionally, the LLM needed stricter boundaries on what paths it could request, and clearer naming for project configuration files to explicitly identify the "project under development" context.
+    Actions:
+    - 'content/backend/asset_ingestion/assistant_message_parser.py': Add RunTests parser class — self-closing tag, no wire-format attributes, test_output/executed/test_cmd fields — and register it in ToolCalls transitions.
+    - 'content/backend/core/engine_deps/result.py': Add run_tests to IngestApplyResult and define the ExecutorService port.
+    - 'content/backend/asset_ingestion/ingestion_service.py': Extract RunTests nodes, attach the test command from project config, and populate run_tests on both early and final returns.
+    - 'content/backend/executor/executor_service.py': New module executing each RunTests node independently via subprocess, capturing stdout/stderr into test_output and setting executed.
+    - 'content/backend/controller.py' and 'content/clank-server.py': Inject ExecutorServiceImpl; /api/ingest sequences process_message → execute → generate_harness_reply.
+    - 'content/backend/render_pipeline/render_service.py': Format executed test output into the harness reply with no truncation, adjusting the no-new-paths early exit.
+    - 'content/a_lib/shared-assets/prompt-fragments/output-instructions/run_tests.output-template': New template, wired into the review prompt before review-mode.mode_instruction.
+    - 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': State that show only resolves paths listed in the rendered file_meta set.
+    - 'content/backend/core/core/entities.py': Point PudAssets.Configs.configuration_file at PathTokens.PUD + "/.clanker/pud_config.yaml".
+    - '.clanker/config.yaml': Rename to pud_config.yaml through the ingestion pipeline — a create towards the new filename updating the internal self-reference, plus a delete towards the old — clarifying its purpose for the LLM when generating show tags.
+    Reflection: Grouping these tooling and semantic updates clarifies the agent's operational boundaries: it can now execute tests in-loop, its file inspection is strictly bounded to rendered metadata, and the configuration file explicitly names its purpose.
+
+XII: FRONTEND REACTIVITY & UI PERFORMANCE
+    Purpose: Move the frontend off naive, lifecycle-coupled DOM updates onto an event-driven phase machine with frame-deferred projections.
+    - Every streamed token was triggering synchronous binding patches and scroll logic, and the waiting timer was glued to connectedCallback/disconnectedCallback overrides that BaseComponent's contracts forbid.
+    Actions:
+    - 'content/web-ui/frontend/assistant-message.js': Replace derived phases with onPrefill/onReasoning/onContent/onPerformanceTimings hooks that set this.phase directly; remove derivePhase and deriveCharsPerToken heuristics; default charsPerToken of 4 refined continuously during prefill.
+    - 'content/web-ui/frontend/assistant-message.js': Replace nested buildStatsLine branching with a switch on phase, rendering the cumulative left-to-right footer per phase.
+    - 'content/web-ui/frontend/assistant-message.js': Add startWaiting/stopWaiting timer methods, drop the lifecycle overrides, and inject stopWaiting as the first operation in each phase hook.
+    - 'content/web-ui/frontend/base-component.js': schedulePatch() batches boundProps updates through requestAnimationFrame behind a boolean guard; initial patching stays synchronous; drawCallbacks run after patching inside the frame.
+    - 'content/web-ui/frontend/messages-box.js': Replace scroll-lock bookkeeping with a public scrollLock property consumed by a drawCallback; remove scrollIfLocked/engageScrollLock/setScrollLocked and handleUnlockScroll.
+    - 'content/web-ui/frontend/clanker-app.js': startWaiting immediately before streamChatCompletion with stopWaiting as a catch-block failsafe; engage-scroll-lock listener sets scrollLock directly.
+    - 'content/web-ui/frontend/api-client.js': Align with the renamed lifecycle methods.
+    Reflection: Deferring projections into the paint cycle fixes the token-by-token churn while keeping initialization synchronous to avoid unpatched DOM flashes; the catch-block stopWaiting is the only guard against a timer outliving a failed request — there is no watchdog for silently stalled streams.

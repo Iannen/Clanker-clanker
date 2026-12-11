@@ -21,6 +21,7 @@ ChatGPT thoughtdump:
 - KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
 ```
 
+- I think kb bar is a mess, it could use some of that modernization.
 
 - add grep tool:
   - `<grep_tool cmd="short grep example"/>`
@@ -100,107 +101,44 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
-3. UI Performance: Defer DOM projections and scroll logic to next frame
-  Refactor the reactive system to batch DOM updates and scroll events into the browser's paint cycle.
-    [ ] 'content/web-ui/frontend/base-component.js': Implement frame-deferred patching and draw callbacks.
-        - Add a `schedulePatch()` method that uses `requestAnimationFrame` with a boolean guard to prevent redundant scheduling.
-        - Update the `boundProps` setter logic to call `schedulePatch()` instead of `#patchBindings()` directly.
-        - The `#patchBindings()` call at the end of `#initBindings()` remains synchronous — initialization is not deferred.
-        - Add a `drawCallbacks` property (default empty array) to the `BaseComponent` class.
-        - Inside the `schedulePatch` frame callback: execute `#patchBindings()` first, then iterate through and execute all functions in `drawCallbacks`.
-    [ ] 'content/web-ui/frontend/messages-box.js': Transition to declarative scroll locking.
-        - Add a public `scrollLock = false` property.
-        - Remove the `#scrollLocked` private field.
-        - Define a `drawCallbacks` list containing a lambda that checks `scrollLock` and, if true, sets `this.scrollTop = this.scrollHeight`.
-        - Replace the existing `message-updated` listener (currently calling `this.scrollIfLocked()`) with one that calls `this.schedulePatch()`.
-        - Remove `scrollIfLocked()`, `engageScrollLock()`, and `setScrollLocked()` methods.
-        - Update `addMessages()` to call `this.schedulePatch()` instead of `this.scrollIfLocked()`.
-        - Remove `#handleUnlockScroll` method.
-        - Update `focusin` and `wheel` listeners to inline `this.scrollLock = false` assignment.
-    [ ] 'content/web-ui/frontend/clanker-app.js': Update lock activation logic.
-        - Update the `engage-scroll-lock` event listener to directly set `this.messagesBox.scrollLock = true`.
+3. Modernize BaseComponent prop bindings and migrate AssistantMessage
+  Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
+
+  The new taxonomy relies on two dimensions: whether the property binds to HTML, and whether it is a static value or a derived function.
+  - `dataProps` (No HTML + Value): The raw incoming truth. Triggers reactive updates but does not bind to the DOM directly.
+  - `uiState` (HTML + Value): The interactive UI truth. Direct two-way binding for user interaction (toggles, inputs).
+  - `viewProps` (HTML + Func): Computed projections. Derives values for the DOM based on dataProps or uiState.
+
+    [ ] 'content/web-ui/frontend/base-component.js': Update binding initialization to support the new prop dictionaries.
+    - Add a normalization step (e.g., in `#initBindings`) that reads `dataProps` and `uiState` (plain values) and `viewProps` (functions) and maps them to the existing internal `{initial, derive}` spec shape.
+    - Continue to support the existing `boundProps` object for components that have not yet been migrated.
+    - Add dev-time console warnings if a prop name collides across the different dictionaries.
+    [ ] 'content/web-ui/frontend/assistant-message.js': Migrate from `boundProps` to the new 3-split system.
+    - Remove `boundProps`.
+    - Add `dataProps`: `content`, `reasoning`, `phase`, `prefillData`, `timings`, `charsPerToken`, `waitingTime`.
+    - Add `uiState`: `reasonContentExpand`, `messageContentExpand`.
+    - Add `viewProps`: `reasoningIcon`, `contentIcon`, `reasoningLength`, `contentLength`, `reasoningHidden`, `contentHidden`, `renderedContent`, `statsLine`.
+    - Add new `viewProp`: `reasoningRendered` to mirror the data/view projection used for content.
+    - Update the component's HTML string to change `data-bind="reasoning"` to `data-bind="reasoningRendered"`.
+
+  Target syntax for the prop dictionaries:
+  ```javascript
+  // 1. dataProps (No-HTML / Value)
+  dataProps = {
+      reasoning: '',
+      content: '',
+  };
+
+  // 2. uiState (HTML / Value)
+  uiState = {
+      reasonContentExpand: false,
+      messageContentExpand: true,
+  };
+
+  // 3. viewProps (HTML / Function)
+  viewProps = {
+      reasoningRendered: () => this.reasoning,
+      renderedContent: () => this.content ? renderMarkdown(this.content) : '',
+  };
+  ```
 IIII. Implemented
-3. Test tool call
-   [Llm emits <run_tests/> to trigger the configured test command; output returns as harness reply]
-     [x] 'content/backend/asset_ingestion/assistant_message_parser.py': Add RunTests parser class
-       - Self-closing tag, no wire-format attributes (`<run_tests/>`)
-       - test_output: str initialized to ""
-       - executed: bool initialized to False
-       - test_cmd: str initialized to ""
-       - Add RunTests to ToolCalls transitions list
-     [x] 'content/backend/core/engine_deps/result.py': Update contracts for new service
-       - Add `run_tests: list[Any] = field(default_factory=list)` to `IngestApplyResult`
-       - Add `ExecutorService(ABC)` port with `@abstractmethod def execute(self, res: IngestApplyResult) -> IngestApplyResult: ...`
-     [x] 'content/backend/asset_ingestion/ingestion_service.py': Extract RunTests and inject test_cmd
-       - Read `test_command` string from `.clanker/config.yaml` (`system.test_command`)
-       - Extract `RunTests` nodes from parse tree and attach `test_cmd` to each
-       - Pass the populated `run_tests` list into all returned `IngestApplyResult` instances (both early return and final return)
-     [x] 'content/backend/executor/__init__.py': Expose ExecutorServiceImpl
-     [x] 'content/backend/executor/executor_service.py': New module for test execution
-       - Implement `@dataclass class ExecutorServiceImpl(d.ExecutorService)`
-       - For each RunTests node with `test_cmd` populated:
-         - Execute the command via subprocess
-         - Set `node.test_output` to stdout/stderr or error message
-         - Set `node.executed = True`
-       - Run each instance independently (no dedup)
-       - Return the mutated `IngestApplyResult`
-     [x] 'content/backend/controller.py': Wire ExecutorService into controller
-       - Accept `executor` in `ClankController.__init__`
-       - Update `/api/ingest` to call `self.ingestion.process_message`, then `self.executor.execute`, then `self.prompt_service.generate_harness_reply` in turn
-     [x] 'content/clank-server.py': Initialize ExecutorService
-       - Instantiate `ExecutorServiceImpl` and inject it into `ClankController`
-     [x] 'content/backend/render_pipeline/render_service.py': Format test output into harness reply
-       - Find RunTests nodes where `executed == True`
-       - Format `test_output` as command output block in harness reply
-       - Ensure test output blocks are appended even if no new expanded paths were added (adjust the `if not added` early exit)
-       - No truncation
-     [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/run_tests.output-template': Output template
-       - Shows LLM how to emit `<run_tests/>` inside ToolCalls envelope
-     [x] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': Wire into review prompt
-       - Add run_tests.output-template to session instructions resolver for the 'review' prompt, before review-mode.mode_instruction
-
-4. Update show tool description
-   [Clarify that <show> only resolves paths from the rendered file_meta set]
-     [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Update rules
-       - <show> only resolves paths listed as <file_meta> in the rendered prompt.
-
-5. Frontend Message Footer & Token Estimation Refactor
-    Refactor the assistant message component to use an event-driven phase state machine and a standardized token estimation footer.
-    [x] 'content/web-ui/frontend/assistant-message.js': Implement event-driven phase tracking, token estimation, and a cumulative footer switch.
-        - Rename/standardize lifecycle methods to `onPrefill`, `onReasoning`, `onContent`, and `onPerformanceTimings`.
-        - Remove heuristic `#derivePhase()` and `#deriveCharsPerToken()` methods.
-        - Set `this.phase` directly within each lifecycle hook (init state is `null`).
-        - Implement default `charsPerToken` of 4; refine this ratio continuously within `onPrefill` as data drips in (`this.sentChars / pp.processed`).
-        - Replace the nested `if/else` logic in `#buildStatsLine` with a `switch` on `this.phase`.
-        - Implement the cumulative, left-to-right footer format. 
-        - Footer examples per phase:
-          P1 (init): `Waiting for server response N s`
-          P2 (prefill): `Prefill: 450/1200 tok (37%) · 1.2s  🕛 375 tok/s`
-          P3 (reasoning): `Prefill: 1200 tok · 3.4s · 352 tok/s │ Reasoning: ~310 t · 4.2s  🕛 74 tok/s`
-          P4 (content): `Prefill: 1200 tok · 3.4s · 352 tok/s │ Reasoning: ~310 t · 4.2s │ Content: ~180 t · 1.8s  🕛 76 tok/s`
-          P5 (final): `Prefill: 1200 tok · 3.4s · 352 tok/s │ Reasoning: ~310 t · 4.2s │ Content: ~180 t · 1.8s · 74 tok/s`
-          Fallback (if no PP data): `Prefill: N/A │ Reasoning: ~310 t · 4.2s │ Content: ~180 t · 1.8s · 74 tok/s`
-    [x] 'content/web-ui/frontend/clanker-app.js'
-      - Update references to renamed methods of assistant message class
-    [x] 'content/web-ui/frontend/api-client.js'
-      - align as required by above
-
-6. Rename project configuration file
-    Rename the project-level configuration file to improve naming consistency and update internal asset mappings.
-    [x] 'content/backend/core/core/entities.py': Update asset mapping to reflect the new filename.
-        - Update `PudAssets.Configs.configuration_file` to point to `PathTokens.PUD + "/.clanker/pud_config.yaml"`.
-    [x] '.clanker/config.yaml': Rename file to 'pud_config.yaml'.
-        - Issue create towards new filename (updating internal file reference to self), delete towards old 
-
-7. Refactor AssistantMessage waiting timer to decouple from DOM lifecycle
-  Remove lifecycle overrides (`connectedCallback`/`disconnectedCallback`) by moving the waiting interval into explicit start/stop methods managed by the network request cycle.
-
-    [x] 'content/web-ui/frontend/assistant-message.js': Add explicit timer lifecycle methods
-    - Remove `connectedCallback` and `disconnectedCallback` overrides entirely to comply with `BaseComponent` contracts.
-    - Implement `startWaiting()`: resets `this.phase = null` and `this.waitingTime = 0`, then assigns `this.#timerId` to a 1-second `setInterval` that increments `this.waitingTime`.
-    - Implement `stopWaiting()`: clears `this.#timerId` and sets it to `null` if it exists.
-    - Inject `this.stopWaiting()` as the first operation inside the `onPrefill`, `onReasoning`, and `onContent` methods to kill the timer instantly upon first token.
-
-    [x] 'content/web-ui/frontend/clanker-app.js': Orchestrate the timer around the API call
-    - In `#generateResponse`, invoke `assistantMsg.startWaiting()` immediately prior to `await apiClient.streamChatCompletion(...)`.
-    - Invoke `assistantMsg.stopWaiting()` inside the `catch` block as a failsafe to ensure the timer halts if the request throws before any stream callbacks fire.
