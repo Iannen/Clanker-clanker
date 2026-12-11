@@ -2358,3 +2358,201 @@ CCXXXXIV: DOCUMENT_EDIT END TO END
     - newcontent normalisation matters at the write site: content that does not end in a newline concatenates onto whatever follows it
     - domain and prompt are optional all the way down, which is what lets the frontend send null without a second code path
     - The continuation-message change is cosmetic but load-bearing: pointing the assistant at repository content rather than asserting completion tells it where to look next
+
+CCXXXXV: TOOL-CALL ENVELOPE CARRIES AN OPERATION COUNT
+    Purpose: Bind the model to emit the envelope's operation count from the first token, so open and close tags carry the same attribute and count validation can be added later without introducing a second parsing pass
+    - The count is echoed rather than enforced this iteration: compliance pressure first, arithmetic checks deferred
+    Actions:
+    - 'content/backend/asset_ingestion/assistant_message_parser.py': ToolCalls.OPEN and CLOSE extended to ('<{TAG} num_calls="', '$num_calls', '">') and ('</{TAG} num_calls="', '$num_calls', '">'); num_calls declared as a class attribute so __init_subclass__ tag substitution, _declared_slots and _bind_slot_attrs apply unchanged; the existing end-tag slot-echo comparison turns open/close disagreement into NoMatch, dropped envelope and UnclosedTagError
+    - 'content/a_lib/shared-assets/prompt-fragments/output-instructions/': the three templates emit a literal count matching their demonstrated operations — code-generation num_calls="6", backlog "1", repo_content_request "2"; the repr form is eval'd by PromptContentShaper._evaluate_template, and without it build_pattern emits a truncated '<tool_calls' returned as prompt text by the bare except
+    - 'content/test/ingestion/code_ingestion_service_tests.py': _wrap emits the attribute; bare <tool_calls> was skipped silently by the root parse loop, so every service test returned 200 with nothing written
+    - 'content/test/ingestion/assistant_message_parser_tests.py': TestReassembleFidelity CASES emit the attribute and now assert parsed-node presence alongside round-trip equality
+    - scope boundary: no layouts, config.template, doctrine, lost_and_found or shared_cfg.yaml audit
+    Reflection: The vacuous test case was the real find — round-trip fidelity passed on a bare envelope because reassemble() echoed the skipped input back unchanged with errs empty, so a parser that silently drops a construct still looks like it round-trips; assertions on parsed structure, not on equality alone, are what make the harness honest
+
+CCXXXXVI: PROMPT HIGHLIGHT NO LONGER ACCUMULATES ACROSS PRESSES
+    Purpose: Bug fix — pressing two prompt keys in sequence left both highlighted, since only a domain-key press ever cleared prior prompt state
+    Actions:
+    - 'content/web-ui/frontend/keyboard-bar.js': a reset helper restores the prompt buttons to 'kb-active'/'kb-inactive' based on index membership in '#previewDomain.prompts', called at the top of '#onPromptKey' before the '#busy' check and the render call
+    - '#refreshAllStates' deliberately not reused for the reset: it derives prompt highlighting from '#previewPrompt', which is null at repaint time, so it would erase the active/inactive distinction rather than restore it
+    - the post-render poke of the pressed button on the success path retained; visual reset only, no change to '#previewPrompt'/'#previewRendered' assignment and no move to name-based identity comparison
+    Reflection: Narrow fix, narrow blast radius — the residual is that collapsing and re-expanding the bar does not repaint, so a stale highlight survives until the next prompt press; deferred rather than folded in
+
+CCXXXXVII: REQUESTED FILE CONTENT IS DELIVERED IN THE FOLLOWING TURN
+    Purpose: Content the assistant asks for via show is delivered as the next user turn, where the assistant expects to find it, instead of being injected at the head of the conversation where its position contradicted the assistant's own reasoning and produced confusion
+    - The backend becomes the sole authority on whether a show request is real; the frontend stops holding a duplicate of that rule
+    Actions:
+    - 'content/backend/asset_ingestion/ingestion_service.py': show paths validated against a meta catalogue assembled by traversing resolvers the way '_resolve_document_edit' does, unioning 'meta_files' across every RepoContentResolver; four cases over parsed paths (P), catalogue (C) and request ledger (E) — novel-valid appends and sets the reply, already-available and out-of-catalogue stay silent, and an E-but-not-C entry is removed defensively; P deduplicated locally before applying, first-occurrence order preserved because block order follows list order
+    - 'content/backend/core/engine_deps/result.py': harness_reply added as a plain nullable field so it survives asdict into the '/api/ingest' response; every pre-flight rejection, parse-error and absent-domain/prompt return leaves it null
+    - 'content/web-ui/frontend/clanker-app.js': the generation loop breaks on harness_reply presence rather than on the expansion call's return value or a grew check; the messages box is cleared in the 'prompt-selected' listener so selecting a new domain/prompt discards prior history
+    - 'content/web-ui/frontend/messages-box.js': clear removes message nodes individually rather than emptying the container, so the welcome div survives; '#messages' reset, '#selectedMsg' nulled, welcomeHidden restored, '#scrollLocked' untouched
+    - 'content/web-ui/frontend/keyboard-bar.js': expandPaths no longer pushes to 'expanded_paths' or dedupes locally; it stores the returned domain/prompt and only then re-requests '/api/render-prompt'; '#sharedDomains'/'#pudDomains' deliberately not reassigned, since pristine boot arrays are what keeps the identity comparisons working and makes re-selection discard the accumulated ledger
+    - 'content/backend/render_pipeline/render_service.py': '_res_repo_content' stops consuming expanded_paths; the promotion loop, the remaining_meta/expanded_set filter and the assistant_selected_files block group are deleted, and every meta file renders as file_meta on every render
+    - 'content/backend/core/core/entities.py': assistant_selected_files removed from RepoContentResolver as structurally dead — promotion was its only producer; Prompt.expanded_paths kept as the client-held ledger the delta gate and demote branch depend on
+    - HARNESS_REPLY constant deleted: the reply is now None or concatenated Delims.FULL_FILE_BLOCK bodies read only for freshly-added paths under the PUD token, with read failures substituted as a short error body inside the same framing rather than dropping the file; no truncation, since meta_files carry no TruncationSpec
+    - landing constraint: the backend validity move, the frontend storage change and the loop change had to land together, since the frontend stopped validating while the loop stopped inspecting the return
+    Reflection: Position in the turn was the bug, not the delivery mechanism — the same bytes served the model when they arrived after its request rather than before it; moving the catalogue check server-side removed a rule the frontend had reimplemented badly, at the cost of coupling three components into a single landing; the frontend still shows the earlier preview render while headerStatus reports fresh counts, since '#previewRendered' is not invalidated
+
+
+CCXXXXVIII: CONFIG SURFACE MINIMALISED AND PRUNED TO VIABLE DECLARATIONS
+    Purpose: Prune dead declarations from the config surface and rebuild the shipped template as a minimally viable config — the fragments had accumulated references to filesets, domains and prompts that no longer existed anywhere
+    - Composition had moved from shared filelists into per-prompt resolvers, leaving the filelist layer and several declarations dangling; the template was worse off still, carrying an anchor no code recognised
+    Actions:
+    - '.clanker/config.yaml': `pud_filesets.old_tui` and `pud_domains.old_tui` deleted, `web-clank` standing as the sole pud domain; `pud_filesets.web_clank_essentials` deleted as inert (no resolver referenced it); `pud_filesets.nothing` deleted together with the `content_fileset: ¤ nothing` key it served, the web-clank resolver now declaring `meta_fileset` only; `excludes: [content/a__old_tui]` retained as still load-bearing while the directory remains on disk
+    - 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': `filelists.plan_mode`, `filelists.do_mode` and `filelists.doc_migration_mode` deleted, each prompt's resolvers now carrying that composition directly; `shared_domains.manifest-analysis` deleted; `backlog_excerpt` retained as the sole surviving filelist
+    - 'content/a_lib/templates/config.template': rewritten as minimal viable config — `anchor: repo_content` -> `anchor: repository`, repairing a live CorruptClanker from `_assemble_render` since `prompt.layout` declares only general instructions / repository / project documentation / session instructions; a `project documentation` resolver added so `_resolve_document_edit` can match `backlog.backlog` and backlog edits stop failing with "no matching MultiDocResolver file"; inline prompt bodies replaced by `¤ plan` / `¤ implement` / `¤ document`, settling the dangling `¤ plan_mode` / `¤ do_mode` / `¤ doc_migration_mode` lookups the filelists deletion left and renaming `impl` -> `implement`, `drain` -> `document`; the template's own `pud_filesets` block dropped since `¤ content-dir` and `¤ backlog_excerpt` resolve cross-config from `shared_cfg.yaml`, and `build_ordered_parsers` parses filesets ahead of resolvers so ordering is safe; no `shared_domains` added, fragments supplying those
+    - 'content/a_lib/shared-assets/config-fragments/system_cfg.yaml' deliberately untouched: its role in the post-tui app is unsettled, its key rows duplicating the hardcoded sets in `keyboard-bar.js`
+    Reflection: Pruning exposed that two deletions were not inert but latent faults — the template's wrong anchor and its missing document resolver were reachable at boot and at edit time respectively, so "minimal" needed resolving-from-fragments-alone as the acceptance bar rather than merely fewer declarations. `pud_filesets.empty`, `shared_filesets.clanker-shared-assets` remain unreferenced and unreplaced, and the `a__old_tui` exclusion stays until a sweep removes the directory it excludes.
+
+CCXXXXIX: FRONTEND DEFAULT INTERACTION STATE CORRECTED — HARNESS REPLIES AND SCROLL LOCK
+    Purpose: Two ux faults in which default state was decided in the wrong place — harness reply messages arrived expanded, and scroll lock had several competing activation paths so the view could latch without the user asking it to
+    - Both were state owned implicitly by the wrong component; the fix moves the decision to the one site that expresses user intent
+    Actions:
+    - 'content/web-ui/frontend/clanker-app.js': `open=false` assigned on the user-message built from `data.harness_reply` in `#generateResponse`, alongside content and before `addMessages` inserts it, relying on BaseComponent `#initBindings` adopting own props set pre-`connectedCallback` as initial; `user-message.js` `spec.initial` left as-is; no provenance labelling and no change to `assistant-message.js` `messageContentExpand`
+    - 'content/web-ui/frontend/messages-box.js': the `setScrollLocked(true)` closing `addMessages()` removed and replaced with `scrollIfLocked()` (no state mutation) so an engaged send still tracks the appended pair; `#handleScroll` and its `scroll` listener deleted, bottom-detection re-engagement gone, leaving no activation path outside input-box; `#scrollLocked` initial flipped to false; the optional-argument toggle in `setScrollLocked()` resolved into an explicit engage so no caller can toggle implicitly; engaging the state decoupled from `scrollToBottom()` so a keypress does not yank the view; `wheel` and `focusin` release handlers untouched
+    - 'content/web-ui/frontend/input-box.js': dispatches an engage-scroll-lock event from two sites — the bare-Escape branch (no ctrl/alt/meta) emits engage rather than the previous `toggle-scroll-lock`, and `#dispatchSubmit` emits after the `#halted` and empty-prompt guards beside the existing `submit` dispatch, one site covering both Enter and the Send button
+    - 'content/web-ui/frontend/clanker-app.js': the `toggle-scroll-lock` handler becomes an engage call on `messagesBox`, the no-arg toggle removed; `addMessages`-driven activation needs no change and harness-reply iterations in `#generateResponse` inherit the new behaviour with no edit
+    Reflection: Scroll lock became a deliberate mode rather than a detection heuristic — engage is explicit and only input-box can engage, while release stays where the user's own motion signals it. Activation now has exactly one owner, so the two bugs shared a cause: a default that was reachable from a side effect. Harness replies carry no marker distinguishing them from generated assistant output, deferred.
+
+CCXXXXX: SECTIONED DOCUMENT ADDRESSING — SLICE-WISE PRESENTATION AND UPDATES
+    Purpose: Let a document be presented to the assistant as a slice of it, and let the assistant update that slice — the capability to address a region of a document rather than the whole document, end to end through schema, outbound addressing, and application
+    - Whole-document addressing meant any partial excerpt was round-tripped as a replacement for the file; a section had to survive from declaration through render, parse, and back into the file without the assistant ever seeing the parts it was not shown
+    Actions:
+    - 'content/backend/core/core/entities.py': `section: str` added to `TruncationSpec`, non-nullable and undefaulted alongside `tail_lines`/`from_line`/`up_to`; optionality placed one level up so `File.truncation_spec` stays `None` for whole-document files and any File carrying a spec carries a section; declared as a real dataclass field because `ParserCtx` reads `data.get(raw_field.name)` over `fields(entity_cls)`, leaving an undeclared YAML key invisible to the `asdict` -> deserialize round-trip; `Delims.FILELIST_BLOCK` being a two-slot format string means the section attribute is assembled rather than templated, emitted only when a spec is present
+    - 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': `section` declared on both trunc specs — `backlog_excerpt` (`from_line`/`up_to`) and `project-history.history` (`tail_lines: 16`); `.clanker/config.yaml` needed no edit since `¤` references are opaque lookup keys stripped to `data[1:].lstrip()` and cannot carry attributes, and references share entity instances so per-reference override is impossible in principle; `FileParser.preprocess` passes the remainder through as `truncation_spec`, so the section lands wherever it appears
+    - 'content/backend/render_pipeline/render_service.py': the section attribute is emitted in the enveloping `<doc>` tag by `_res_multi_doc` and omitted when `truncation_spec is None` — the only outbound change; no dedup needed since one fragment is built per File and joined by anchor, so the same name under several sections renders as its own block
+    - 'content/backend/asset_ingestion/assistant_message_parser.py': `DocumentEdit` gains a `$section` slot, open/close matching being free since `end_tag` already compares `open_slots`; two classes in `transitions` because `match_pattern` joins literal parts with a fixed capture and has no optional-literal support, so sectioned and section-less forms cannot share a class, and both are gathered and concatenated since `tree.get(mod.DocumentEdit)` finds only one; the sectioned class added to `PromptContentShaper._TEMPLATE_NAMES`, `_evaluate_template` silently reverting to raw content on a missing binding
+    - 'content/backend/render_pipeline/content_shaper.py': a new strict geometry method returning offsets, separate from `split`, which stays as-is for the render path; offsets derive from marker line indices rather than being back-solved from block strings, since `split` prepends `"**truncated**\n"` to `middle` and joins blocks with a trailing newline so blocks do not reassemble byte-exactly; `_find_match_idx` reused rather than duplicated; strictness distinguishes bound-is-`None` (nothing to find) from bound-given-and-not-found (error); a spec whose every bound is `None` is rejected outright, as it splits to whole-document and silently wipes the file
+    - 'content/backend/asset_ingestion/ingestion_service.py': resolution takes name-only as requiring at least one File with `truncation_spec is None` (first wins) and name+section as requiring exactly one File with that name and section, with distinct log-only messages for section-supplied-but-no-spec, spec-present-but-different-section and name-unknown; edits grouped by name, which `FilelistValidator2._resolve_and_collect_collisions` makes the same partition as grouping by path; phase 1 reads each target once, computes every region as half-open `[start, end)` and rejects pairwise overlap, so same-section-twice falls out as span identity and a whole-document edit spanning `[0, len(raw))` overlaps any sectioned edit on the same file for free; phase 2 splices against the original content in `start` order, carrying `len(newcontent) - (end - start)` including the appended trailing newline into the offset accumulator; the all-or-nothing gate is preserved so any error empties every happy list
+    - 'content/a_lib/shared-assets/prompt-fragments/output-instructions/backlog.output-template': both edit forms taught, with the sectioned form stating that it reproduces the whole slice rather than a delta, and that the slice excludes its boundary lines so markers are not reproduced
+    - 'content/test/render/render_contentshaper_tests.py' and 'content/test/ingestion/code_ingestion_service_tests.py': ~20 `TruncationSpec(...)` call sites given `section=` as the mechanical cost of the required-field decision; `_document_edit_open/close` given sectioned variants, `_ENVELOPE_TAG_RE` matching on a leading `<` so a same-tag second class needs no change; the five name-only tests migrated to the sectioned form with the section their own spec declares, their asserted content already correct byte-for-byte; the disjoint-pair expectation corrected where it dropped a marker line; the region-newline assertion aligned with its sibling; `test_same_section_twice_rejected_as_overlap` asserting against the joined error list rather than position zero, and the `assertNotIn("a", content[start:end])` check replaced with one on the region's first and last characters
+    Reflection: Disjointness is what makes carried offsets exact — the clobber from two edits to one file became not constructible rather than detected, and order within a file stopped mattering. Keeping `split` lenient while the new method is strict preserved the render path against turning a config typo into a boot failure through the unhandled `_res_multi_doc`. Boundary exclusion is load-bearing rather than cosmetic: markers survive a write by design, so a form that reproduced them would accumulate duplicates and match the wrong marker on the following turn. The tests trailed the regime by a full landing — seven failures, all test-side, none requiring a source change — and the one expectation that dropped a marker line was the exact failure mode the regime exists to prevent, fixed in the expectation rather than the splicer.
+
+
+`/api/ingest` is the headline shape, verbatim: `res = self.ingestion.process_message(body)` then `res = self.prompt_service.generate_harness_reply(res)` inside one try, `return (200, "application/json", asdict(res))`, bare except → `(500, "text/plain", f"Ingest failed: {ex}")`. No `has_errors`, no result-field enumeration, no body key. `/api/render-prompt` still calls `deserialize_domain_prompt` directly, which is why that method stayed in ingestion.
+
+`api-client.js` closes the last question: `ingestFileChanges` throws on non-ok via `#describeFailure` with `FAILURE_SNIPPET_LIMIT = 160`, origin prefix `ingest:`. Combined with the 500 being `text/plain`, there is no entity body to recover on a failure path — A's client-side bullet was unsatisfiable against the shape B shipped.
+
+That reframes the entry. The echo-always goal isn't met by recovering entities from failures; it's met by eliminating business-level failure statuses in the first place, so every outcome the client acts on is a 200 carrying the echo. The 500 is terminal for the round loop by design.
+
+
+<N>: INGEST ROUND-TRIP COLLAPSES TO A SINGLE-STATUS DISPATCH WITH UNCONDITIONAL ENTITY ECHO
+    Purpose: Make one ingest call return one answer, and make the echoed entities cover every outcome the client acts on
+    - The controller branched on enumerated result fields and read body keys, several service returns dropped the
+      domain and prompt they had been handed, and the client discarded the response body on non-ok, so the stored
+      prompt went stale after any outcome that was not a bare success; the expanded-paths ledger could also record
+      show paths the model never received as file bodies, and re-requesting one could deadlock the round loop
+    Actions: collapse the endpoint, declare the wire contract at the port, and carry the entities through every return path
+    - 'content/backend/controller.py': /api/ingest is two statements in one try — process_message(body) then
+      generate_harness_reply(res) — returning 200 with asdict(res); the has_errors line is gone, no result field is
+      enumerated, no body key is read, and a bare except returns 500 text/plain on either path
+    - 'content/backend/core/engine_deps/result.py': IngestionService.process_message and
+      PromptService.generate_harness_reply are declared with their signatures; apply_file_changes and the render
+      path are no longer reachable from the controller, so the port names the wire contract rather than the internals
+    - 'content/backend/asset_ingestion/ingestion_service.py': process_message is the wire entry point — requires
+      'content', accepts domain/prompt both present or both absent, deserializes via the retained
+      deserialize_domain_prompt, then delegates; _apply_expansions and _meta_catalogue are deleted, _collect_resolvers
+      moves out, and _resolve_document_edit and _prefix_path stay
+    - 'content/backend/asset_ingestion/ingestion_service.py': every early return reporting parse errors, missing
+      paths, unexpected paths or document-edit errors carries the domain and prompt it received;
+      'domain=domain if attach else None' on the success return becomes unconditional attachment and the now-unused
+      'attach' local is deleted
+    - every pre-flight failure returns expanded=[], so the ledger never records a show path that was never rendered
+      into a file body and cannot be re-requested into a deadlock
+    - 'content/backend/render_pipeline/render_service.py': generate_harness_reply evaluates the result, diffs
+      res.expanded against prompt.expanded_paths and the resolver catalogue, applies additions and removals, and
+      composes the reply from what was newly added onto that same object; a no-op when domain or prompt is absent,
+      carrying both through either way
+    - 'content/web-ui/frontend/api-client.js': ingestFileChanges takes (content, selection), destructures inside,
+      sends both entity keys or neither, and throws on non-ok with the body truncated to FAILURE_SNIPPET_LIMIT = 160;
+      render, ingest, mode and stream origins prefix every throw
+    - 'content/web-ui/frontend/keyboard-bar.js': expandPaths is replaced by setSelected(data) — stores both entities,
+      clears the preview trio, calls #refreshAllStates(), resets headerStatus to its default, and reassigns #msgs from
+      the re-render
+    - 'content/web-ui/frontend/clanker-app.js': #ingestContent is two statements returning the parsed body or null
+      with the 500/400/200 branches and the silentEmpty flag gone; both callers run stream -> ingest ->
+      setSelected(data) -> break, and the catch shows one attributed toast, calling assistantMsg.appendError where an
+      assistant message exists to attach to
+    Reflection: The echo-always property is achieved by eliminating business-level failure statuses rather than by
+    recovering entities from failures — every outcome the client acts on is now a 200 carrying what it was given, and
+    the controller can no longer get this wrong because it inspects nothing. The residual gap is a 500 raised
+    mid-apply after some writes succeeded: that path is text/plain and terminal for the round loop by design, so the
+    stored prompt stays on its previous render and partial writes are not rolled back. Verified in the shipped files
+    rather than assumed — one guard did not survive as written: the boot/no-context check named expandPaths, which
+    this migration deletes, but its protection was preserved by relocating it inside setSelected after the state
+    refresh and before the render call, so selection state resets unconditionally and only the re-render is gated.
+    Accepted cost: one redundant /api/render-prompt per turn, byte-identical whenever expanded_paths has not grown.
+    Deliberately unaddressed: reply composition shape, iteration caps on the round loop, and mid-apply recovery.
+
+<N+1>: TEST SUITES DERIVE TAG SYNTAX FROM THE NODE CLASSES INSTEAD OF STRING ASSEMBLY
+    Purpose: Make the tests build tags the way the output templates do, so tag spelling has one owner
+    - The suites assembled tag syntax as literal strings and recovered structure from them by regex, so a spelling
+      change in the node classes produced a parse error that misreported its cause, and slot order became something a
+      test could get wrong independently of the classes under test
+    Actions: construct nodes and derive the strings, collapse duplicated setup, and correct the file-entry builder
+    - 'content/test/ingestion/code_ingestion_service_tests.py': the envelope is built from ToolCalls node children
+      instead of a literal string, with num_calls computed as the child count and passed as a string to match how the
+      templates pass it — true by construction, and the envelope-counting regex that silently reported zero matches
+      on a spelling change is gone
+    - the hand-written show and create literals in the prose-adjacency tests become node construction; self-closing
+      verbs take no children argument, construction is slot-order independent, and prose coexists with the envelope
+      node as plain strings exactly as the templates do, so those tests need no concatenation
+    - the per-verb open/close helper functions are deleted once call sites construct nodes directly
+    - the two disk doubles collapse to one parameterized on a contents dict, since nothing asserted the write and
+      delete accumulators on the read-only variant; the overlap test still asserts nothing was written
+    - the file-entry builder is corrected so 'name' is the basename and 'path' carries the full tokenized path, which
+      is what the service matches document edits against — production resolves name to path from the asset manifest
+      but that validator never runs in these tests, so the builder was emitting entities that could not exist at boot;
+      ten tests failed on this alone
+    - the missing-target test's entry declares a truncation spec, so a name-only edit takes the whole-document branch
+      and its message reads "no whole-document target ... declares a truncation spec; supply section=" — the assertion
+      is updated and the test renamed, since its fixture does supply the file
+    - the backlog path literal is defined once as a module constant instead of repeated inline in thirteen tests, and a
+      setup helper replaces the service-construction pair repeated in every doc-edit test
+    - a test whose name described a duplicate-pieces regression but whose body was a strict subset of the
+      discarded-tail-lines test — same fixture, same spec, same request, fewer assertions — is deleted, as is the
+      markers-remain test, which the happy-path exact-string assertion necessarily covers
+    - 'content/test/render/render_contentshaper_tests.py': the fourteen split tests and seven section_offsets tests
+      move to a cases table driven by subTest, following the parser suite's existing pattern; negative tail_lines,
+      invalid regex, marker on the last line, empty middle and up_to immediately after from_line are each preserved
+      as cases rather than dropped in translation
+    - 'content/test/ingestion/assistant_message_parser_tests.py': the seven round-trip cases construct the
+      corresponding nodes, derive the string, then parse back and assert structure — the shape the output templates
+      already use
+    Reflection: The suites stopped asserting literal tag spelling and that protection moved to the output templates,
+    which are the thing that should track syntax. Verification came from the suite going green rather than from
+    inspection, because consolidation loses edge cases silently — the builder fault is the proof, ten tests failing
+    on a fixture defect that predated this rewrite and was invisible while the fixture was merely self-consistent.
+    Two suites keep hand-written literals deliberately: raw bodies in the persistence and presentation cases and the
+    bare-closer case are the input under test rather than derived syntax, and the section markers in the pass-through
+    tests are test data defined in the render service, not in the delimiter class. Out of scope: coverage gaps, and
+    the structure parity test stays parked.
+
+XI: AGENT TOOLING & CONTEXT SEMANTICS
+    Purpose: Close the agent's verification loop by letting it trigger test execution, while tightening context rules and naming to prevent tool-calling hallucinations.
+    - The agent could read files but had no way to run tests; additionally, the LLM needed stricter boundaries on what paths it could request, and clearer naming for project configuration files to explicitly identify the "project under development" context.
+    Actions:
+    - 'content/backend/asset_ingestion/assistant_message_parser.py': Add RunTests parser class — self-closing tag, no wire-format attributes, test_output/executed/test_cmd fields — and register it in ToolCalls transitions.
+    - 'content/backend/core/engine_deps/result.py': Add run_tests to IngestApplyResult and define the ExecutorService port.
+    - 'content/backend/asset_ingestion/ingestion_service.py': Extract RunTests nodes, attach the test command from project config, and populate run_tests on both early and final returns.
+    - 'content/backend/executor/executor_service.py': New module executing each RunTests node independently via subprocess, capturing stdout/stderr into test_output and setting executed.
+    - 'content/backend/controller.py' and 'content/clank-server.py': Inject ExecutorServiceImpl; /api/ingest sequences process_message → execute → generate_harness_reply.
+    - 'content/backend/render_pipeline/render_service.py': Format executed test output into the harness reply with no truncation, adjusting the no-new-paths early exit.
+    - 'content/a_lib/shared-assets/prompt-fragments/output-instructions/run_tests.output-template': New template, wired into the review prompt before review-mode.mode_instruction.
+    - 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': State that show only resolves paths listed in the rendered file_meta set.
+    - 'content/backend/core/core/entities.py': Point PudAssets.Configs.configuration_file at PathTokens.PUD + "/.clanker/pud_config.yaml".
+    - '.clanker/config.yaml': Rename to pud_config.yaml through the ingestion pipeline — a create towards the new filename updating the internal self-reference, plus a delete towards the old — clarifying its purpose for the LLM when generating show tags.
+    Reflection: Grouping these tooling and semantic updates clarifies the agent's operational boundaries: it can now execute tests in-loop, its file inspection is strictly bounded to rendered metadata, and the configuration file explicitly names its purpose.
+
+XII: FRONTEND REACTIVITY & UI PERFORMANCE
+    Purpose: Move the frontend off naive, lifecycle-coupled DOM updates onto an event-driven phase machine with frame-deferred projections.
+    - Every streamed token was triggering synchronous binding patches and scroll logic, and the waiting timer was glued to connectedCallback/disconnectedCallback overrides that BaseComponent's contracts forbid.
+    Actions:
+    - 'content/web-ui/frontend/assistant-message.js': Replace derived phases with onPrefill/onReasoning/onContent/onPerformanceTimings hooks that set this.phase directly; remove derivePhase and deriveCharsPerToken heuristics; default charsPerToken of 4 refined continuously during prefill.
+    - 'content/web-ui/frontend/assistant-message.js': Replace nested buildStatsLine branching with a switch on phase, rendering the cumulative left-to-right footer per phase.
+    - 'content/web-ui/frontend/assistant-message.js': Add startWaiting/stopWaiting timer methods, drop the lifecycle overrides, and inject stopWaiting as the first operation in each phase hook.
+    - 'content/web-ui/frontend/base-component.js': schedulePatch() batches boundProps updates through requestAnimationFrame behind a boolean guard; initial patching stays synchronous; drawCallbacks run after patching inside the frame.
+    - 'content/web-ui/frontend/messages-box.js': Replace scroll-lock bookkeeping with a public scrollLock property consumed by a drawCallback; remove scrollIfLocked/engageScrollLock/setScrollLocked and handleUnlockScroll.
+    - 'content/web-ui/frontend/clanker-app.js': startWaiting immediately before streamChatCompletion with stopWaiting as a catch-block failsafe; engage-scroll-lock listener sets scrollLock directly.
+    - 'content/web-ui/frontend/api-client.js': Align with the renamed lifecycle methods.
+    Reflection: Deferring projections into the paint cycle fixes the token-by-token churn while keeping initialization synchronous to avoid unpatched DOM flashes; the catch-block stopWaiting is the only guard against a timer outliving a failed request — there is no watchdog for silently stalled streams.

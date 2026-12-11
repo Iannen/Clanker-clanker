@@ -30,6 +30,7 @@ class TruncationSpec(Entity):
     tail_lines: int | None
     from_line: str | None
     up_to: str | None
+    section: str
 
 @dataclass
 class File(Entity):
@@ -77,7 +78,6 @@ class RepoContentResolver(Resolver):
     content_fileset: PudFileset | None
     meta_fileset: PudFileset | None
     user_selected_files: list[str] = field(default_factory=list)
-    assistant_selected_files: list[str] = field(default_factory=list)
     meta_files: list[str] = field(default_factory=list)
     type: str = "repo-content"
 
@@ -123,6 +123,7 @@ class AssetPack(RepoItem):
 class Delims:
     SECTION_HEADER = "# {}"
     FILELIST_BLOCK = "<doc name=\"{}\">\n{}\n</doc>"
+    FILELIST_BLOCK_SECTIONED = "<doc name=\"{}\" section=\"{}\">\n{}\n</doc>"
     FULL_FILE_BLOCK = "<file path=\"{}\">\n{}\n</file>"
 
     SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
@@ -159,7 +160,7 @@ class ClankerAssets:
 
 class PudAssets:
     class Configs(StrEnum):
-        configuration_file = PathTokens.PUD + "/.clanker/config.yaml"
+        configuration_file = PathTokens.PUD + "/.clanker/pud_config.yaml"
 
     class Directories(StrEnum):
         CONTENTS = PathTokens.PUD + "/content"

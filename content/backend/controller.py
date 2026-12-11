@@ -25,9 +25,10 @@ def POST(path: str):
 
 
 class ClankController:
-    def __init__(self, prompt_service, ingestion, gpu_box_url: str):
+    def __init__(self, prompt_service, ingestion, executor, gpu_box_url: str):
         self.prompt_service = prompt_service
         self.ingestion = ingestion
+        self.executor = executor
         self.gpu_box_url = gpu_box_url
 
     @GET("/api/boot")
@@ -58,20 +59,17 @@ class ClankController:
     @POST("/api/ingest")
     def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
         try:
-            content = body["content"]
-            domain = None
-            prompt = None
-            if body.get("domain") is not None and body.get("prompt") is not None:
-                domain, prompt = self.ingestion.deserialize_domain_prompt({"domain": body["domain"], "prompt": body["prompt"]})
-            result = self.ingestion.apply_file_changes(content, domain=domain, prompt=prompt)
-        except ValueError as ex:
-            return (400, "text/plain", str(ex))
+            res = self.ingestion.process_message(body)
+            res = self.executor.execute(res)
+            res = self.prompt_service.generate_harness_reply(res)
         except Exception as ex:
             return (500, "text/plain", f"Ingest failed: {ex}")
 
-        has_errors = bool(result.missing_paths or result.unexpected_paths or result.parse_errors or result.document_edit_errors)
-        status = 400 if has_errors else 200
-        return (status, "application/json", asdict(result))
+        return (200, "application/json", {
+            "harness_reply": res.harness_reply,
+            "domain": asdict(res.domain) if res.domain is not None else None,
+            "prompt": asdict(res.prompt) if res.prompt is not None else None,
+        })
 
     @POST("/v1/chat/completions")
     @POST("/api/mode/desktop")

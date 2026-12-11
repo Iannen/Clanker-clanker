@@ -11,6 +11,7 @@ from urllib.parse import urlsplit, parse_qs
 from backend.adapters import LinuxDiskAdapter, RuamelYamlParserAdapter
 from backend.asset_ingestion import IngestionServiceImpl
 from backend.render_pipeline import PromptServiceImpl
+from backend.executor import ExecutorServiceImpl
 from backend.controller import ROUTES, ClankController
 
 _FRONTEND_DIR = Path(__file__).parent / "web-ui" / "frontend"
@@ -99,10 +100,12 @@ def main() -> None:
 
     ingestion = IngestionServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)
     prompt_service = PromptServiceImpl(files=files_adapter)
+    executor = ExecutorServiceImpl()
 
     controller = ClankController(
         prompt_service=prompt_service,
         ingestion=ingestion,
+        executor=executor,
         gpu_box_url=GPU_BOX_URL,
     )
     server = ClankServer(controller)

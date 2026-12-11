@@ -13,7 +13,7 @@ TEST_COMMAND_PATH = ("system", "test_command")
 APPLY_COMMAND_PATH = ("system", "apply_command")
 
 REPO_ROOT = Path.cwd()
-CONFIG_PATH = REPO_ROOT / ".clanker" / "config.yaml"
+CONFIG_PATH = REPO_ROOT / ".clanker" / "pud_config.yaml"
 
 def _fail(msg: str) -> NoReturn:
     print(f"Save aborted: {msg}", file=sys.stderr)

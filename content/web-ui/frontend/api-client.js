@@ -1,17 +1,25 @@
+const FAILURE_SNIPPET_LIMIT = 160;
+
 export class ApiClient {
-    async #post(endpoint, options = {}) {
+    async #post(endpoint, options = {}, origin) {
         const response = await fetch(endpoint, {
             method: 'POST',
             ...options
         });
 
         if (!response.ok) {
-            const body = await response.json().catch(() => null);
-            const msg = body?.error?.message ?? body?.error ?? response.statusText;
-            throw new Error(msg);
+            throw new Error(`${origin}: ${await this.#describeFailure(response)}`);
         }
 
         return response.json();
+    }
+
+    async #describeFailure(response) {
+        const text = await response.text().catch(() => '');
+        const detail = text.trim() || response.statusText;
+        return detail.length > FAILURE_SNIPPET_LIMIT
+            ? detail.slice(0, FAILURE_SNIPPET_LIMIT) + '…'
+            : detail;
     }
 
     async boot() {
@@ -26,21 +34,30 @@ export class ApiClient {
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({ domain, prompt })
-        });
+        }, 'render');
     }
 
-    async ingestFileChanges(content, domain = null, prompt = null) {
+    async ingestFileChanges(content, { domain = null, prompt = null } = {}) {
+        const payload = { content };
+        // The wire contract keeps domain and prompt both present or both absent.
+        if (domain && prompt) {
+            payload.domain = domain;
+            payload.prompt = prompt;
+        }
+
         const response = await fetch('/api/ingest', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ domain, prompt, content })
+            body: JSON.stringify(payload)
         });
 
-        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+            throw new Error(`ingest: ${await this.#describeFailure(response)}`);
+        }
 
-        return { status: response.status, data };
+        return response.json();
     }
 
     async switchMode(mode) {
@@ -49,17 +66,17 @@ export class ApiClient {
             llama_cpp: '/api/mode/llama_cpp',
             strata: '/api/mode/strata'
         };
-        return this.#post(paths[mode]);
+        return this.#post(paths[mode], {}, 'mode');
     }
 
-    async streamChatCompletion({ messages, max_tokens, onToken, onReasoning, onPrefill, onTimings } = {}) {
+    async streamChatCompletion({ messages, max_tokens, onContent, onReasoning, onPrefill, onPerformanceTimings } = {}) {
         const response = await fetch('/v1/chat/completions', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({
-                model: 'qwen-47k',
+                //model: 'qwen-47k',
                 //model: 'CyberTiel-4',
                 messages,
                 stream: true,
@@ -67,7 +84,7 @@ export class ApiClient {
                 ...(max_tokens !== undefined ? { max_tokens: max_tokens } : {})
             })
         });
-        if (!response.ok) throw new Error('Server error: ' + response.statusText);
+        if (!response.ok) throw new Error('stream: Server error: ' + response.statusText);
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -115,7 +132,7 @@ export class ApiClient {
                 const token = toDeltaString(delta.content);
 
                 if (token) {
-                    onToken(token);
+                    onContent(token);
                 }
             } catch {}
         };
@@ -139,7 +156,7 @@ export class ApiClient {
 
         if (buffer) processLine(buffer);
 
-        if (timings) onTimings(timings);
+        if (timings) onPerformanceTimings(timings);
     }
 }
 

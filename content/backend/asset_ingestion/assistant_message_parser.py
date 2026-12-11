@@ -406,11 +406,33 @@ class DocumentEdit(Parser):
     name = "$name"
 
 
+class DocumentEditSectioned(Parser):
+    """Section-targeted document edit. Disjoint from DocumentEdit: the literal
+    '" section="' part cannot be matched by DocumentEdit's single-capture pattern,
+    since a capture may not contain a quote character."""
+    TAG = "document_edit"
+    OPEN = ('<{TAG} name="', '$name', '" section="', '$section', '">')
+    CLOSE = ('</{TAG} name="', '$name', '" section="', '$section', '">')
+    name = "$name"
+    section = "$section"
+
+
+class RunTests(Parser):
+    TAG = "run_tests"
+    SELF_CLOSING = ('<{TAG}/>')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.test_output = ""
+        self.executed = False
+        self.test_cmd = ""
+
+
 class ToolCalls(Parser):
     TAG = "tool_calls"
     OPEN = ('<{TAG} num_calls="', '$num_calls', '">')
     CLOSE = ('</{TAG} num_calls="', '$num_calls', '">')
-    transitions = [Create, Update, Delete, Show, DocumentEdit]
+    transitions = [Create, Update, Delete, Show, DocumentEdit, DocumentEditSectioned, RunTests]
     num_calls = "$num_calls"
 
 

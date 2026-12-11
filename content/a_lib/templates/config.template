@@ -1,25 +1,14 @@
 system:
   test_command: "echo 'No tests configured' && true"
   apply_command: "echo 'No apply command configured' && true"
-  
-pud_filesets:
-  content: { includes: [content]}
 
 pud_domains:
   files:
     resolvers:
-      - { anchor: repo_content, type: repo-content, content_fileset: ¤ content}
+      - { anchor: repository, type: repo-content, content_fileset: ¤ content-dir }
+      - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]}
+      #- { anchor: project documentation, type: multi-document-retrieval, files: ¤ planner }
     prompts:
-      - name: plan
-        render:
-          resolvers:
-            - { anchor: session instructions, type: multi-document-retrieval, files: ¤ plan_mode }
-      - name: impl
-        render:
-          resolvers:
-            - {anchor: session instructions, type: multi-document-retrieval, files: ¤ do_mode}
-
-      - name: drain
-        render:
-          resolvers:
-            - {anchor: session instructions, type: multi-document-retrieval, files: ¤ doc_migration_mode}
+      - ¤ plan
+      - ¤ implement
+      - ¤ document

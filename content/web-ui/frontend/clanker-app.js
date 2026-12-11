@@ -69,6 +69,7 @@ class ClankerApp extends BaseComponent {
         { target: 'inputBox', event: 'submit', handler: (e) => { this.#generateResponse(e.detail); } },
         { target: 'keyboardBar', event: 'prompt-selected', handler: () => {
             this.keyboardBar.setExpanded(false);
+            this.messagesBox.clear();
             this.messagesBox.classList.remove('hidden');
             this.inputBox.classList.remove('hidden');
             this.inputBox.focus();
@@ -76,8 +77,8 @@ class ClankerApp extends BaseComponent {
         { target: 'keyboardBar', event: 'prompt-copied', handler: () => {
             this.toast.show('📋 Prompt copied to clipboard');
         } },
-        { target: 'self', event: 'toggle-scroll-lock', handler: () => {
-            this.messagesBox.setScrollLocked();
+        { target: 'self', event: 'engage-scroll-lock', handler: () => {
+            this.messagesBox.scrollLock = true;
         } },
         { target: 'messagesBox', event: 'focus-input', handler: () => {
             this.inputBox.focus();
@@ -146,44 +147,9 @@ class ClankerApp extends BaseComponent {
         }
     }
 
-    async #ingestContent(content, { silentEmpty = false, domain = null, prompt = null } = {}) {
+    async #ingestContent(content, selection) {
         if (!content) return null;
-
-        try {
-            const { status, data } = await apiClient.ingestFileChanges(content, domain, prompt);
-
-            if (status === 500) {
-                this.toast.show('❌ Server error: ' + (data?.error || 'Ingest failed'));
-                return null;
-            }
-
-            if (status === 400) {
-                const parts = [];
-                if (data.parse_errors?.length) parts.push(`parse errors (${data.parse_errors.length})`);
-                if (data.missing_paths?.length) parts.push(`missing: ${data.missing_paths.join(', ')}`);
-                if (data.unexpected_paths?.length) parts.push(`unexpected: ${data.unexpected_paths.join(', ')}`);
-                if (data.document_edit_errors?.length) parts.push(`document edits: ${data.document_edit_errors.join('; ')}`);
-                this.toast.show('❌ ' + parts.join(' · '));
-                return null;
-            }
-
-            const parts = [];
-            if (data.created?.length) parts.push(`${data.created.length} created`);
-            if (data.updated?.length) parts.push(`${data.updated.length} updated`);
-            if (data.deleted?.length) parts.push(`${data.deleted.length} deleted`);
-            if (data.document_edits?.length) parts.push(`${data.document_edits.length} document edits`);
-
-            if (parts.length === 0 && silentEmpty) {
-                // suppress empty toast to avoid noise on auto-ingest
-            } else {
-                this.toast.show('✅ ' + (parts.join(', ') || 'No changes applied'));
-            }
-
-            return data;
-        } catch (error) {
-            this.toast.show('❌ ' + (error.message || 'Ingest failed'));
-            return null;
-        }
+        return await apiClient.ingestFileChanges(content, selection);
     }
 
     async #ingestSelected() {
@@ -193,10 +159,11 @@ class ClankerApp extends BaseComponent {
             return;
         }
 
-        const { domain, prompt } = this.keyboardBar.getSelected();
-        const data = await this.#ingestContent(msg.content, { domain, prompt });
-        if (data?.expanded?.length) {
-            await this.keyboardBar.expandPaths(data.expanded);
+        try {
+            const data = await this.#ingestContent(msg.content, this.keyboardBar.getSelected());
+            await this.keyboardBar.setSelected(data);
+        } catch (error) {
+            this.toast.show('❌ ' + (error.message || 'Ingest failed'));
         }
     }
 
@@ -214,25 +181,30 @@ class ClankerApp extends BaseComponent {
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
                 assistantMsg.sentChars = totalChars;
 
+                assistantMsg.startWaiting();
+
                 await apiClient.streamChatCompletion({
                     messages: fullHistory,
-                    onToken: (token) => assistantMsg.updateContent(token),
-                    onReasoning: (reasoningToken) => assistantMsg.updateReasoning(reasoningToken),
+                    onContent: (token) => assistantMsg.onContent(token),
+                    onReasoning: (reasoningToken) => assistantMsg.onReasoning(reasoningToken),
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),
-                    onTimings: (t) => assistantMsg.setPerformanceTimings(t),
+                    onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
                 });
 
-                const { domain, prompt: selectedPrompt } = this.keyboardBar.getSelected();
-                const data = await this.#ingestContent(assistantMsg.content, { silentEmpty: true, domain, prompt: selectedPrompt });
+                assistantMsg.stopWaiting();
 
-                if (!data?.expanded?.length) break;
-                const grew = await this.keyboardBar.expandPaths(data.expanded);
-                if (!grew) break;
+                const data = await this.#ingestContent(assistantMsg.content, this.keyboardBar.getSelected());
+                await this.keyboardBar.setSelected(data);
+
+                if (!data?.harness_reply) break;
 
                 userMsg = document.createElement('user-message');
-                userMsg.content = '[The requested file contents are in repository content]';
+                userMsg.content = data.harness_reply;
+                userMsg.open = false;
             }
         } catch (error) {
+            assistantMsg.stopWaiting();
+            this.toast.show('❌ ' + (error.message || 'Request failed'));
             assistantMsg.appendError(error.message);
         } finally {
             this.inputBox.setDisabled(false);

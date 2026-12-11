@@ -1,10 +1,25 @@
+JOKES = [
+    "Why do programmers prefer the dark mode? Because light attracts bugs.",
+]
+
+QUIT_WORDS = {"q", "quit", "exit"}
+
+
+def list_jokes():
+    for index, text in enumerate(JOKES, start=1):
+        print(f"{index}. {text}")
+
+
 def main():
-    print("Hello World!")
+    while True:
+        list_jokes()
+        choice = input(f"\nSelect a joke (1-{len(JOKES)}), or q to quit: ").strip()
 
+        if choice.lower() in QUIT_WORDS:
+            print("Bye!")
+            break
 
-def joke():
-    print("Why do programmers prefer the dark mode? Because light attracts bugs.")
-
-
-if __name__ == "__main__":
-    main()
+        if choice.isdigit() and 1 <= int(choice) <= len(JOKES):
+            print(f"\n{JOKES[int(choice) - 1]}\n")
+        else:
+            print(f"Not a valid choice: {choice!r}\n")

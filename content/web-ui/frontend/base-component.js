@@ -5,10 +5,12 @@ export class BaseComponent extends HTMLElement {
     listeners = [];
     boundProps = {};
     hostAttrs = {};
+    drawCallbacks = [];
 
     #boundValues = {};
     #bindingTokens = [];
     #autoBindingTokens = [];
+    #patchScheduled = false;
 
     async connectedCallback() {
         this.connected = true;
@@ -58,6 +60,18 @@ export class BaseComponent extends HTMLElement {
 
     setup() {}
 
+    schedulePatch() {
+        if (this.#patchScheduled) return;
+        this.#patchScheduled = true;
+        requestAnimationFrame(() => {
+            this.#patchScheduled = false;
+            this.#patchBindings();
+            for (const cb of this.drawCallbacks) {
+                cb();
+            }
+        });
+    }
+
     #initBindings() {
         for (const [propName, spec] of Object.entries(this.boundProps)) {
             if (spec.derive) {
@@ -84,7 +98,7 @@ export class BaseComponent extends HTMLElement {
                 get: () => this.#boundValues[propName],
                 set: (val) => {
                     this.#boundValues[propName] = val;
-                    if (this.connected) this.#patchBindings();
+                    if (this.connected) this.schedulePatch();
                 },
             });
         }

@@ -1,78 +1,144 @@
-I. Thoughdump
-
-4. Git / repo-embedded PR-inspired workflow (aspirational)
-   - Combine "integrate git ops" with a clanker-native PR-inspired concept:
-     repo-local requests, not GitHub/API-backed PRs.
-   - What to consider:
-     - ID scheme: sequential id, slug, uuid
-     - State model: draft → review → approve/reject → merged/discarded
-     - Persistence: one file per request, registry/state file, tracked config
-     - Actors/roles: requester, reviewer(s), identity representation
-     - Linkage: request → backlog item/task
-     - Boundary: local review/merge gate vs actual git commits/branch flow
-     - Git integration: commits, branches, status, history — how much stays clanker-native
-
-7. Promptable/persisted backlog items (aspirational)
-   - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
-   - What to consider:
-     - Persistence: one-file-per-backlog (or one-file-per-item) vs registry/state files
-     - ID scheme: sequential, slug, or uuid
-     - Structure: backlog → items → file/fileset references
-     - Prompt boundary: resolved file content inlined vs referenced, vs fetched on demand
-     - Render path: renderservice dispatch for an item/prompt, state-aware (draft vs approved)
-     - Lifecycle: item states, move/renumber handling
-
-11. Provider model:
-   - Reframe "inference agents" as providers; find the right provider model for the system
-   - Public (copy/paste GUI): user pastes prompts into Gemini-like UIs and copies replies back; no API, free tier
-   - For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
-   - GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
-
-1. Add GET /api/repositories and drop the cwd concept
-   - Add a route/endpoint listing sibling projects and clanker itself
-   - Frontend queries it on boot to discover projects and choose the target
-   - Remove the backend's reliance on cwd; the PUD path is supplied by the client, not inferred from working directory
+./bin/basalt serve models/Qwen4-35B-A3B-NVFP4.basalt \
+        --alias Qwen4-35B-A3B-NVFP4 \
+        --port 8080 \
+        --max-context 262144 \
+        --kv int8 \
+        --spec 8 \
+        --vram-reserve-mib 128 \
+        --expert-profile-save models/qwen4-nvfp4.prof \
+        --drafter mtp \
+        --vision dynamic \
+        --prefill-cpu-share 0.2 \
+        --wait-stats
 
 
-II. The wishlist
+I. Scratchpad
+# landing zone
 
-- polystrata provider
-- <show/> content temporal fix
-- assistantmsg content unfuck
-- frontend tokenmeter on relevant content bearing elements, instead of charcounter
+```
+ChatGPT thoughtdump:
+- InputBox.#halted → rename to public disabled; delete setDisabled(). (this must remain so that user can input text while msgs stream, but not send new msg)
+- KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
+```
 
-III. Items under development
+- I think kb bar is a mess, it could use some of that modernization.
 
-III. Bugs under investigation:
- 
- - backend dont send PP data -> phased footer info collapses untill streaming is done.
+- add grep tool:
+  - `<grep_tool cmd="short grep example"/>`
+  - restrict output, return warning if too large
+  - constrain on meta files only
 
-Backlog tail, Selected item/items:
+- git related tool calls
+- give implement prompt access to test tool
 
-repository presentation review
+- new service, to handle tool calls
+  - ingestion becomes responsible for converting domain and prompt json to entities, assitantmsg to parseresult
+  - this travels to new service, returns something to controller
+  - and then the output of that travels to renderservice for interpretation into harness reply or not
+  - and then 200 from controller
 
+- documents (like the backlog sections) might be given a static meta-tag representation with `<show>` tool call functionality so they can be lazily loaded instead of pre-delivered
 
-Backlog tail end
+- modernize keyboard-bar DOM manipulation
+  - `#refreshAllStates()` manually toggles CSS classes instead of using `boundProps`
+  - migrate to reactive state for consistency across frontend components
 
-VI. finished items
+# low value
 
-1. Tool call envelopes require an operation count on both open and close tag
-    [x] 'content/backend/asset_ingestion/assistant_message_parser.py': Add required num_calls slot to ToolCalls open and close tuples
-        - extend ToolCalls.OPEN to ('<{TAG} num_calls="', '$num_calls', '">') and ToolCalls.CLOSE to ('</{TAG} num_calls="', '$num_calls', '">')
-        - declare num_calls = "$num_calls" as a class attribute so __init_subclass__ tag substitution, _declared_slots and _bind_slot_attrs apply unchanged
-        - rely on the existing end_tag slot-echo comparison; open/close disagreement already returns NoMatch, drops the envelope and yields UnclosedTagError
-        - no counting logic, no validator, no new error class, no change to match_pattern / open_tag / build_pattern / parse
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': Supply a constructor count matching the ops demonstrated
-        - repr form is eval'd by PromptContentShaper._evaluate_template and rendered via reassemble_formatted
-        - pass num_calls="6" to ToolCalls(...) to match the 2 Update, 2 Create, 2 Delete examples
-        - without it tag_attrs is empty and build_pattern emits a truncated '<tool_calls' with no closing bracket, returned as prompt text by the bare except
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/backlog.output-template': Emit the num_calls attribute in place of the bare envelope tag
-        - single document_edit example, so num_calls="1" on open and close
-    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template': Emit the num_calls attribute in place of the bare envelope tag
-        - two show examples, so num_calls="2" on open and close
-    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Update the _wrap helper to emit the num_calls attribute
-        - every service test routes through _wrap; bare <tool_calls> is skipped silently by the root parse loop, yielding empty lists and a 200 with nothing written
-    [x] 'content/test/ingestion/assistant_message_parser_tests.py': Update TestReassembleFidelity CASES to emit the num_calls attribute
-        - round-trip equality passes vacuously on a bare envelope because reassemble() echoes the skipped input back unchanged and errs stays empty
-        - assert parsed node presence alongside round-trip equality so a silent skip is caught
-    - scope boundary: no audit of layouts, config.template, doctrine files, lost_and_found or shared_cfg.yaml is required; the six entries above are the complete surface
+Provider model:
+  - Reframe "inference agents" as providers; find the right provider model for the system
+  - Public (copy/paste GUI): user pastes prompts into Gemini-like UIs and copies replies back; no API, free tier
+  - For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
+  - GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
+
+# medium value
+
+Promptable/persisted backlog items
+  - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
+  - Then files to work on already settled -> get to work implementing
+
+# high value
+
+Test tool call
+  - LLM can call a test command and get the output back as a tool result.
+  - Not detailed yet: what commands, where they run, what comes back.
+
+Add GET /api/repositories and drop the cwd concept
+  - let user select active repo from the frontend on boot.
+
+- dead asset cleanup: delete files not used
+  - clanker work? ingestion work?
+
+- update show tool description to clarify that set is constrained to meta fileset
+  - <show> only resolves paths listed as <file_meta> in the rendered prompt; anything else is silently dropped
+II. Refinements
+1. A message containing tool calls receives a single reply accounting for all of them
+- why: the model's only feedback is file content arriving on a later turn, so a successful call, a refused call, and a call that was never parsed are indistinguishable to it; results are grouped into flat lists by operation type with no correspondence back to individual calls, and those lists reach the frontend rather than the model
+- done when: a message carrying a tool call block returns one reply covering every call in it, with a stated reason for anything that did not execute; a message carrying no tool call block returns nothing; a re-requested show path already in the ledger is checked for freshness — reissued if the file has changed on disk, reported as unchanged if it has not
+- scope: what the model receives as reply; frontend notification is unchanged and separate; freshness check applies to show paths already in the expansion ledger
+- open: how the reply is composed — per-call lines mirroring call order, or a grouped account; whether an unrecognised call can be reported at all without re-opening the shape-match that false-positives on quoted prose; how freshness is detected (hash, timestamp, or content comparison)
+
+2. A tool call is acted on only when intended, permitted in context, and provably what was meant to be sent
+- why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
+- done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
+- mitigations:
+  - declared count validation
+    - the envelope count is emitted but never compared to what parsed; a mismatch refuses the envelope with a stated reason and no file operation runs
+    - catches calls appearing outside an envelope, which are silently discarded today so the model believes work happened and nothing reports it
+    - does not reduce rejections from quoted prose, and does not catch a quoted envelope that is internally consistent
+  - two-tier execution
+    - classify calls as immediate (read-only, reversible) vs confirmation-gated (irreversible)
+    - withheld operations return a specific summary of proposed actions; the model affirms or rejects before the repo is touched
+    - the gate is only real if the summary names target and operation — a blanket proceed prompt makes confirmation theatre
+    - rides the existing ping-back channel rather than a new round-trip
+  - context-scoped availability
+    - the permitted call set binds to the prompt/mode entity that rendered the message; enforcement moves from which templates happened to be shown to apply-time structure
+    - a call outside the permitted set refuses regardless of being otherwise well formed
+    - shrinks the collision surface per context — a mode that cannot emit removal cannot be talked into a phantom removal
+    - couples the parser to prompt context, which it currently is not
+  - repository collision scan
+    - run the real parser over repository files; report every file which has non-empty parseresult
+- scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
+- open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
+III. Slated for implementation
+3. Modernize BaseComponent prop bindings and migrate AssistantMessage
+  Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
+
+  The new taxonomy relies on two dimensions: whether the property binds to HTML, and whether it is a static value or a derived function.
+  - `dataProps` (No HTML + Value): The raw incoming truth. Triggers reactive updates but does not bind to the DOM directly.
+  - `uiState` (HTML + Value): The interactive UI truth. Direct two-way binding for user interaction (toggles, inputs).
+  - `viewProps` (HTML + Func): Computed projections. Derives values for the DOM based on dataProps or uiState.
+
+    [ ] 'content/web-ui/frontend/base-component.js': Update binding initialization to support the new prop dictionaries.
+    - Add a normalization step (e.g., in `#initBindings`) that reads `dataProps` and `uiState` (plain values) and `viewProps` (functions) and maps them to the existing internal `{initial, derive}` spec shape.
+    - Continue to support the existing `boundProps` object for components that have not yet been migrated.
+    - Add dev-time console warnings if a prop name collides across the different dictionaries.
+    [ ] 'content/web-ui/frontend/assistant-message.js': Migrate from `boundProps` to the new 3-split system.
+    - Remove `boundProps`.
+    - Add `dataProps`: `content`, `reasoning`, `phase`, `prefillData`, `timings`, `charsPerToken`, `waitingTime`.
+    - Add `uiState`: `reasonContentExpand`, `messageContentExpand`.
+    - Add `viewProps`: `reasoningIcon`, `contentIcon`, `reasoningLength`, `contentLength`, `reasoningHidden`, `contentHidden`, `renderedContent`, `statsLine`.
+    - Add new `viewProp`: `reasoningRendered` to mirror the data/view projection used for content.
+    - Update the component's HTML string to change `data-bind="reasoning"` to `data-bind="reasoningRendered"`.
+
+  Target syntax for the prop dictionaries:
+  ```javascript
+  // 1. dataProps (No-HTML / Value)
+  dataProps = {
+      reasoning: '',
+      content: '',
+  };
+
+  // 2. uiState (HTML / Value)
+  uiState = {
+      reasonContentExpand: false,
+      messageContentExpand: true,
+  };
+
+  // 3. viewProps (HTML / Function)
+  viewProps = {
+      reasoningRendered: () => this.reasoning,
+      renderedContent: () => this.content ? renderMarkdown(this.content) : '',
+  };
+  ```
+IIII. Implemented

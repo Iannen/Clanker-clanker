@@ -1,0 +1,36 @@
+system:
+  test_command: "PYTHONPATH=content python3 -B -m unittest discover -s content/test -t content/test -p '*.py' -v"
+  apply_command: "echo 'No apply command configured' && true"
+  
+pud_filesets:
+  web_clank: 
+    includes:
+      - content
+      - .clanker/pud_config.yaml
+    excludes:
+      - content/a__old_tui
+
+  test: 
+    includes:
+      - .clanker/pud_config.yaml
+
+pud_domains:
+  test:
+    resolvers:
+      - { anchor: repository, type: repo-content, meta_fileset: ¤ test }
+      - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]}
+    prompts:
+      - ¤ plan
+      - ¤ implement
+      - ¤ review
+      - ¤ document
+
+  web-clank:
+    resolvers:
+      - { anchor: repository, type: repo-content, meta_fileset: ¤ web_clank }
+      - { anchor: repository, type: multi-document-retrieval, files: [repo_content_request.output-template]}
+    prompts:
+      - ¤ plan
+      - ¤ implement
+      - ¤ review
+      - ¤ document

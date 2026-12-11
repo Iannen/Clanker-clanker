@@ -9,6 +9,8 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
 
 const boundKeys = new Set([...sharedDomKeys, ...pudDomKeys, ...promptKeys, 'Enter']);
 
+const DEFAULT_HEADER_STATUS = 'Domain → Prompt';
+
 function buildRow(label, keys) {
     const buttons = keys.map(key =>
         `<button type="button" class="kb-btn kb-inactive" data-key="${key}">
@@ -99,7 +101,7 @@ class KeyboardBar extends BaseComponent {
 
     boundProps = {
         collapsed: { initial: true },
-        headerStatus: { initial: 'Domain → Prompt' },
+        headerStatus: { initial: DEFAULT_HEADER_STATUS },
         previewLabel: { initial: '— → —' },
         rendered: { derive: this.#deriveRendered },
         glyph: { derive: this.#deriveGlyph },
@@ -229,35 +231,30 @@ class KeyboardBar extends BaseComponent {
 
     toggleExpanded() { this.setExpanded(!this.isExpanded()); }
 
-    async expandPaths(paths) {
-        if (!this.#selectedDomain || !this.#selectedPrompt) return false;
-        if (!paths || paths.length === 0) return false;
+    async setSelected(data) {
+        if (!data) return;
 
-        if (!this.#selectedPrompt.expanded_paths) {
-            this.#selectedPrompt.expanded_paths = [];
-        }
+        this.#selectedDomain = data.domain ?? null;
+        this.#selectedPrompt = data.prompt ?? null;
 
-        const existing = new Set(this.#selectedPrompt.expanded_paths);
-        const newPaths = paths.filter(p => !existing.has(p));
+        // The selection has moved, so any in-flight preview is stale — clearing the
+        // trio and refreshing keeps a highlighted prompt button from surviving it.
+        this.#previewDomain = null;
+        this.#previewPrompt = null;
+        this.#previewRendered = null;
+        this.#refreshAllStates();
+        this.headerStatus = DEFAULT_HEADER_STATUS;
 
-        if (newPaths.length === 0) return false;
-
-        this.#selectedPrompt.expanded_paths.push(...newPaths);
+        if (!this.#selectedDomain || !this.#selectedPrompt) return;
 
         const response = await apiClient.renderPrompt(this.#selectedDomain, this.#selectedPrompt);
-        this.#msgs[0].content = response.text;
-
-        const lines = response.lines ?? 0;
-        const chars = response.chars ?? 0;
-        this.headerStatus =
-            `Prompt "${this.#selectedPrompt.name}" of "${this.#selectedDomain.name}" — ${lines} lines, ${chars} chars`;
-
-        return true;
+        // #msgs seeds the next round; it is not display state.
+        this.#msgs = [{ role: 'user', content: response.text }];
     }
 
     #updateHeaderLabel() {
         if (!this.#selectedDomain) {
-            this.headerStatus = 'Domain → Prompt';
+            this.headerStatus = DEFAULT_HEADER_STATUS;
         } else if (!this.#selectedPrompt) {
             this.headerStatus = `${this.#selectedDomain.name} → ?`;
         } else {
@@ -339,6 +336,16 @@ class KeyboardBar extends BaseComponent {
         }
     }
 
+    #resetPromptStates() {
+        for (const key of promptKeys) {
+            const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
+            if (!btn) continue;
+            const idx = promptKeys.indexOf(key);
+            const hasPrompt = Boolean(this.#previewDomain?.prompts?.[idx]);
+            this.#setStateClass(btn, hasPrompt ? 'active' : 'inactive');
+        }
+    }
+
     #onDomainKey(key) {
         let domains = sharedDomKeys.includes(key) ? this.#sharedDomains : this.#pudDomains;
         let keys = sharedDomKeys.includes(key) ? sharedDomKeys : pudDomKeys;
@@ -358,6 +365,8 @@ class KeyboardBar extends BaseComponent {
     }
 
     async #onPromptKey(key) {
+        this.#resetPromptStates();
+
         if (this.#busy) return;
 
         if (!this.#previewDomain) {

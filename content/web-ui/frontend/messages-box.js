@@ -14,6 +14,16 @@ class MessagesBox extends BaseComponent {
     html = html;
     className = className;
 
+    scrollLock = false;
+
+    drawCallbacks = [
+        () => {
+            if (this.scrollLock) {
+                this.scrollTop = this.scrollHeight;
+            }
+        }
+    ];
+
     boundProps = {
         welcomeHidden: {
             initial: false,
@@ -74,32 +84,29 @@ class MessagesBox extends BaseComponent {
         }
     };
 
-    #handleUnlockScroll = () => {
-        this.setScrollLocked(false);
-    };
-
-    #handleScroll = () => {
-        if (this.scrollTop + this.clientHeight >= this.scrollHeight) {
-            this.setScrollLocked(true);
-        }
-    };
-
     listeners = [
         { target: 'self', event: 'keydown', handler: this.#handleKeydown },
         { target: 'self', event: 'focusout', handler: this.#handleFocusout },
-        { target: 'self', event: 'focusin', handler: this.#handleUnlockScroll },
-        { target: 'self', event: 'wheel', handler: this.#handleUnlockScroll },
-        { target: 'self', event: 'scroll', handler: this.#handleScroll },
-        { target: 'self', event: 'message-updated', handler: () => this.scrollIfLocked() },
+        { target: 'self', event: 'focusin', handler: () => { this.scrollLock = false; } },
+        { target: 'self', event: 'wheel', handler: () => { this.scrollLock = false; } },
+        { target: 'self', event: 'message-updated', handler: () => this.schedulePatch() },
     ];
 
     #messages = [];
     #selectedMsg = null;
-    #scrollLocked = true;
 
     hasMessages() { return this.#messages.length > 0; }
 
     getSelectedMsg() { return this.#selectedMsg; }
+
+    clear() {
+        for (const message of this.#messages) {
+            message.remove();
+        }
+        this.#messages = [];
+        this.#selectedMsg = null;
+        this.welcomeHidden = false;
+    }
 
     selectMsg(action) {
         if (!this.hasMessages()) return false;
@@ -127,16 +134,6 @@ class MessagesBox extends BaseComponent {
         return true;
     }
 
-    setScrollLocked(locked = undefined) {
-        if (locked === undefined) locked = !this.#scrollLocked;
-        this.#scrollLocked = locked;
-        if (locked) this.scrollToBottom();
-    }
-
-    scrollIfLocked() {
-        if (this.#scrollLocked) this.scrollToBottom();
-    }
-
     addMessages(userMsg, assistantMsg) {
         this.welcomeHidden = true;
 
@@ -151,7 +148,7 @@ class MessagesBox extends BaseComponent {
         this.#selectedMsg = assistantMsg;
         assistantMsg.setSelected(true);
 
-        this.setScrollLocked(true);
+        this.schedulePatch();
     }
 
     scrollToBottom() { this.scrollTop = this.scrollHeight; }
