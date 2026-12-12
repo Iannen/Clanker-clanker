@@ -7,11 +7,19 @@ const promptKeys = ['a', 's', 'd', 'f'];
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
 const boundKeys = new Set([...sharedDomKeys, ...pudDomKeys, ...promptKeys, 'Enter']);
 
+const BTN_BASE = 'kb-btn inline-flex items-center justify-center min-w-9 min-h-9 px-2 py-1 rounded-md border text-xs font-mono cursor-pointer transition-colors gap-1';
+const BTN_STATES = {
+    inactive: ['bg-[#030712]', 'text-[#6b7280]', 'border-[#1f2937]'],
+    active: ['bg-[#064e3b]', 'text-[#6ee7b7]', 'border-[#10b981]'],
+    highlighted: ['bg-[#111827]', 'text-[#f3f4f6]', 'border-[#374151]'],
+};
+const ALL_STATE_CLASSES = Object.values(BTN_STATES).flat();
+
 function buildRow(label, keys) {
     const buttons = keys.map(key =>
-        `<button type="button" class="kb-btn kb-inactive" data-key="${key}">
-            <span class="key-badge">${key}</span>
-            <span class="btn-label"></span>
+        `<button type="button" class="${BTN_BASE} ${BTN_STATES.inactive.join(' ')}" data-key="${key}">
+            <span class="key-badge font-bold">${key}</span>
+            <span class="btn-label text-[0.625rem] max-w-32 overflow-hidden text-ellipsis whitespace-nowrap"></span>
         </button>`
     ).join('\n            ');
 
@@ -25,51 +33,21 @@ function buildRow(label, keys) {
 }
 
 const html = `
-    <style>
-        .kb-btn {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-width: 2.25rem;
-            min-height: 2.25rem;
-            padding: 0.25rem 0.5rem;
-            border-radius: 0.375rem;
-            border: 1px solid #1f2937;
-            background: #030712;
-            color: #9ca3af;
-            font-family: monospace;
-            font-size: 0.75rem;
-            cursor: pointer;
-            transition: background 0.15s, color 0.15s, border-color 0.15s;
-            gap: 0.25rem;
-        }
-        .kb-btn .key-badge { font-weight: 700; }
-        .kb-btn .btn-label {
-            font-size: 0.625rem;
-            max-width: 8rem;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .kb-inactive { background: #030712; color: #6b7280; border-color: #1f2937; }
-        .kb-active { background: #064e3b; color: #6ee7b7; border-color: #10b981; }
-        .kb-highlighted { background: #111827; color: #f3f4f6; border-color: #374151; }
-        #kb-zone2[hidden] { display: none; }
-    </style>
-
     <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
         <span id="kb-glyph" class="text-xs select-none" data-link="textContent:glyph">▸</span>
         <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
         <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-link="textContent:headerStatus"></span>
     </div>
 
-    <div id="kb-zone2" class="flex flex-col flex-1 min-h-0" data-link="hidden:collapsed">
-        ${buildRow('Shared-Dom', sharedDomKeys)}
-        ${buildRow('Pud-Dom', pudDomKeys)}
-        ${buildRow('Prompt', promptKeys)}
+    <div id="kb-zone2-wrap" class="flex-col flex-1 min-h-0" data-link="hidden:collapsed">
+        <div id="kb-zone2" class="flex flex-col flex-1 min-h-0">
+            ${buildRow('Shared-Dom', sharedDomKeys)}
+            ${buildRow('Pud-Dom', pudDomKeys)}
+            ${buildRow('Prompt', promptKeys)}
 
-        <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-link="textContent:previewLabel">— → —</div>
-        <div id="rendered" class="mt-1 font-mono text-sm flex-1 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-link="textContent:rendered">No prompt rendered yet — select a domain and prompt key</div>
+            <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-link="textContent:previewLabel">— → —</div>
+            <div id="rendered" class="mt-1 font-mono text-sm flex-1 min-h-0 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-link="textContent:rendered">No prompt rendered yet — select a domain and prompt key</div>
+        </div>
     </div>
 `;
 
@@ -104,6 +82,10 @@ class KeyboardBar extends EzUI {
     #pudDomains = [];
     basemsg = null;
 
+    setup() {
+        this.setExpanded(!this.collapsed);
+    }
+
     isExpanded() { return !this.collapsed; }
     getSelected() { return { domain: this.selectedDomain, prompt: this.selectedPrompt }; }
 
@@ -111,6 +93,8 @@ class KeyboardBar extends EzUI {
         this.collapsed = !expanded;
         this.classList.toggle('flex-1', expanded);
         this.classList.toggle('min-h-0', expanded);
+        const wrap = this.querySelector('#kb-zone2-wrap');
+        if (wrap) wrap.style.display = expanded ? 'flex' : 'none';
     }
 
     toggleExpanded() { this.setExpanded(!this.isExpanded()); }
@@ -157,8 +141,8 @@ class KeyboardBar extends EzUI {
     }
 
     #setBtn(btn, state, label) {
-        btn.classList.remove('kb-active', 'kb-highlighted', 'kb-inactive');
-        btn.classList.add(`kb-${state}`);
+        btn.classList.remove(...ALL_STATE_CLASSES);
+        btn.classList.add(...BTN_STATES[state]);
         const el = btn.querySelector('.btn-label');
         if (el) el.textContent = label || '';
     }
