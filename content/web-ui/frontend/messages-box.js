@@ -1,21 +1,27 @@
 import './user-message.js';
 import './assistant-message.js';
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 
 const html = `
-    <div class="welcome-text text-[#6b7280] text-center italic mt-10" data-bind="welcomeText" data-bind-attr="hidden:welcomeHidden">
+    <div class="welcome-text text-[#6b7280] text-center italic mt-10" data-link="textContent:welcomeText, hidden:welcomeHidden">
         Type a prompt below to begin chatting...
     </div>
 `;
 
 const className = 'flex-1 overflow-y-auto p-6 flex flex-col gap-6 w-full';
 
-class MessagesBox extends BaseComponent {
+class MessagesBox extends EzUI {
     html = html;
     className = className;
 
-    // i move this to boundprop so clanker app setting it tru  triggers refresh
-    //scrollLock = false;
+    props = {
+        scrollLock: false
+    };
+
+    bindings = {
+        welcomeHidden: false,
+        welcomeText: 'Type a prompt below to begin chatting...',
+    };
 
     drawCallbacks = [
         () => {
@@ -24,18 +30,6 @@ class MessagesBox extends BaseComponent {
             }
         }
     ];
-
-    boundProps = {
-        scrollLock: {
-            initial: false
-        },
-        welcomeHidden: {
-            initial: false,
-        },
-        welcomeText: {
-            initial: 'Type a prompt below to begin chatting...',
-        },
-    };
 
     #handleKeydown = (event) => {
         if (event.ctrlKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {

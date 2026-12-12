@@ -23,6 +23,9 @@ ChatGPT thoughtdump:
 
 - I think kb bar is a mess, it could use some of that modernization.
 
+'if a binding is a function, it must be an arrow function. Standard function expressions or class methods will throw an error.'
+  - we bindings should be on syntax 'key: <arrow func or class method ref>
+
 - add grep tool:
   - `<grep_tool cmd="short grep example"/>`
   - restrict output, return warning if too large
@@ -58,6 +61,8 @@ Promptable/persisted backlog items
   - Then files to work on already settled -> get to work implementing
 
 # high value
+- make it so that console logs from frontend load becomes part of test
+- fine a way to include frontent stuff in test output
 
 Test tool call
   - LLM can call a test command and get the output back as a tool result.
@@ -101,6 +106,7 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
+
 IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
@@ -153,3 +159,57 @@ IIII. Implemented
     - Ensure `timings` remains in `reactiveProps` so that assigning to it in `onPerformanceTimings` correctly triggers the final draw.
     [x] 'content/web-ui/frontend/clanker-app.js': Remove external timekeeping orchestration
     - Remove calls to `assistantMsg.startWaiting()` and `assistantMsg.stopWaiting()` in `#generateResponse` (both in the main flow and the `catch` block), since the component now manages its own timer lifecycle.
+
+
+3. Migrate the assistant-message component to EzUI
+  Update the assistant message component to inherit from EzUI, adapting its state definitions and HTML bindings.
+    [x] 'content/web-ui/frontend/assistant-message.js': Refactor assistant-message component
+    - Update import and extend `EzUI`.
+    - Move `reactiveProps` and `reactiveBindings` initial values into `props`.
+    - Move `derivedBindings` into `bindings`.
+    - Replace `data-bind`, `data-bind-attr`, and `data-bind-html` with `data-link` (e.g., `data-link="textContent:reasoningIcon, hidden:reasoningHidden"`).
+
+4. Migrate the clanker-app component to EzUI
+  Update the root application component to inherit from EzUI.
+    [x] 'content/web-ui/frontend/clanker-app.js': Refactor clanker-app component
+    - Update import and extend `EzUI`.
+
+5. Migrate the keyboard-bar component to EzUI
+  Update the keyboard bar component to inherit from EzUI, adapting its state and HTML bindings.
+    [x] 'content/web-ui/frontend/keyboard-bar.js': Refactor keyboard-bar component
+    - Update import and extend `EzUI`.
+
+6. Migrate the user-message component to EzUI
+  Update the user message component to inherit from EzUI, adapting its state and HTML bindings.
+    [x] 'content/web-ui/frontend/user-message.js': Refactor user-message component
+    - Update import and extend `EzUI`.
+
+7. Migrate the messages-box component to EzUI
+  Update the messages box component to inherit from EzUI, adapting its state and HTML bindings.
+    [x] 'content/web-ui/frontend/messages-box.js': Refactor messages-box component
+    - Update import and extend `EzUI`.
+
+8. Migrate the input-box component to EzUI
+  Update the input box component to inherit from EzUI, adapting its state and HTML bindings.
+    [x] 'content/web-ui/frontend/input-box.js': Refactor input-box component
+    - Update import and extend `EzUI`.
+
+9. Migrate the sidepanel-left component to EzUI
+  Update the left sidepanel component to inherit from EzUI, adapting its state and HTML bindings.
+    [x] 'content/web-ui/frontend/sidepanel-left.js': Refactor sidepanel-left component
+    - Update import and extend `EzUI`.
+
+10. Migrate the sidepanel-right component to EzUI
+  Update the right sidepanel component to inherit from EzUI.
+    [x] 'content/web-ui/frontend/sidepanel-right.js': Refactor sidepanel-right component
+    - Update import and extend `EzUI`.
+
+11. Migrate the toast component to EzUI
+  Update the toast notification component to inherit from EzUI.
+    [x] 'content/web-ui/frontend/toast.js': Refactor toast component
+    - Update import and extend `EzUI`.
+
+12. Remove the legacy BaseComponent
+  Delete the legacy base class file now that all subclasses rely entirely on EzUI.
+    [x] 'content/web-ui/frontend/base-component.js': Delete file
+    - Remove the legacy base component file.

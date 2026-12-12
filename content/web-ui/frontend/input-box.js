@@ -1,4 +1,4 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 
 const html = `
     <div class="max-w-[42rem] mx-auto w-full flex gap-3">
@@ -13,7 +13,7 @@ const html = `
         <button
             id="send-btn"
             type="button"
-            data-bind-attr="disabled:disabled"
+            data-link="disabled:disabled"
             class="w-auto flex items-center justify-center px-6 py-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#059669] hover:bg-[#10b981] disabled:opacity-50 disabled:cursor-not-allowed"
         >
             Send
@@ -23,7 +23,7 @@ const html = `
 
 const className = 'block bg-[#111827] border-t border-[#1f2937] p-4';
 
-class InputBox extends BaseComponent {
+class InputBox extends EzUI {
     html = html;
     className = className;
 
@@ -32,10 +32,8 @@ class InputBox extends BaseComponent {
         sendBtn: 'button',
     };
 
-    boundProps = {
-        disabled: {
-            initial: false,
-        },
+    bindings = {
+        disabled: false,
     };
 
     #handleKeydown = (event) => {

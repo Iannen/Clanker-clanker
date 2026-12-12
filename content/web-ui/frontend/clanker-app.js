@@ -1,4 +1,4 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 import { apiClient } from './api-client.js';
 import './toast.js';
 import './messages-box.js';
@@ -20,7 +20,7 @@ const html = `
 
 const className = 'flex flex-col h-screen overflow-hidden antialiased lg:grid lg:grid-cols-[260px_1fr_260px] bg-[#030712] text-[#f3f4f6] font-sans';
 
-class ClankerApp extends BaseComponent {
+class ClankerApp extends EzUI {
     html = html;
     className = className;
 

@@ -1,28 +1,28 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 import { renderMarkdown } from './markdown-renderer.js';
 
 const html = `
-    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-bind-attr="open:reasonContentExpand, hidden:reasoningHidden">
+    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-link="open:reasonContentExpand, hidden:reasoningHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
-            (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters
+            (<span data-link="textContent:reasoningIcon"></span>, ctrl+1) Reasoning: <span data-link="textContent:reasoningLength"></span> characters
         </summary>
-        <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-bind="reasoningRendered"></div>
+        <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-link="textContent:reasoningRendered"></div>
     </details>
 
-    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-bind-attr="open:messageContentExpand, hidden:contentHidden">
+    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-link="open:messageContentExpand, hidden:contentHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
-            (<span data-bind="contentIcon"></span>, ctrl+2) Content: <span data-bind="contentLength"></span> characters
+            (<span data-link="textContent:contentIcon"></span>, ctrl+2) Content: <span data-link="textContent:contentLength"></span> characters
         </summary>
-        <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-bind-html="renderedContent"></div>
+        <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-link="innerHTML:renderedContent"></div>
     </details>
 
-    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-bind="statsLine"></div>
+    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-link="textContent:statsLine"></div>
 `;
 
 const className = 'flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4';
 const hostAttrs = { tabindex: '-1' };
 
-class AssistantMessage extends BaseComponent {
+class AssistantMessage extends EzUI {
     html = html;
     className = className;
     hostAttrs = hostAttrs;
@@ -52,21 +52,18 @@ class AssistantMessage extends BaseComponent {
     }, 1000);
 
     // --- 3. REACTIVE PROPERTIES & BINDINGS ---
-    reactiveProps = { 
+    props = { 
         content: '', 
         reasoning: '', 
         prefillData: null,
         timings: null
     };
 
-    reactiveBindings = {
-        reasonContentExpand: false, 
-        messageContentExpand: true
-    };
-
     refs = {contentBody: '.content-section .content-body',};
 
-    derivedBindings = {
+    bindings = {
+        reasonContentExpand: false,
+        messageContentExpand: true,
         reasoningIcon: () => this.reasonContentExpand ? '▼' : '▶',
         contentIcon: () => this.messageContentExpand ? '▼' : '▶',
         reasoningLength: () => this.reasoning?.length ?? 0,
@@ -82,7 +79,7 @@ class AssistantMessage extends BaseComponent {
 
     toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
     // --- 4. EVENT HANDLERS ---
-    // Note: Mutating reactive props triggers BaseComponent setters,
+    // Note: Mutating reactive props triggers EzUI setters,
     // which automatically call schedulePatch().
 
     onPrefill(pp) {

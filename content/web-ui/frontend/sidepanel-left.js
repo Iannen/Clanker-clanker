@@ -1,4 +1,4 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 import { apiClient } from './api-client.js';
 
 const html = `
@@ -36,7 +36,7 @@ const html = `
             id="status"
             role="status"
             aria-live="polite"
-            data-bind="status"
+            data-link="textContent:status"
             class="mt-4 p-3 bg-[#030712] rounded-lg border border-[#1f2937]/60 text-xs text-[#9ca3af] font-mono text-center"
         >
             Ready
@@ -48,15 +48,13 @@ const html = `
 const className = 'hidden lg:flex flex-col bg-[#111827] p-6 gap-4 overflow-y-auto border-r border-[#1f2937] w-full h-full';
 const hostAttrs = { role: 'complementary' };
 
-class SidepanelLeft extends BaseComponent {
+class SidepanelLeft extends EzUI {
     html = html;
     className = className;
     hostAttrs = hostAttrs;
 
-    boundProps = {
-        status: {
-            initial: 'Ready',
-        },
+    bindings = {
+        status: 'Ready',
     };
 
     listeners = [

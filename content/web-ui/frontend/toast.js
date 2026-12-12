@@ -1,8 +1,8 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 
 const className = 'fixed bottom-20 left-1/2 -translate-x-1/2 z-50 inline-block pointer-events-none bg-emerald-600 text-white text-xs px-4 py-2 rounded-lg shadow-lg opacity-0 transition-opacity duration-300';
 
-class ToastNotification extends BaseComponent {
+class ToastNotification extends EzUI {
     className = className;
 
     #timeout = null;
