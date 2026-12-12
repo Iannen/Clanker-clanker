@@ -104,32 +104,34 @@ class KeyboardBar extends EzUI {
 
     bindings = {
         collapsed: true,
-        headerStatus: () => this.#buildHeaderLabel(),
-        previewLabel: () => this.#buildPromptPreviewLabel(), //'— → —', //
+        headerStatus: () => this.#buildSelectionLabel(this.#selectedDomain, this.#selectedPrompt, this.#selectedRendered),
+        previewLabel: () => this.#buildSelectionLabel(this.previewDomain, this.previewPrompt, this.#previewRendered),
         rendered: () => this.#previewRendered ? this.#previewRendered.text : 'No prompt rendered yet — select a domain and prompt key',
         glyph: () => this.collapsed ? '▸' : '▾',
     };
 
     #busy = false;
-    #msgs = [];
-    #selectedPrompt = null;
+    basemsg = null;
+    
     #sharedDomains = [];
     #pudDomains = [];
     #selectedDomain = null;
+    #selectedPrompt = null;
+    #selectedRendered = null
+
     #previewRendered = null;
 
     #handleKeydown = (event) => {
         if (event.ctrlKey && event.key === 'Enter') {
-            if (!this.#msgs.length) return;
+            if (!this.basemsg) return;
             event.stopPropagation();
             event.preventDefault();
-            navigator.clipboard.writeText(this.#msgs[0].content)
+            navigator.clipboard.writeText(this.basemsg.content)
                 .then(() => {
                     this.dispatchEvent(new CustomEvent('prompt-copied'));
                 })
                 .catch(() => {
-                    // dispatch an event ('❌ Failed to copy to clipboard');
-                    
+                    this.dispatchEvent(new CustomEvent('kb-bar-error', { detail: '❌ Failed to copy to clipboard' }));
                 });
             return;
         }
@@ -159,7 +161,8 @@ class KeyboardBar extends EzUI {
             event.preventDefault();
             this.#selectedDomain = this.previewDomain;
             this.#selectedPrompt = this.previewPrompt;
-            this.#msgs = [{ role: 'user', content: this.#previewRendered.text }];
+            this.#selectedRendered = this.#previewRendered
+            this.basemsg = { role: 'user', content: this.#previewRendered.text };
             this.dispatchEvent(new CustomEvent('prompt-selected'));
             return;
         }
@@ -193,8 +196,6 @@ class KeyboardBar extends EzUI {
 
     isExpanded() { return !this.collapsed; }
 
-    getMsgs() { return this.#msgs; }
-
     getSelected() {
         return { domain: this.#selectedDomain, prompt: this.#selectedPrompt };
     }
@@ -204,7 +205,7 @@ class KeyboardBar extends EzUI {
         this.#pudDomains = pud || [];
         this.#selectedDomain = null;
         this.#selectedPrompt = null;
-        this.#msgs = [];
+        this.basemsg = null;
         this.previewDomain = null;
         this.previewPrompt = null;
         this.#previewRendered = null;
@@ -228,8 +229,6 @@ class KeyboardBar extends EzUI {
         this.#selectedDomain = data.domain ?? null;
         this.#selectedPrompt = data.prompt ?? null;
 
-        // The selection has moved, so any in-flight preview is stale — clearing the
-        // trio and refreshing keeps a highlighted prompt button from surviving it.
         this.previewDomain = null;
         this.previewPrompt = null;
         this.#previewRendered = null;
@@ -238,29 +237,14 @@ class KeyboardBar extends EzUI {
         if (!this.#selectedDomain || !this.#selectedPrompt) return;
 
         const response = await apiClient.renderPrompt(this.#selectedDomain, this.#selectedPrompt);
-        // #msgs seeds the next round; it is not display state.
-        this.#msgs = [{ role: 'user', content: response.text }];
+
+        this.basemsg = { role: 'user', content: response.text };
     }
 
-    #buildHeaderLabel() {
-        if (!this.#selectedDomain && !this.#selectedPrompt) {
-            return 'Nothin selected';
-        } 
-        if (!this.#selectedPrompt) {
-            return `Domain: ${this.#selectedDomain.name}, no prompt selected`
-        } else {
-            return `Domain: ${this.#selectedDomain.name}, Prompt: ${this.#selectedPrompt.name}`
-        }
-    }
-    #buildPromptPreviewLabel() {
-        if (!this.previewDomain && !this.previewPrompt) {
-            return 'Nothin selected';
-        } 
-        if (!this.previewPrompt) {
-            return `Domain: ${this.previewDomain.name}, no prompt selected`
-        } else {
-            return `Domain: ${this.previewDomain.name}, Prompt: ${this.previewPrompt.name}`
-        }
+    #buildSelectionLabel(dom, prompt, rendered) {
+        if (!dom && !prompt) return 'Nothing selected';
+        if (!prompt) return `Domain: ${dom.name}, no prompt selected`
+        return `Domain: ${dom.name}, Prompt: ${prompt.name} (${rendered.lines} lines, ${rendered.chars} chars)`
     }
 
     #setStateClass(btn, state) {
@@ -379,13 +363,8 @@ class KeyboardBar extends EzUI {
             const pressedBtn = this.querySelector(`.kb-btn[data-key="${key}"]`);
             if (pressedBtn) this.#setStateClass(pressedBtn, 'highlighted');
 
-            /*
-            this jsut becomes part of label methods
-            const lines = response.lines ?? 0;
-            const chars = response.chars ?? 0;
-            */
         } catch (error) {
-            // issue event to clanker app('❌ ' + (error.message || 'Prompt render failed'));
+            this.dispatchEvent(new CustomEvent('kb-bar-error', { detail: '❌ ' + (error.message || 'Prompt render failed') }));
         } finally {
             this.#busy = false;
         }

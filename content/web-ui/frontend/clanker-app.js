@@ -77,6 +77,9 @@ class ClankerApp extends EzUI {
         { target: 'keyboardBar', event: 'prompt-copied', handler: () => {
             this.toast.show('📋 Prompt copied to clipboard');
         } },
+        { target: 'keyboardBar', event: 'kb-bar-error', handler: (e) => {
+            this.toast.show(e.detail);
+        } },
         { target: 'self', event: 'engage-scroll-lock', handler: () => {
             this.messagesBox.scrollLock = true;
         } },
@@ -177,7 +180,8 @@ class ClankerApp extends EzUI {
 
                 this.messagesBox.addMessages(userMsg, assistantMsg);
                 this.inputBox.setDisabled(true);
-                const fullHistory = [...this.keyboardBar.getMsgs(), ...this.messagesBox.getHistory()];
+                const base = this.keyboardBar.basemsg;
+                const fullHistory = [...(base ? [base] : []), ...this.messagesBox.getHistory()];
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
                 assistantMsg.sentChars = totalChars;
 
