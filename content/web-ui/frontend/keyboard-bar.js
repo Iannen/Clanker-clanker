@@ -9,8 +9,6 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
 
 const boundKeys = new Set([...sharedDomKeys, ...pudDomKeys, ...promptKeys, 'Enter']);
 
-const DEFAULT_HEADER_STATUS = 'Domain → Prompt';
-
 function buildRow(label, keys) {
     const buttons = keys.map(key =>
         `<button type="button" class="kb-btn kb-inactive" data-key="${key}">
@@ -80,7 +78,7 @@ const html = `
     <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
         <span id="kb-glyph" class="text-xs select-none" data-link="textContent:glyph">▸</span>
         <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
-        <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-link="textContent:headerStatus">Domain → Prompt</span>
+        <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-link="textContent:headerStatus"></span>
     </div>
 
     <div id="kb-zone2" class="flex flex-col flex-1 min-h-0" data-link="hidden:collapsed">
@@ -99,13 +97,15 @@ class KeyboardBar extends EzUI {
     html = html;
     className = className;
 
-    // Note: `collapsed`, `headerStatus`, and `previewLabel` are placed in `bindings`
-    // instead of `props` because they are targeted by `data-link` in the HTML.
-    // EzUI strictly forbids `data-link` from targeting keys declared in `props`.
+    props = {
+        previewDomain: null,
+        previewPrompt: null        
+    }
+
     bindings = {
         collapsed: true,
-        headerStatus: DEFAULT_HEADER_STATUS,
-        previewLabel: '— → —',
+        headerStatus: () => this.#buildHeaderLabel(),
+        previewLabel: () => this.#buildPromptPreviewLabel(), //'— → —', //
         rendered: () => this.#previewRendered ? this.#previewRendered.text : 'No prompt rendered yet — select a domain and prompt key',
         glyph: () => this.collapsed ? '▸' : '▾',
     };
@@ -116,8 +116,6 @@ class KeyboardBar extends EzUI {
     #sharedDomains = [];
     #pudDomains = [];
     #selectedDomain = null;
-    #previewDomain = null;
-    #previewPrompt = null;
     #previewRendered = null;
 
     #handleKeydown = (event) => {
@@ -130,7 +128,8 @@ class KeyboardBar extends EzUI {
                     this.dispatchEvent(new CustomEvent('prompt-copied'));
                 })
                 .catch(() => {
-                    this.#updatePreviewLabel('❌ Failed to copy to clipboard');
+                    // dispatch an event ('❌ Failed to copy to clipboard');
+                    
                 });
             return;
         }
@@ -158,10 +157,9 @@ class KeyboardBar extends EzUI {
             if (!this.#previewRendered) return;
             event.stopPropagation();
             event.preventDefault();
-            this.#selectedDomain = this.#previewDomain;
-            this.#selectedPrompt = this.#previewPrompt;
+            this.#selectedDomain = this.previewDomain;
+            this.#selectedPrompt = this.previewPrompt;
             this.#msgs = [{ role: 'user', content: this.#previewRendered.text }];
-            this.#updateHeaderLabel();
             this.dispatchEvent(new CustomEvent('prompt-selected'));
             return;
         }
@@ -207,12 +205,10 @@ class KeyboardBar extends EzUI {
         this.#selectedDomain = null;
         this.#selectedPrompt = null;
         this.#msgs = [];
-        this.#previewDomain = null;
-        this.#previewPrompt = null;
+        this.previewDomain = null;
+        this.previewPrompt = null;
         this.#previewRendered = null;
         this.#refreshAllStates();
-        this.#updateHeaderLabel();
-        this.#updatePreviewLabel();
     }
 
     setExpanded(expanded) {
@@ -234,11 +230,10 @@ class KeyboardBar extends EzUI {
 
         // The selection has moved, so any in-flight preview is stale — clearing the
         // trio and refreshing keeps a highlighted prompt button from surviving it.
-        this.#previewDomain = null;
-        this.#previewPrompt = null;
+        this.previewDomain = null;
+        this.previewPrompt = null;
         this.#previewRendered = null;
         this.#refreshAllStates();
-        this.headerStatus = DEFAULT_HEADER_STATUS;
 
         if (!this.#selectedDomain || !this.#selectedPrompt) return;
 
@@ -247,23 +242,24 @@ class KeyboardBar extends EzUI {
         this.#msgs = [{ role: 'user', content: response.text }];
     }
 
-    #updateHeaderLabel() {
-        if (!this.#selectedDomain) {
-            this.headerStatus = DEFAULT_HEADER_STATUS;
-        } else if (!this.#selectedPrompt) {
-            this.headerStatus = `${this.#selectedDomain.name} → ?`;
+    #buildHeaderLabel() {
+        if (!this.#selectedDomain && !this.#selectedPrompt) {
+            return 'Nothin selected';
+        } 
+        if (!this.#selectedPrompt) {
+            return `Domain: ${this.#selectedDomain.name}, no prompt selected`
         } else {
-            this.headerStatus = `${this.#selectedDomain.name} → ${this.#selectedPrompt.name}`;
+            return `Domain: ${this.#selectedDomain.name}, Prompt: ${this.#selectedPrompt.name}`
         }
     }
-
-    #updatePreviewLabel(msg) {
-        if (msg) {
-            this.previewLabel = msg;
+    #buildPromptPreviewLabel() {
+        if (!this.previewDomain && !this.previewPrompt) {
+            return 'Nothin selected';
+        } 
+        if (!this.previewPrompt) {
+            return `Domain: ${this.previewDomain.name}, no prompt selected`
         } else {
-            const d = this.#previewDomain?.name ?? '—';
-            const p = this.#previewPrompt?.name ?? '—';
-            this.previewLabel = `${d} → ${p}`;
+            return `Domain: ${this.previewDomain.name}, Prompt: ${this.previewPrompt.name}`
         }
     }
 
@@ -278,7 +274,7 @@ class KeyboardBar extends EzUI {
     }
 
     #refreshAllStates() {
-        const previewDomain = this.#previewDomain;
+        const previewDomain = this.previewDomain;
 
         for (const key of sharedDomKeys) {
             const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
@@ -318,7 +314,7 @@ class KeyboardBar extends EzUI {
             const idx = promptKeys.indexOf(key);
             const prompt = previewDomain?.prompts?.[idx];
             if (prompt) {
-                if (this.#previewPrompt && prompt === this.#previewPrompt) {
+                if (this.previewPrompt && prompt === this.previewPrompt) {
                     this.#setStateClass(btn, 'highlighted');
                 } else {
                     this.#setStateClass(btn, 'active');
@@ -336,7 +332,7 @@ class KeyboardBar extends EzUI {
             const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
             if (!btn) continue;
             const idx = promptKeys.indexOf(key);
-            const hasPrompt = Boolean(this.#previewDomain?.prompts?.[idx]);
+            const hasPrompt = Boolean(this.previewDomain?.prompts?.[idx]);
             this.#setStateClass(btn, hasPrompt ? 'active' : 'inactive');
         }
     }
@@ -348,15 +344,13 @@ class KeyboardBar extends EzUI {
         const domain = domains[idx];
 
         if (!domain) {
-            this.#updatePreviewLabel(`Domain [${key}] has no content`);
             return;
         }
 
-        this.#previewDomain = domain;
-        this.#previewPrompt = null;
+        this.previewDomain = domain;
+        this.previewPrompt = null;
         this.#previewRendered = null;
         this.#refreshAllStates();
-        this.#updatePreviewLabel();
     }
 
     async #onPromptKey(key) {
@@ -364,36 +358,34 @@ class KeyboardBar extends EzUI {
 
         if (this.#busy) return;
 
-        if (!this.#previewDomain) {
-            this.#updatePreviewLabel('Select a domain first');
+        if (!this.previewDomain) {
             return;
         }
 
         const idx = promptKeys.indexOf(key);
-        const prompt = this.#previewDomain.prompts?.[idx];
+        const prompt = this.previewDomain.prompts?.[idx];
 
         if (!prompt) {
-            this.#updatePreviewLabel(`Prompt [${key}] has no content`);
             return;
         }
 
         this.#busy = true;
         try {
-            const response = await apiClient.renderPrompt(this.#previewDomain, prompt);
+            const response = await apiClient.renderPrompt(this.previewDomain, prompt);
 
-            this.#previewPrompt = prompt;
+            this.previewPrompt = prompt;
             this.#previewRendered = response;
 
             const pressedBtn = this.querySelector(`.kb-btn[data-key="${key}"]`);
             if (pressedBtn) this.#setStateClass(pressedBtn, 'highlighted');
 
+            /*
+            this jsut becomes part of label methods
             const lines = response.lines ?? 0;
             const chars = response.chars ?? 0;
-            this.#updatePreviewLabel(
-                `${this.#previewDomain.name} → ${prompt.name} — ${lines} lines, ${chars} chars — press Enter`
-            );
+            */
         } catch (error) {
-            this.#updatePreviewLabel('❌ ' + (error.message || 'Prompt render failed'));
+            // issue event to clanker app('❌ ' + (error.message || 'Prompt render failed'));
         } finally {
             this.#busy = false;
         }

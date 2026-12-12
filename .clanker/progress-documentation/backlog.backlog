@@ -106,7 +106,25 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
+3. Remove dead header-status code in keyboard-bar, superseded by the reactive binding
+  The `headerStatus` binding is wired to `buildHeaderLabel()` and is the single source of truth for the header text; the imperative header-status path is dead code.
+    [x] 'content/web-ui/frontend/keyboard-bar.js': delete the dead imperative header-status code
+      - Remove `#updateHeaderLabel()` entirely — its `this.headerStatus = ...` writes are no-ops because the function binding re-evaluates `buildHeaderLabel()` on patch and never reads the stored value.
+      - Remove the `DEFAULT_HEADER_STATUS` constant and its uses.
+      - Remove the `#updateHeaderLabel()` call sites in `setDomains()` and the Enter keydown handler, and the `this.headerStatus = DEFAULT_HEADER_STATUS` write in `setSelected()`.
+      - Keep `buildHeaderLabel()` as the binding target.
 
+4. Modernize KeyboardBar state and error reporting
+  Simplify message state by replacing the internal array with a public object and wire internal failures to the application via custom events.
+    [ ] 'content/web-ui/frontend/keyboard-bar.js': Refactor `#msgs` to `basemsg` and dispatch errors.
+      - Replace the private `#msgs = []` array with a public property `basemsg = null`.
+      - Update assignments in `#handleKeydown` and `setSelected()` to treat `basemsg` as a single message object (e.g., `{ role: 'user', content: ... }`) or `null`.
+      - Update the clipboard logic in `#handleKeydown` to check for `this.basemsg` existence before accessing its content.
+      - Remove the `getMsgs()` method.
+      - In the clipboard catch block and `#onPromptKey` catch block, replace comments with: `this.dispatchEvent(new CustomEvent('kb-bar-error', { detail: '...' }));`.
+    [ ] 'content/web-ui/frontend/clanker-app.js': Support `basemsg` object and handle `kb-bar-error`.
+      - In `#generateResponse`, update `fullHistory` construction to handle `keyboardBar.basemsg` as a nullable object instead of an array.
+      - Add a listener for `kb-bar-error` from `keyboardBar` that calls `this.toast.show(e.detail)`.
 IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
