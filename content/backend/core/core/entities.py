@@ -124,7 +124,7 @@ class Delims:
     SECTION_HEADER = "# {}"
     DOC_BLOCK = "<doc doc_name=\"{}\">\n{}\n</doc doc_name=\"{}\">"
     DOC_SECTION_BLOCK = "<doc_section doc_name=\"{}\" section_header=\"{}\">\n{}\n</doc_section doc_name=\"{}\" section_header=\"{}\">"
-    FULL_FILE_BLOCK = "<file path=\"{}\">\n{}\n</file>"
+    FULL_FILE_BLOCK = "<file path=\"{}\">\n{}\n</file path=\"{}\">"
 
     SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
 

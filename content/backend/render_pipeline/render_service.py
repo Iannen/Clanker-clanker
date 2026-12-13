@@ -83,7 +83,7 @@ class PromptServiceImpl(d.PromptService):
                 body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{path}")
             except Exception as ex:
                 body = f"[could not read file: {ex}]"
-            blocks.append(e.Delims.FULL_FILE_BLOCK.format(path, body))
+            blocks.append(e.Delims.FULL_FILE_BLOCK.format(path, body, path))
 
         res.harness_reply = "\n\n".join(blocks + test_blocks)
         return res

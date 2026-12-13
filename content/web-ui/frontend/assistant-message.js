@@ -16,7 +16,7 @@ const html = `
         <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-link="innerHTML:renderedContent"></div>
     </details>
 
-    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-link="textContent:statsLine"></div>
+    <div class="stats-footer w-full px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-link="textContent:statsLine"></div>
 `;
 
 const className = 'flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4';
@@ -118,8 +118,9 @@ class AssistantMessage extends EzUI {
         const elapsed = (start, ...ends) => start != null ? Math.min(...[...ends, now].filter(t => t != null)) - start : null;
 
         const pd = this.prefillData;
-        const curr_pp = pd?.processed ?? 0;
-        const total_pp = pd?.total ?? 0;
+        const cache = pd?.cache ?? 0;
+        const curr_pp = Math.max(0, (pd?.processed ?? 0) - cache);
+        const total_pp = Math.max(0, (pd?.total ?? 0) - cache);
         const pp_time_ms = pd?.time_ms ?? 0;
 
         const server_latency = format(elapsed(this.#instantiated, this.#reasonStart, this.#contentStart, this.#timingsStart, now) - (pd?.time_ms ?? 0));
@@ -129,7 +130,7 @@ class AssistantMessage extends EzUI {
 
         const pp_tps_raw = this.timings
             ? this.timings.prompt_per_second
-            : (pp_time_ms > 0 ? (curr_pp - (pd?.cache ?? 0)) / (pp_time_ms / 1000) : null);
+            : (pp_time_ms > 0 ? curr_pp / (pp_time_ms / 1000) : null);
 
         const pp_tps = pp_tps_raw != null ? `${pp_tps_raw.toFixed(1)} tok/s` : '—';
 
@@ -174,7 +175,7 @@ class AssistantMessage extends EzUI {
 
     setSelected(selected) {
         this.classList.toggle('bg-[#111827]/80', Boolean(selected));
-        this.classList.toggle('shadow-[0_0_0_1px_#10b981]', Boolean(selected));
+        this.classList.toggle('shadow-[0_0_01px_#10b981]', Boolean(selected));
     }
 
     scrollIntoView(options = {}) { super.scrollIntoView({ behavior: 'smooth', block: 'nearest', ...options }); }
