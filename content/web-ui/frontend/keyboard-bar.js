@@ -33,27 +33,31 @@ function buildRow(label, keys) {
 }
 
 const html = `
-    <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
-        <span id="kb-glyph" class="text-xs select-none" data-link="textContent:glyph">▸</span>
-        <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
-        <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-link="textContent:headerStatus"></span>
-    </div>
+    <div id="kb-wrap" tabindex="0" data-link="class:wrapClasses">
+        <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
+            <span id="kb-glyph" class="text-xs select-none" data-link="textContent:glyph">▸</span>
+            <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
+            <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-link="textContent:headerStatus"></span>
+        </div>
 
-    <div id="kb-zone2-wrap" class="flex-col flex-1 min-h-0" data-link="hidden:collapsed">
-        <div id="kb-zone2" class="flex flex-col flex-1 min-h-0">
-            ${buildRow('Shared-Dom', sharedDomKeys)}
-            ${buildRow('Pud-Dom', pudDomKeys)}
-            ${buildRow('Prompt', promptKeys)}
+        <div id="kb-zone2-wrap" data-link="class:zone2Classes">
+            <div id="kb-zone2" class="flex flex-col flex-1 min-h-0">
+                ${buildRow('Shared-Dom', sharedDomKeys)}
+                ${buildRow('Pud-Dom', pudDomKeys)}
+                ${buildRow('Prompt', promptKeys)}
 
-            <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-link="textContent:previewLabel">— → —</div>
-            <div id="rendered" class="mt-1 font-mono text-sm flex-1 min-h-0 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-link="textContent:rendered">No prompt rendered yet — select a domain and prompt key</div>
+                <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-link="textContent:previewLabel">— → —</div>
+                <div id="rendered" class="mt-1 font-mono text-sm flex-1 min-h-0 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-link="textContent:rendered">No prompt rendered yet — select a domain and prompt key</div>
+            </div>
         </div>
     </div>
 `;
 
 class KeyboardBar extends EzUI {
     html = html;
-    className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4';
+    className = 'contents';
+    //className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4';
+    //className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4 flex-1 min-h-0';
 
     props = {
         selectedDomain: null,
@@ -62,14 +66,22 @@ class KeyboardBar extends EzUI {
         previewDomain: null,
         previewPrompt: null,
         previewRendered: null,
+        collapsed: true,
     };
 
+    refs = {
+        wrap: '#kb-wrap',
+    };
+    focus() { this.wrap.focus(); }
     bindings = {
-        collapsed: true,
         glyph: () => this.collapsed ? '▸' : '▾',
         headerStatus: () => this.#selectionLabel(this.selectedDomain, this.selectedPrompt, this.selectedRendered),
         previewLabel: () => this.#selectionLabel(this.previewDomain, this.previewPrompt, this.previewRendered),
         rendered: () => this.previewRendered?.text ?? 'No prompt rendered yet — select a domain and prompt key',
+        wrapClasses: () => this.collapsed
+            ? 'w-full bg-[#111827] overflow-hidden flex flex-col p-4'
+            : 'w-full bg-[#111827] overflow-hidden flex flex-col p-4 flex-1 min-h-0',
+        zone2Classes: () => this.collapsed ? 'hidden' : 'flex flex-col flex-1 min-h-0',
     };
 
     listeners = [
@@ -85,22 +97,7 @@ class KeyboardBar extends EzUI {
     #pudDomains = [];
     basemsg = null;
 
-    setup() {
-        this.setExpanded(!this.collapsed);
-    }
-
-    isExpanded() { return !this.collapsed; }
     getSelected() { return { domain: this.selectedDomain, prompt: this.selectedPrompt }; }
-
-    setExpanded(expanded) {
-        this.collapsed = !expanded;
-        this.classList.toggle('flex-1', expanded);
-        this.classList.toggle('min-h-0', expanded);
-        const wrap = this.querySelector('#kb-zone2-wrap');
-        if (wrap) wrap.style.display = expanded ? 'flex' : 'none';
-    }
-
-    toggleExpanded() { this.setExpanded(!this.isExpanded()); }
 
     setDomains(shared, pud) {
         this.#sharedDomains = shared || [];

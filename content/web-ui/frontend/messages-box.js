@@ -3,30 +3,38 @@ import './assistant-message.js';
 import { EzUI, register } from './ez-ui.js';
 
 const html = `
-    <div class="welcome-text text-[#6b7280] text-center italic mt-10" data-link="textContent:welcomeText, hidden:welcomeHidden">
-        Type a prompt below to begin chatting...
+    <div class="messages-box-wrapper" tabindex="-1" data-link="class:wrapperClasses">
+        <div class="welcome-text text-[#6b7280] text-center italic mt-10" data-link="textContent:welcomeText, hidden:welcomeHidden">
+            Type a prompt below to begin chatting...
+        </div>
     </div>
 `;
 
-const className = 'flex-1 overflow-y-auto p-6 flex flex-col gap-6 w-full';
+const className = 'contents';
 
 class MessagesBox extends EzUI {
     html = html;
     className = className;
 
     props = {
-        scrollLock: false
+        scrollLock: false,
+        hidden: false,
+    };
+
+    refs = {
+        wrapper: '.messages-box-wrapper',
     };
 
     bindings = {
         welcomeHidden: false,
         welcomeText: 'Type a prompt below to begin chatting...',
+        wrapperClasses: () => this.hidden ? 'hidden' : 'flex-1 overflow-y-auto p-6 flex flex-col gap-6 w-full',
     };
 
     drawCallbacks = [
         () => {
             if (this.scrollLock) {
-                this.scrollTop = this.scrollHeight;
+                this.wrapper.scrollTop = this.wrapper.scrollHeight;
             }
         }
     ];
@@ -57,15 +65,15 @@ class MessagesBox extends EzUI {
         const scrollMap = {
             ArrowUp: -40,
             ArrowDown: 40,
-            PageUp: -this.clientHeight * 0.75,
-            PageDown: this.clientHeight * 0.75
+            PageUp: -this.wrapper.clientHeight * 0.75,
+            PageDown: this.wrapper.clientHeight * 0.75
         };
 
         const scrollAmount = scrollMap[event.key];
         if (scrollAmount === undefined) return;
 
         event.preventDefault();
-        this.scrollBy({
+        this.wrapper.scrollBy({
             top: scrollAmount,
             behavior: event.repeat ? 'auto' : 'smooth'
         });
@@ -149,7 +157,7 @@ class MessagesBox extends EzUI {
         this.schedulePatch();
     }
 
-    scrollToBottom() { this.scrollTop = this.scrollHeight; }
+    scrollToBottom() { this.wrapper.scrollTop = this.wrapper.scrollHeight; }
 
     getHistory() {
         return this.#messages
@@ -158,7 +166,7 @@ class MessagesBox extends EzUI {
     }
 
     #addMessage(message) {
-        this.appendChild(message);
+        this.wrapper.appendChild(message);
         this.#messages.push(message);
     }
 }

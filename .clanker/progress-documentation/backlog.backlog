@@ -17,7 +17,6 @@ I. Scratchpad
 
 ```
 ChatGPT thoughtdump:
-- InputBox.#halted → rename to public disabled; delete setDisabled(). (this must remain so that user can input text while msgs stream, but not send new msg)
 - KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
 ```
 
@@ -25,6 +24,14 @@ ChatGPT thoughtdump:
 
 'if a binding is a function, it must be an arrow function. Standard function expressions or class methods will throw an error.'
   - we bindings should be on syntax 'key: <arrow func or class method ref>
+
+- InputBox: Refactor halted mechanism to use submitDisabled prop
+  - Add `submitDisabled: false` to `props`.
+  - Update `send-btn` HTML: `data-link="disabled:submitDisabled"`.
+  - Delete `#halted` private variable and `setDisabled()` method.
+  - Update `#dispatchSubmit()` to guard against `this.submitDisabled`.
+  - Refactor `clanker-app.js` to assign `this.inputBox.submitDisabled` directly instead of calling setters.
+  - Note: Keep functionality so user can input text while msgs stream, but not send new msg.
 
 - add grep tool:
   - `<grep_tool cmd="short grep example"/>`
@@ -106,24 +113,6 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
-3. Remove dead header-status code in keyboard-bar, superseded by the reactive binding
-  The `headerStatus` binding is wired to `buildHeaderLabel()` and is the single source of truth for the header text; the imperative header-status path is dead code.
-    [x] 'content/web-ui/frontend/keyboard-bar.js': delete the dead imperative header-status code
-      - Remove `#updateHeaderLabel()` entirely — its `this.headerStatus = ...` writes are no-ops because the function binding re-evaluates `buildHeaderLabel()` on patch and never reads the stored value.
-      - Remove the `DEFAULT_HEADER_STATUS` constant and its uses.
-      - Remove the `#updateHeaderLabel()` call sites in `setDomains()` and the Enter keydown handler, and the `this.headerStatus = DEFAULT_HEADER_STATUS` write in `setSelected()`.
-      - Keep `buildHeaderLabel()` as the binding target.
-
-5. Translate keyboard-bar header click into an application-level toggle event
-  The keyboard bar header should emit an event when clicked, which the main application handles by triggering the standard toggle action (equivalent to `Ctrl+I`), replacing the internal component-level toggle logic.
-    [x] 'content/web-ui/frontend/keyboard-bar.js': Add header click listener and remove old click logic
-      - Add a listener to the `listeners` array targeting `'#kb-header'` for the `click` event.
-      - The handler should dispatch a bubbling `kb-bar-toggle` CustomEvent.
-      - In the `#onClick` method, remove the `if (this.collapsed)` block that manually expands the component.
-    [x] 'content/web-ui/frontend/clanker-app.js': Handle the header toggle event
-      - Add a listener to the `listeners` array targeting `'keyboardBar'` for the `'kb-bar-toggle'` event.
-      - The handler should invoke `this.#toggleKeyboardBar()`.
-
 IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
@@ -230,3 +219,47 @@ IIII. Implemented
   Delete the legacy base class file now that all subclasses rely entirely on EzUI.
     [x] 'content/web-ui/frontend/base-component.js': Delete file
     - Remove the legacy base component file.
+
+3. Remove dead header-status code in keyboard-bar, superseded by the reactive binding
+  The `headerStatus` binding is wired to `buildHeaderLabel()` and is the single source of truth for the header text; the imperative header-status path is dead code.
+    [x] 'content/web-ui/frontend/keyboard-bar.js': delete the dead imperative header-status code
+      - Remove `#updateHeaderLabel()` entirely — its `this.headerStatus = ...` writes are no-ops because the function binding re-evaluates `buildHeaderLabel()` on patch and never reads the stored value.
+      - Remove the `DEFAULT_HEADER_STATUS` constant and its uses.
+      - Remove the `#updateHeaderLabel()` call sites in `setDomains()` and the Enter keydown handler, and the `this.headerStatus = DEFAULT_HEADER_STATUS` write in `setSelected()`.
+      - Keep `buildHeaderLabel()` as the binding target.
+
+5. Translate keyboard-bar header click into an application-level toggle event
+  The keyboard bar header should emit an event when clicked, which the main application handles by triggering the standard toggle action (equivalent to `Ctrl+I`), replacing the internal component-level toggle logic.
+    [x] 'content/web-ui/frontend/keyboard-bar.js': Add header click listener and remove old click logic
+      - Add a listener to the `listeners` array targeting `'#kb-header'` for the `click` event.
+      - The handler should dispatch a bubbling `kb-bar-toggle` CustomEvent.
+      - In the `#onClick` method, remove the `if (this.collapsed)` block that manually expands the component.
+    [x] 'content/web-ui/frontend/clanker-app.js': Handle the header toggle event
+      - Add a listener to the `listeners` array targeting `'keyboardBar'` for the `'kb-bar-toggle'` event.
+      - The handler should invoke `this.#toggleKeyboardBar()`.
+
+6. Unify component visibility across keyboard bar, messages box, and input box using reactive bindings
+  Shift the management of component visibility from imperative parent-side CSS class manipulation to a declarative, component-owned state model.
+    [x] 'content/web-ui/frontend/keyboard-bar.js': Refactor `collapsed` to a `prop` and bind wrapper classes
+      - Move `collapsed` out of `bindings` and into `props` (initialize to `true`).
+      - Add a function binding (e.g., `zone2Classes`) to map `collapsed` to Tailwind class strings (e.g., `hidden` vs `flex flex-col flex-1 min-h-0`).
+      - Update the `#kb-zone2-wrap` element's `data-link` to `class:zone2Classes`.
+      - Delete `setExpanded()`, `isExpanded()`, `toggleExpanded()`, and imperative class syncs in `setup()`.
+    [x] 'content/web-ui/frontend/messages-box.js': Introduce wrapper div and `hidden` prop
+      - Add `hidden: false` to `props`.
+      - Add a function binding (e.g., `wrapperClasses`) to map `hidden` to Tailwind strings (`hidden` vs `flex-1 overflow-y-auto p-6 flex flex-col gap-6 w-full`).
+      - Wrap the component's HTML in a root `div` applying `data-link="class:wrapperClasses"`.
+      - Move layout classes from the host `className` to the wrapper; set host `className` to `contents`.
+      - Add a `refs` entry for the wrapper and update scroll logic (`scrollTop`, `scrollBy`, etc.) to target `this.wrapper`.
+    [x] 'content/web-ui/frontend/input-box.js': Introduce wrapper div and `hidden` prop
+      - Add `hidden: false` to `props`.
+      - Add a function binding (e.g., `wrapperClasses`) to map `hidden` to Tailwind strings.
+      - Wrap the component's HTML in a root `div` applying `data-link="class:wrapperClasses"`.
+      - Move layout classes from the host `className` to the wrapper; set host `className` to `contents`.
+    [x] 'content/web-ui/frontend/clanker-app.js': Replace imperative visibility logic with declarative property assignments
+      - In the `#toggleKeyboardBar()` handler, replace `classList.add/remove('hidden')` and `setExpanded()` with:
+        - `this.keyboardBar.collapsed = !this.keyboardBar.collapsed;`
+        - `this.messagesBox.hidden = this.keyboardBar.collapsed;`
+        - `this.inputBox.hidden = this.keyboardBar.collapsed;`
+      - Ensure focus is managed correctly *after* visibility properties are updated.
+      - In the `prompt-selected` listener, replace imperative class hiding with `this.keyboardBar.collapsed = true;`, `this.messagesBox.hidden = false;`, and `this.inputBox.hidden = false;`.

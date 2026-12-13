@@ -10,7 +10,7 @@ import './sidepanel-right.js';
 const html = `
     <sidepanel-left></sidepanel-left>
     <div class="flex flex-col flex-1 min-h-0">
-        <keyboard-bar tabindex="0"></keyboard-bar>
+        <keyboard-bar></keyboard-bar>
         <messages-box></messages-box>
         <input-box></input-box>
     </div>
@@ -68,11 +68,11 @@ class ClankerApp extends EzUI {
     listeners = [
         { target: 'inputBox', event: 'submit', handler: (e) => { this.#generateResponse(e.detail); } },
         { target: 'keyboardBar', event: 'prompt-selected', handler: () => {
-            this.keyboardBar.setExpanded(false);
+            this.keyboardBar.collapsed = true;
+            this.messagesBox.hidden = false;
+            this.inputBox.hidden = false;
             this.messagesBox.clear();
-            this.messagesBox.classList.remove('hidden');
-            this.inputBox.classList.remove('hidden');
-            this.inputBox.focus();
+            this.inputBox.focused = true
         } },
         { target: 'keyboardBar', event: 'kb-bar-toggle', handler: () => {
             this.#toggleKeyboardBar();
@@ -87,7 +87,7 @@ class ClankerApp extends EzUI {
             this.messagesBox.scrollLock = true;
         } },
         { target: 'messagesBox', event: 'focus-input', handler: () => {
-            this.inputBox.focus();
+            this.inputBox.focused = true
         } },
         { target: 'inputBox', event: 'focus-message', handler: (e) => {
             if (!this.messagesBox.hasMessages()) {
@@ -122,20 +122,18 @@ class ClankerApp extends EzUI {
             this.toast.show('❌ ' + (error.message || 'Boot failed'));
         }
         this.inputBox.setDisabled(false);
-        this.inputBox.focus();
+        this.inputBox.focused = true
     }
 
     #toggleKeyboardBar() {
-        if (this.keyboardBar.isExpanded()) {
-            this.keyboardBar.setExpanded(false);
-            this.messagesBox.classList.remove('hidden');
-            this.inputBox.classList.remove('hidden');
-            this.inputBox.focus();
+        let input_selected = this.keyboardBar.collapsed
+        this.keyboardBar.collapsed = !input_selected;
+        this.messagesBox.hidden = input_selected;
+        this.inputBox.hidden = input_selected;
+        if (!input_selected) {
+            this.inputBox.focused = true
         } else {
-            this.keyboardBar.setExpanded(true);
-            this.messagesBox.classList.add('hidden');
-            this.inputBox.classList.add('hidden');
-            this.keyboardBar.focus();
+        this.keyboardBar.focus();
         }
     }
 
