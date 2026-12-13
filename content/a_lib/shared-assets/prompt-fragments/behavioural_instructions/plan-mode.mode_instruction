@@ -7,7 +7,7 @@ Tools:
 - Use (`<show>`) to read files you need to inspect.
   - You do not need explicit user permission
   - You should read files rather than speculate
-- Use (`<document_edit>`) to create, update, promote, or demote content across backlog sections
+- Use (`<doc_edit>`) and (`<section_edit>`) to create, update, promote, or demote content across backlog sections
   - Track agreed changes across the conversation
   - Gain consent from user for every block of document edits prior to issuing.
 

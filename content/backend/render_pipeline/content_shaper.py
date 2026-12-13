@@ -10,7 +10,7 @@ class SectionGeometryError(Exception):
 
 class PromptContentShaper:
 
-    _TEMPLATE_NAMES = ("ParseResult", "ToolCalls", "Create", "Update", "Delete", "Show", "DocumentEdit", "DocumentEditSectioned", "RunTests")
+    _TEMPLATE_NAMES = ("ParseResult", "ToolCalls", "Create", "Update", "Delete", "Show", "DocEdit", "SectionEdit", "RunTests")
 
     def process(self, content: str, file: e.File | None) -> str:
         if file is not None and file.name and file.name.endswith(".output-template"):

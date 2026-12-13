@@ -29,7 +29,7 @@ I. Scratchpad
 # landing zone
 
 backend parses content as it streams in, when a tool call block is received, halt & process
-
+full file block of delims should show path in end tag, like other ones do
 frontend footer needs to subtract cached from total with reg to pp tokens
 ```
 ChatGPT thoughtdump:
@@ -129,7 +129,7 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
-3. Split the document-edit tool in two — doc_edit for whole-document replacement, section_edit for section-scoped replacement — and align outbound document tags with the tools' attributes.
+3. Split the document-edit tool into two — doc_edit for whole-document replacement, section_edit for section-scoped replacement — and align outbound document tags with the tools' attributes.
   Preamble: hard cut; no compatibility alias for the old single tool. IngestApplyResult field names (document_edits, document_edit_errors) stay generic — no rename. Outbound and inbound share one attribute vocabulary: doc_name, section_header; closing tags repeat all opening attributes so the prompt never presents a bare closer as an example.
   Read for context (do not edit):
     'content/backend/executor/executor_service.py': the result passes through unchanged; confirms generic fields need no consumer updates.
@@ -165,9 +165,20 @@ III. Slated for implementation
     [ ] 'content/test/ingestion/assistant_message_parser_tests.py': update and extend parser coverage.
         - Import/usage rename DocumentEdit → DocEdit with doc_name attribute; update the envelope case that uses it.
         - Add SectionEdit cases: round-trip fidelity and attribute-repeat closing tag.
-    [ ] 'content/test/render/code_ingestion_service_tests.py': align as appropiate
-
+    [ ] 'content/test/ingestion/code_ingestion_service_tests.py': align as appropiate
   Closing notes: hard cut means old-format document_edit calls are no longer recognized — they parse as literal prose, not errors. do-mode.mode_instruction names no tools and needs no edit. The configured test command (.clanker/pud_config.yaml system.test_command) must pass after the change.
+
+4. Scope the plan and review prompts to section_edit only, and gate review promotion on explicit user acceptance.
+  Preamble: doc_edit is removed from both prompts because every document they target (backlog slices) is delivered sectioned — a doc_edit call would always refuse, and neither resolver has a whole-document target.
+    [ ] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': drop doc_edit.output-template from the plan and review resolvers.
+        - plan prompt: remove 'doc_edit.output-template' from the project documentation files list; keep section_edit.output-template.
+        - review prompt: same removal.
+    [ ] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/review-mode.mode_instruction': swap tool reference and gate promotion.
+        - Replace '<document_edit>' with '<section_edit>' in the promote bullet.
+        - Require explicit user acceptance of the recommendation before issuing the promotion edit (verdict is advisory first).
+    [ ] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction': drop the doc_edit tool reference.
+        - Tool bullet 'Use (`<doc_edit>`) and (`<section_edit>`)...' becomes 'Use (`<section_edit>`)...'.
+  Closing notes: the configured test command (.clanker/pud_config.yaml system.test_command) must pass after the change.
 IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.

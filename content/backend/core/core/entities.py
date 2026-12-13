@@ -122,8 +122,8 @@ class AssetPack(RepoItem):
 
 class Delims:
     SECTION_HEADER = "# {}"
-    FILELIST_BLOCK = "<doc name=\"{}\">\n{}\n</doc>"
-    FILELIST_BLOCK_SECTIONED = "<doc name=\"{}\" section=\"{}\">\n{}\n</doc>"
+    DOC_BLOCK = "<doc doc_name=\"{}\">\n{}\n</doc doc_name=\"{}\">"
+    DOC_SECTION_BLOCK = "<doc_section doc_name=\"{}\" section_header=\"{}\">\n{}\n</doc_section doc_name=\"{}\" section_header=\"{}\">"
     FULL_FILE_BLOCK = "<file path=\"{}\">\n{}\n</file>"
 
     SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'

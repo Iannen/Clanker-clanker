@@ -3,8 +3,9 @@ import unittest
 from backend.asset_ingestion.assistant_message_parser import (
     Create,
     Delete,
-    DocumentEdit,
+    DocEdit,
     ParseResult,
+    SectionEdit,
     Show,
     ToolCalls,
     UnclosedTagError,
@@ -33,7 +34,8 @@ class TestReassembleFidelity(unittest.TestCase):
           _envelope(Delete(path="old.py")), "end"], 2),
         (["before", _envelope(), "after"], 1),
         (["just plain prose with no tags"], 0),
-        ([_envelope(Show(path="readme.md"), DocumentEdit(["edit body"], name="spec"))], 1),
+        ([_envelope(Show(path="readme.md"), DocEdit(["edit body"], doc_name="spec"))], 1),
+        ([_envelope(SectionEdit(["edit body"], doc_name="spec", section_header="header"))], 1),
         ([_envelope(Create([], path="empty.txt"))], 1),
     ]
 
@@ -67,6 +69,14 @@ class TestSlotAwareClosers(unittest.TestCase):
         self.assertEqual(len(tree.errs), 1)
         self.assertIsInstance(tree.errs[0], UnclosedTagError)
         self.assertEqual(tree.get(Create), [])
+
+    def test_section_edit_slot_mismatch_yields_single_unclosed_error(self):
+        raw = '<tool_calls num_calls="1"><section_edit doc_name="a.py" section_header="b">body</section_edit doc_name="a.py" section_header="c"></tool_calls num_calls="1">'
+        tree = ParseResult.from_text(raw)
+
+        self.assertEqual(len(tree.errs), 1)
+        self.assertIsInstance(tree.errs[0], UnclosedTagError)
+        self.assertEqual(tree.get(SectionEdit), [])
 
 
 class TestInstantiation(unittest.TestCase):

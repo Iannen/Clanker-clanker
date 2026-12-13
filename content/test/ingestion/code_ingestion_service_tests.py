@@ -12,8 +12,8 @@ Create = _parser.Create
 Update = _parser.Update
 Delete = _parser.Delete
 Show = _parser.Show
-DocumentEdit = _parser.DocumentEdit
-DocumentEditSectioned = _parser.DocumentEditSectioned
+DocEdit = _parser.DocEdit
+SectionEdit = _parser.SectionEdit
 ToolCalls = _parser.ToolCalls
 
 
@@ -90,7 +90,7 @@ def _unclosed(node) -> str:
 def _file_entry(path: str, spec: e.TruncationSpec | None = None) -> dict:
     """A multi-document-retrieval file entry in wire form.
 
-    'name' is what a document_edit addresses; 'path' is where the service reads and
+    'name' is what a doc_edit addresses; 'path' is where the service reads and
     writes. In production a validator resolves one from the other against the asset
     manifest, but that validator never runs in these tests, so the builder emits both
     or it hands the service entities that could not exist at boot.
@@ -308,7 +308,7 @@ class TestDocumentEditService(unittest.TestCase):
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
 
         raw = _envelope(
-            DocumentEditSectioned(["new content"], name=BACKLOG_NAME, section="excerpt"),
+            SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="excerpt"),
         )
         result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
@@ -324,7 +324,7 @@ class TestDocumentEditService(unittest.TestCase):
         spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None, section="tail")
 
         raw = _envelope(
-            DocumentEditSectioned(["new content"], name=BACKLOG_NAME, section="tail"),
+            SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="tail"),
         )
         result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
@@ -337,7 +337,7 @@ class TestDocumentEditService(unittest.TestCase):
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
 
         raw = _envelope(
-            DocumentEditSectioned([], name=BACKLOG_NAME, section="excerpt"),
+            SectionEdit([], doc_name=BACKLOG_NAME, section_header="excerpt"),
         )
         result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
@@ -349,7 +349,7 @@ class TestDocumentEditService(unittest.TestCase):
         files, service = _service({BACKLOG_PATH: "line1\nline2\nline3"})
 
         raw = _envelope(
-            DocumentEdit(["new content"], name=BACKLOG_NAME),
+            DocEdit(["new content"], doc_name=BACKLOG_NAME),
         )
         result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH)]))
 
@@ -362,7 +362,7 @@ class TestDocumentEditService(unittest.TestCase):
         spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None, section="excerpt")
 
         raw = _envelope(
-            DocumentEdit(["new content"], name=BACKLOG_NAME),
+            DocEdit(["new content"], doc_name=BACKLOG_NAME),
         )
         result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
@@ -377,7 +377,7 @@ class TestDocumentEditService(unittest.TestCase):
         spec_b = e.TruncationSpec(tail_lines=None, from_line=r"^c", up_to=r"^d", section="dup")
 
         raw = _envelope(
-            DocumentEditSectioned(["new content"], name=BACKLOG_NAME, section="dup"),
+            SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="dup"),
         )
         result = service.process_message(_request(raw, [
             _file_entry(BACKLOG_PATH, spec_a),
@@ -393,7 +393,7 @@ class TestDocumentEditService(unittest.TestCase):
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="history tail")
 
         raw = _envelope(
-            DocumentEditSectioned(["new content"], name=BACKLOG_NAME, section="other"),
+            SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="other"),
         )
         result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
@@ -408,8 +408,8 @@ class TestDocumentEditService(unittest.TestCase):
         spec_two = e.TruncationSpec(tail_lines=None, from_line=r"^m2", up_to=r"^m2", section="two")
 
         raw = _envelope(
-            DocumentEditSectioned(["Y"], name=BACKLOG_NAME, section="two"),
-            DocumentEditSectioned(["X"], name=BACKLOG_NAME, section="one"),
+            SectionEdit(["Y"], doc_name=BACKLOG_NAME, section_header="two"),
+            SectionEdit(["X"], doc_name=BACKLOG_NAME, section_header="one"),
         )
         result = service.process_message(_request(raw, [
             _file_entry(BACKLOG_PATH, spec_one),
@@ -425,8 +425,8 @@ class TestDocumentEditService(unittest.TestCase):
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^m", up_to=r"^m", section="excerpt")
 
         raw = _envelope(
-            DocumentEditSectioned(["first"], name=BACKLOG_NAME, section="excerpt"),
-            DocumentEditSectioned(["second"], name=BACKLOG_NAME, section="excerpt"),
+            SectionEdit(["first"], doc_name=BACKLOG_NAME, section_header="excerpt"),
+            SectionEdit(["second"], doc_name=BACKLOG_NAME, section_header="excerpt"),
         )
         result = service.process_message(_request(raw, [_file_entry(BACKLOG_PATH, spec)]))
 
@@ -439,7 +439,7 @@ class TestDocumentEditService(unittest.TestCase):
         files, service = _service({BACKLOG_PATH: "content"})
 
         raw = _envelope(
-            DocumentEdit(["new content"], name=BACKLOG_NAME),
+            DocEdit(["new content"], doc_name=BACKLOG_NAME),
         )
         result = service.process_message(_request(raw))
 
@@ -493,7 +493,7 @@ class TestIngestionServiceContextRoundTrip(unittest.TestCase):
 
     def test_document_edit_error_return_carries_context(self):
         raw = _envelope(
-            DocumentEdit(["new content"], name=BACKLOG_NAME),
+            DocEdit(["new content"], doc_name=BACKLOG_NAME),
         )
         result = self.service.process_message(_request(raw, []))
 

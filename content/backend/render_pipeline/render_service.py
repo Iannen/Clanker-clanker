@@ -151,11 +151,11 @@ class PromptServiceImpl(d.PromptService):
             spec = file_obj.truncation_spec
             if spec is None:
                 fragments.append(
-                    e.Delims.FILELIST_BLOCK.format(file_obj.name, content)
+                    e.Delims.DOC_BLOCK.format(file_obj.name, content, file_obj.name)
                 )
             else:
                 fragments.append(
-                    e.Delims.FILELIST_BLOCK_SECTIONED.format(file_obj.name, spec.section, content)
+                    e.Delims.DOC_SECTION_BLOCK.format(file_obj.name, spec.section, content, file_obj.name, spec.section)
                 )
 
         return {resolver.anchor: "\n\n".join(fragments)}
