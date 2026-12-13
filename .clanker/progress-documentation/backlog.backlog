@@ -30,7 +30,6 @@ I. Scratchpad
 
 backend parses content as it streams in, when a tool call block is received, halt & process
 full file block of delims should show path in end tag, like other ones do
-frontend footer needs to subtract cached from total with reg to pp tokens
 ```
 ChatGPT thoughtdump:
 - KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
@@ -129,56 +128,13 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
-3. Split the document-edit tool into two — doc_edit for whole-document replacement, section_edit for section-scoped replacement — and align outbound document tags with the tools' attributes.
-  Preamble: hard cut; no compatibility alias for the old single tool. IngestApplyResult field names (document_edits, document_edit_errors) stay generic — no rename. Outbound and inbound share one attribute vocabulary: doc_name, section_header; closing tags repeat all opening attributes so the prompt never presents a bare closer as an example.
-  Read for context (do not edit):
-    'content/backend/executor/executor_service.py': the result passes through unchanged; confirms generic fields need no consumer updates.
-    'content/backend/asset_ingestion/extractors/map_extractor2.py': how shared_cfg file entries become File entities — plain-string entries get truncation_spec None, dict entries carry from_line/up_to/section.
-    'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': example of how Python-constructed templates are evaluated.
-    [ ] 'content/backend/asset_ingestion/assistant_message_parser.py': rename and re-attribute the two document classes.
-        - DocumentEdit → DocEdit: TAG 'doc_edit', single slot doc_name; OPEN/CLOSE '<doc_edit doc_name="$doc_name">' / '</doc_edit doc_name="$doc_name">'.
-        - DocumentEditSectioned → SectionEdit: TAG 'section_edit', slots doc_name then section_header, in that order on both open and close.
-        - Disjointness must come from the tag-name literal prefix, not attribute count — doc_edit must never parse a sectioned tag.
-        - Update ToolCalls.transitions accordingly.
-    [ ] 'content/backend/render_pipeline/content_shaper.py': _TEMPLATE_NAMES — replace DocumentEdit/DocumentEditSectioned with DocEdit/SectionEdit (the names eval'd against output templates).
-    [ ] 'content/backend/core/core/entities.py': rename the two document delims; closing tags repeat all attributes.
-        - FILELIST_BLOCK → DOC_BLOCK: '<doc doc_name="{}">\n{}\n</doc doc_name="{}">' (three holes).
-        - FILELIST_BLOCK_SECTIONED → DOC_SECTION_BLOCK: '<doc_section doc_name="{}" section_header="{}">\n{}\n</doc_section doc_name="{}" section_header="{}">' (five holes).
-    [ ] 'content/backend/render_pipeline/render_service.py': _res_multi_doc passes attributes twice — once for open tag, once for close.
-        - spec None → e.Delims.DOC_BLOCK.format(name, content, name); speced → e.Delims.DOC_SECTION_BLOCK.format(name, section, content, name, section).
-    [ ] 'content/backend/asset_ingestion/ingestion_service.py': extraction and resolution split by tool.
-        - Extraction: DocEdit yields (doc_name, None, content); SectionEdit yields (doc_name, section_header, content); internal lists and result fields stay generic.
-        - doc_edit resolution: whole-document targets only (truncation_spec None); if the named document has only sectioned entries, refuse with a message naming section_edit.
-        - section_edit resolution: exact (non-fuzzy) match of doc_name plus section_header; drop the 'section supplied but no spec' branch — the tool always carries both attributes.
-        - Keep no-match, ambiguity, and overlap error paths; prefix messages with the issuing tool name. Phase-2 splicing logic unchanged.
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/document_edit.output-template': delete.
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/doc_edit.output-template': new ParseResult template stating its scope.
-        - Scope rule: only whole documents (delivered without a section header) can be targeted; sections and repo files are out of scope — use section_edit for sections.
-        - Keep existing rule style (replacement/envelopment/closing-tag) with a DocEdit example and matching num_calls.
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/section_edit.output-template': new ParseResult template stating its scope.
-        - Scope rule: only sections within documents; both doc_name and section_header are required and must match the document's declared section header exactly.
-        - Keep existing rule style with a SectionEdit example and matching num_calls.
-    [ ] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': rewire template references.
-        - Wherever document_edit.output-template is referenced in a multi-document resolver, replace it with doc_edit.output-template and section_edit.output-template.
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction': update the tool bullet.
-        - Replace the <document_edit> entry with <doc_edit> and <section_edit> lines; keep the consent-before-edit requirement.
-    [ ] 'content/test/ingestion/assistant_message_parser_tests.py': update and extend parser coverage.
-        - Import/usage rename DocumentEdit → DocEdit with doc_name attribute; update the envelope case that uses it.
-        - Add SectionEdit cases: round-trip fidelity and attribute-repeat closing tag.
-    [ ] 'content/test/ingestion/code_ingestion_service_tests.py': align as appropiate
-  Closing notes: hard cut means old-format document_edit calls are no longer recognized — they parse as literal prose, not errors. do-mode.mode_instruction names no tools and needs no edit. The configured test command (.clanker/pud_config.yaml system.test_command) must pass after the change.
-
-4. Scope the plan and review prompts to section_edit only, and gate review promotion on explicit user acceptance.
-  Preamble: doc_edit is removed from both prompts because every document they target (backlog slices) is delivered sectioned — a doc_edit call would always refuse, and neither resolver has a whole-document target.
-    [ ] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': drop doc_edit.output-template from the plan and review resolvers.
-        - plan prompt: remove 'doc_edit.output-template' from the project documentation files list; keep section_edit.output-template.
-        - review prompt: same removal.
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/review-mode.mode_instruction': swap tool reference and gate promotion.
-        - Replace '<document_edit>' with '<section_edit>' in the promote bullet.
-        - Require explicit user acceptance of the recommendation before issuing the promotion edit (verdict is advisory first).
-    [ ] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction': drop the doc_edit tool reference.
-        - Tool bullet 'Use (`<doc_edit>`) and (`<section_edit>`)...' becomes 'Use (`<section_edit>`)...'.
-  Closing notes: the configured test command (.clanker/pud_config.yaml system.test_command) must pass after the change.
+3. The assistant message footer should reflect effective prompt tokens by excluding cached tokens from the prefill calculations
+    [ ] 'content/web-ui/frontend/assistant-message.js': Update `#buildStatsLine()` prefill math to subtract cached tokens from totals
+    - Extract the `cache` value from `prefillData` (`pd?.cache ?? 0`)
+    - Calculate effective processed tokens: `const curr_pp = Math.max(0, (pd?.processed ?? 0) - cache)`
+    - Calculate effective total tokens: `const total_pp = Math.max(0, (pd?.total ?? 0) - cache)`
+    - Remove the manual subtraction of `cache` from the `pp_tps_raw` calculation since `curr_pp` is now already reduced
+    - Ensure `pp_pct` naturally reflects this effective total since it relies on `curr_pp` and `total_pp`
 IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
@@ -240,49 +196,40 @@ IIII. Implemented
     - Move `reactiveProps` and `reactiveBindings` initial values into `props`.
     - Move `derivedBindings` into `bindings`.
     - Replace `data-bind`, `data-bind-attr`, and `data-bind-html` with `data-link` (e.g., `data-link="textContent:reasoningIcon, hidden:reasoningHidden"`).
-
 4. Migrate the clanker-app component to EzUI
   Update the root application component to inherit from EzUI.
     [x] 'content/web-ui/frontend/clanker-app.js': Refactor clanker-app component
     - Update import and extend `EzUI`.
-
 5. Migrate the keyboard-bar component to EzUI
   Update the keyboard bar component to inherit from EzUI, adapting its state and HTML bindings.
     [x] 'content/web-ui/frontend/keyboard-bar.js': Refactor keyboard-bar component
     - Update import and extend `EzUI`.
-
 6. Migrate the user-message component to EzUI
   Update the user message component to inherit from EzUI, adapting its state and HTML bindings.
     [x] 'content/web-ui/frontend/user-message.js': Refactor user-message component
     - Update import and extend `EzUI`.
-
 7. Migrate the messages-box component to EzUI
   Update the messages box component to inherit from EzUI, adapting its state and HTML bindings.
-    [x] 'content/web-ui/frontend/messages-box.js': Refactor messages-box component
+    [x] 'content/web-ui/frontend/messages-box.js': Refactor messages box component
     - Update import and extend `EzUI`.
-
 8. Migrate the input-box component to EzUI
   Update the input box component to inherit from EzUI, adapting its state and HTML bindings.
     [x] 'content/web-ui/frontend/input-box.js': Refactor input-box component
     - Update import and extend `EzUI`.
-
 9. Migrate the sidepanel-left component to EzUI
   Update the left sidepanel component to inherit from EzUI, adapting its state and HTML bindings.
     [x] 'content/web-ui/frontend/sidepanel-left.js': Refactor sidepanel-left component
     - Update import and extend `EzUI`.
-
 10. Migrate the sidepanel-right component to EzUI
-    Update the right sidepanel component to inherit from EzUI.
+  Update the right sidepanel component to inherit from EzUI.
     [x] 'content/web-ui/frontend/sidepanel-right.js': Refactor sidepanel-right component
     - Update import and extend `EzUI`.
-
 11. Migrate the toast component to EzUI
-    Update the toast notification component to inherit from EzUI.
+  Update the toast notification component to inherit from EzUI.
     [x] 'content/web-ui/frontend/toast.js': Refactor toast component
     - Update import and extend `EzUI`.
-
 12. Remove the legacy BaseComponent
-    Delete the legacy base class file now that all subclasses rely entirely on EzUI.
+  Delete the legacy base class file now that all subclasses rely entirely on EzUI.
     [x] 'content/web-ui/frontend/base-component.js': Delete file
     - Remove the legacy base component file.
 
@@ -303,7 +250,6 @@ IIII. Implemented
     [x] 'content/web-ui/frontend/clanker-app.js': Handle the header toggle event
       - Add a listener to the `listeners` array targeting `'keyboardBar'` for the `'kb-bar-toggle'` event.
       - The handler should invoke `this.#toggleKeyboardBar()`.
-
 6. Unify component visibility across keyboard bar, messages box, and input box using reactive bindings
   Shift the management of component visibility from imperative parent-side CSS class manipulation to a declarative, component-owned state model.
     [x] 'content/web-ui/frontend/keyboard-bar.js': Refactor `collapsed` to a `prop` and bind wrapper classes
@@ -346,3 +292,54 @@ IIII. Implemented
       - Before any prefill data arrives (`pd` is null): subtraction is 0, value is `now − #instantiated` (unchanged behaviour)
       - Once prefill data is present: value isolates network + server startup (and the small post-prefill gap in later phases)
       - Do not clamp the result; if the subtraction goes negative, let it show.
+
+3. Split the document-edit tool into two — doc_edit for whole-document replacement, section_edit for section-scoped replacement — and align outbound document tags with the tools' attributes.
+  Preamble: hard cut; no compatibility alias for the old single tool. IngestApplyResult field names (document_edits, document_edit_errors) stay generic — no rename. Outbound and inbound share one attribute vocabulary: doc_name, section_header; closing tags repeat all opening attributes so the prompt never presents a bare closer as an example.
+  Read for context (do not edit):
+    'content/backend/executor/executor_service.py': the result passes through unchanged; confirms generic fields need no consumer updates.
+    'content/backend/asset_ingestion/extractors/map_extractor2.py': how shared_cfg file entries become File entities — plain-string entries get truncation_spec None, dict entries carry from_line/up_to/section.
+    'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': example of how Python-constructed templates are evaluated.
+    [x] 'content/backend/asset_ingestion/assistant_message_parser.py': rename and re-attribute the two document classes.
+        - DocumentEdit → DocEdit: TAG 'doc_edit', single slot doc_name; OPEN/CLOSE '<doc_edit doc_name="$doc_name">' / '</doc_edit doc_name="$doc_name">'.
+        - DocumentEditSectioned → SectionEdit: TAG 'section_edit', slots doc_name then section_header, in that order on both open and close.
+        - Disjointness must come from the tag-name literal prefix, not attribute count — doc_edit must never parse a sectioned tag.
+        - Update ToolCalls.transitions accordingly.
+    [x] 'content/backend/render_pipeline/content_shaper.py': _TEMPLATE_NAMES — replace DocumentEdit/DocumentEditSectioned with DocEdit/SectionEdit (the names eval'd against output templates).
+    [x] 'content/backend/core/core/entities.py': rename the two document delims; closing tags repeat all attributes.
+        - FILELIST_BLOCK → DOC_BLOCK: '<doc doc_name="{}">\n{}\n</doc doc_name="{}">' (three holes).
+        - FILELIST_BLOCK_SECTIONED → DOC_SECTION_BLOCK: '<doc_section doc_name="{}" section_header="{}">\n{}\n</doc_section doc_name="{}" section_header="{}">' (five holes).
+    [x] 'content/backend/render_pipeline/render_service.py': _res_multi_doc passes attributes twice — once for open tag, once for close.
+        - spec None → e.Delims.DOC_BLOCK.format(name, content, name); speced → e.Delims.DOC_SECTION_BLOCK.format(name, section, content, name, section).
+    [x] 'content/backend/asset_ingestion/ingestion_service.py': extraction and resolution split by tool.
+        - Extraction: DocEdit yields (doc_name, None, content); SectionEdit yields (doc_name, section_header, content); internal lists and result fields stay generic.
+        - doc_edit resolution: whole-document targets only (truncation_spec None); if the named document has only sectioned entries, refuse with a message naming section_edit.
+        - section_edit resolution: exact (non-fuzzy) match of doc_name plus section_header; drop the 'section supplied but no spec' branch — the tool always carries both attributes.
+        - Keep no-match, ambiguity, and overlap error paths; prefix messages with the issuing tool name. Phase-2 splicing logic unchanged.
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/document_edit.output-template': delete.
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/doc_edit.output-template': new ParseResult template stating its scope.
+        - Scope rule: only whole documents (delivered without a section header) can be targeted; sections and repo files are out of scope — use section_edit for sections.
+        - Keep existing rule style (replacement/envelopment/closing-tag) with a DocEdit example and matching num_calls.
+    [x] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/section_edit.output-template': new ParseResult template stating its scope.
+        - Scope rule: only sections within documents; both doc_name and section_header are required and must match the document's declared section header exactly.
+        - Keep existing rule style with a SectionEdit example and matching num_calls.
+    [x] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': rewire template references.
+        - Wherever document_edit.output-template is referenced in a multi-document resolver, replace it with doc_edit.output-template and section_edit.output-template.
+    [x] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction': update the tool bullet.
+        - Replace the <document_edit> entry with <doc_edit> and <section_edit> lines; keep the consent-before-edit requirement.
+    [x] 'content/test/ingestion/assistant_message_parser_tests.py': update and extend parser coverage.
+        - Import/usage rename DocumentEdit → DocEdit with doc_name attribute; update the envelope case that uses it.
+        - Add SectionEdit cases: round-trip fidelity and attribute-repeat closing tag.
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': align as appropiate
+  Closing notes: hard cut means old-format document_edit calls are no longer recognized — they parse as literal prose, not errors. do-mode.mode_instruction names no tools and needs no edit. The configured test command (.clanker/pud_config.yaml system.test_command) must pass after the change.
+
+4. Scope the plan and review prompts to section_edit only, and gate review promotion on explicit user acceptance.
+  Preamble: doc_edit is removed from both prompts because every document they target (backlog slices) is delivered sectioned — a doc_edit call would always refuse, and neither resolver has a whole-document target.
+    [x] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': drop doc_edit.output-template from the plan and review resolvers.
+        - plan prompt: remove 'doc_edit.output-template' from the project documentation files list; keep section_edit.output-template.
+        - review prompt: same removal.
+    [x] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/review-mode.mode_instruction': swap tool reference and gate promotion.
+        - Replace '<document_edit>' with '<section_edit>' in the promote bullet.
+        - Require explicit user acceptance of the recommendation before issuing the promotion edit (verdict is advisory first).
+    [x] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction': drop the doc_edit tool reference.
+        - Tool bullet 'Use (`<doc_edit>`) and (`<section_edit>`)...' becomes 'Use (`<section_edit>`)...'.
+  Closing notes: the configured test command (.clanker/pud_config.yaml system.test_command) must pass after the change.

@@ -6,8 +6,8 @@ Expected areas of conversation:
 Tools:
 - Use (`<show>`) to read files you need to inspect.
   - You do not need explicit user permission
-  - You should read files rather than speculate
-- Use (`<doc_edit>`) and (`<section_edit>`) to create, update, promote, or demote content across backlog sections
+  - You should always use this to see file contents rather than speculate.
+- Use (`<section_edit>`) to issue new complete section contents (never issue diffs)
   - Track agreed changes across the conversation
   - Gain consent from user for every block of document edits prior to issuing.
 
