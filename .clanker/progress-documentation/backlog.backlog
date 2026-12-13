@@ -15,6 +15,8 @@
 I. Scratchpad
 # landing zone
 
+update document edit template to clarify it *only* works on doc tag
+
 ```
 ChatGPT thoughtdump:
 - KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
@@ -113,6 +115,48 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
+3. Fix prefill speed and latency calculation in assistant message footer
+  Two inaccuracies in `#buildStatsLine()`:
+  1. Prefill tok/s uses `prompt_progress.processed` which includes cached tokens, inflating the number. The server's final `timings` object already provides the correct `prompt_per_second`.
+  2. The latency segment overlaps with the prefill segment. The first `prompt_progress` tick signals "this batch of prefill is done," not "prefill is starting," so `#ppStart − #instantiated` already contains part of the prefill work that `pd.time_ms` also reports.
+
+  [ ] 'content/web-ui/frontend/assistant-message.js': Update `#buildStatsLine()` — prefill speed and latency
+    - Prefill speed (`pp_tps_raw`): replace the current three-term `??` fallback chain with a ternary keyed on `this.timings`
+      - `this.timings` present → `this.timings.prompt_per_second`
+      - `this.timings` absent, `pp_time_ms > 0` → `(curr_pp - (pd?.cache ?? 0)) / (pp_time_ms / 1000)`
+      - otherwise → `null` (renders as `—`)
+      - Do not clamp the result; if the arithmetic goes negative, let it show.
+    - Latency (`server_latency`): remove `#ppStart` from the `elapsed()` endpoint list; subtract `pd?.time_ms ?? 0` from the result
+      - Current: `elapsed(this.#instantiated, this.#ppStart, this.#reasonStart, this.#contentStart, this.#timingsStart, now)`
+      - New: `elapsed(this.#instantiated, this.#reasonStart, this.#contentStart, this.#timingsStart, now) - (pd?.time_ms ?? 0)`
+      - Before any prefill data arrives (`pd` is null): subtraction is 0, value is `now − #instantiated` (unchanged behaviour)
+      - Once prefill data is present: value isolates network + server startup (and the small post-prefill gap in later phases)
+      - Do not clamp the result; if the subtraction goes negative, let it show.
+Data shape examples:
+```json
+{
+  "prompt_progress": {
+    "total": 13322,
+    "cache": 12742,
+    "processed": 13322,
+    "time_ms": 968
+  }
+}
+```
+```json
+{
+  "timings": {
+    "cache_n": 12742,
+    "prompt_n": 580,
+    "prompt_ms": 969.442,
+    "prompt_per_second": 598.28,
+    "predicted_n": 3041,
+    "predicted_ms": 63117.09,
+    "predicted_per_second": 48.16
+  }
+}
+```
+
 IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
