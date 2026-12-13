@@ -1,28 +1,28 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 import { renderMarkdown } from './markdown-renderer.js';
 
 const html = `
-    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-bind-attr="open:reasonContentExpand, hidden:reasoningHidden">
+    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-link="open:reasonContentExpand, hidden:reasoningHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
-            (<span data-bind="reasoningIcon"></span>, ctrl+1) Reasoning: <span data-bind="reasoningLength"></span> characters
+            (<span data-link="textContent:reasoningIcon"></span>, ctrl+1) Reasoning: <span data-link="textContent:reasoningLength"></span> characters
         </summary>
-        <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-bind="reasoning"></div>
+        <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-link="textContent:reasoningRendered"></div>
     </details>
 
-    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-bind-attr="open:messageContentExpand, hidden:contentHidden">
+    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-link="open:messageContentExpand, hidden:contentHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
-            (<span data-bind="contentIcon"></span>, ctrl+2) Content: <span data-bind="contentLength"></span> characters
+            (<span data-link="textContent:contentIcon"></span>, ctrl+2) Content: <span data-link="textContent:contentLength"></span> characters
         </summary>
-        <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-bind-html="renderedContent"></div>
+        <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-link="innerHTML:renderedContent"></div>
     </details>
 
-    <div class="stats-footer w-full max-w-[48rem] px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-bind="statsLine"></div>
+    <div class="stats-footer w-full px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-link="textContent:statsLine"></div>
 `;
 
 const className = 'flex flex-col w-full items-start transition-all duration-200 rounded-xl p-2 my-4';
 const hostAttrs = { tabindex: '-1' };
 
-class AssistantMessage extends BaseComponent {
+class AssistantMessage extends EzUI {
     html = html;
     className = className;
     hostAttrs = hostAttrs;
@@ -30,161 +30,143 @@ class AssistantMessage extends BaseComponent {
     counter = 0;
     sentChars = 0;
 
-
-    refs = {
-        contentBody: '.content-section .content-body',
-    };
-
-    #reasoningStart = null;
-    #reasoningEnd = null;
+    // --- 1. TIMESTAMPS & STATE ---
+    #instantiated = performance.now();
+      
+    #ppStart = null;
+    #reasonStart = null;
     #contentStart = null;
-    #timerId = null;
+    #timingsStart = null;
+      
+    #phase = 'waitingForData';
+    #charsPerToken = 4;
 
-    boundProps = {
-        content: { initial: '' },
-        reasoning: { initial: '' },
-        prefillData: { initial: null },
-        timings: { initial: null },
-        phase: { initial: null },
-        charsPerToken: { initial: 4 },
-        waitingTime: { initial: 0 },
-        reasonContentExpand: { initial: false },
-        messageContentExpand: { initial: true },
-        reasoningIcon: { derive: () => this.reasonContentExpand ? '▼' : '▶' },
-        contentIcon: { derive: () => this.messageContentExpand ? '▼' : '▶' },
-        reasoningLength: { derive: () => this.reasoning?.length ?? 0 },
-        contentLength: { derive: () => this.content?.length ?? 0 },
-        reasoningHidden: { derive: () => !this.reasoning },
-        contentHidden: { derive: () => !this.content },
-        renderedContent: { derive: () => this.content ? renderMarkdown(this.content) : '' },
-        statsLine: { derive: () => this.#buildStatsLine() },
+    // --- 2. THE SELF-TERMINATING HEARTBEAT ---
+    // Ticks only while waiting. If disconnected or phase advances, it kills itself.
+    #timer = setInterval(() => {
+        if (!this.isConnected || this.#phase !== 'waitingForData') {
+            clearInterval(this.#timer);
+            return;
+        }
+        this.schedulePatch();
+    }, 1000);
+
+    // --- 3. REACTIVE PROPERTIES & BINDINGS ---
+    props = { 
+        content: '', 
+        reasoning: '', 
+        prefillData: null,
+        timings: null
     };
 
-    startWaiting() {
-        this.phase = null;
-        this.waitingTime = 0;
-        if (this.#timerId) clearInterval(this.#timerId);
-        this.#timerId = setInterval(() => {
-            if (!this.isConnected) {
-                this.stopWaiting();
-                return;
-            }
-            this.waitingTime++;
-        }, 1000);
-    }
+    refs = {contentBody: '.content-section .content-body',};
 
-    stopWaiting() {
-        if (this.#timerId) {
-            clearInterval(this.#timerId);
-            this.#timerId = null;
-        }
-    }
+    bindings = {
+        reasonContentExpand: false,
+        messageContentExpand: true,
+        reasoningIcon: () => this.reasonContentExpand ? '▼' : '▶',
+        contentIcon: () => this.messageContentExpand ? '▼' : '▶',
+        reasoningLength: () => this.reasoning?.length ?? 0,
+        contentLength: () => this.content?.length ?? 0,
+        renderedContent: () => this.content ? renderMarkdown(this.content) : '',
+        reasoningRendered: () => this.reasoning ?? '',
+        statsLine: () => this.#buildStatsLine(),
+        reasoningHidden: () => !this.reasoning,
+        contentHidden: () => !this.content
+    };
 
     toggleReasoning() { this.reasonContentExpand = !this.reasonContentExpand; }
 
     toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
+    // --- 4. EVENT HANDLERS ---
+    // Note: Mutating reactive props triggers EzUI setters,
+    // which automatically call schedulePatch().
 
     onPrefill(pp) {
-        this.stopWaiting();
+        if (!this.#ppStart) this.#ppStart = performance.now();
+        this.#phase = 'prefill';
         this.prefillData = pp;
-        this.phase = 'prefill';
-        if (pp.processed > 0) {
-            this.charsPerToken = this.sentChars / pp.processed;
-        }
+        if (pp.processed > 0) this.#charsPerToken = this.sentChars / pp.processed;
     }
 
     onReasoning(token) {
-        this.stopWaiting();
-        const prev = this.reasoning;
-        this.reasoning = (this.reasoning ?? '') + String(token ?? '');
-        if (this.phase !== 'final') this.phase = 'reasoning';
-        if (this.reasoning.length > 0 && prev.length === 0) {
-            this.#reasoningStart = performance.now();
-        }
+        if (!this.#reasonStart) this.#reasonStart = performance.now();
+        if (this.#phase !== 'final') this.#phase = 'reasoning';
+        this.reasoning += String(token);
         this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
     onContent(token) {
-        this.stopWaiting();
-        const prev = this.content;
-        this.content = (this.content ?? '') + String(token ?? '');
-        if (this.phase !== 'final') this.phase = 'content';
-        if (this.content.length > 0 && prev.length === 0) {
-            if (this.#reasoningStart != null) this.#reasoningEnd = performance.now();
-            this.#contentStart = performance.now();
-        }
+        if (!this.#contentStart) this.#contentStart = performance.now();
+        if (this.#phase !== 'final') this.#phase = 'content';
+        this.content += String(token);
         this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
-    onPerformanceTimings(timings) {
-        this.timings = timings;
-        this.phase = 'final';
+    onPerformanceTimings(t) {
+        if (!this.#timingsStart) this.#timingsStart = performance.now();
+        this.timings = t;
+        this.#phase = 'final';
+        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
-    #getPrefillPart() {
-        if (!this.prefillData) return `Prefill: N/A`;
-        const pd = this.prefillData;
-        const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
-        const tps = (pd.time_ms > 0 && pd.processed > 0) ? ` · ${Math.round(pd.processed / (pd.time_ms / 1000))} tok/s` : '';
-        return `Prefill: ${pd.total} tok · ${elapsed}s${tps}`;
-    }
-
+    // --- 5. THE FOOTER MATH ---
     #buildStatsLine() {
-        switch (this.phase) {
-            case null:
-                return `Waiting for server response ${this.waitingTime} s`;
-            case 'prefill': {
-                const pd = this.prefillData;
-                if (!pd) return `Prefill: N/A`;
-                const elapsed = ((pd.time_ms ?? 0) / 1000).toFixed(1);
-                const pct = pd.total > 0 ? Math.round((pd.processed / pd.total) * 100) : 0;
-                const tps = (pd.time_ms > 0 && pd.processed > 0) ? Math.round(pd.processed / (pd.time_ms / 1000)) : 0;
-                return `Prefill: ${pd.processed}/${pd.total} tok (${pct}%) · ${elapsed}s  🕛 ${tps} tok/s`;
-            }
-            case 'reasoning': {
-                const parts = [this.#getPrefillPart()];
-                const rElapsed = ((performance.now() - this.#reasoningStart) / 1000).toFixed(1);
-                const rTok = Math.round(this.reasoning.length / this.charsPerToken);
-                const rTps = rElapsed > 0 ? Math.round(rTok / rElapsed) : 0;
-                parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s  🕛 ${rTps} tok/s`);
-                return parts.join(' │ ');
-            }
-            case 'content': {
-                const parts = [this.#getPrefillPart()];
-                if (this.reasoning.length > 0) {
-                    const rEnd = this.#reasoningEnd ?? performance.now();
-                    const rElapsed = ((rEnd - this.#reasoningStart) / 1000).toFixed(1);
-                    const rTok = Math.round(this.reasoning.length / this.charsPerToken);
-                    parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s`);
-                }
-                const cElapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-                const cTok = Math.round(this.content.length / this.charsPerToken);
-                const cTps = cElapsed > 0 ? Math.round(cTok / cElapsed) : 0;
-                parts.push(`Content: ~${cTok} t · ${cElapsed}s  🕛 ${cTps} tok/s`);
-                return parts.join(' │ ');
-            }
-            case 'final': {
-                const parts = [this.#getPrefillPart()];
-                if (this.reasoning.length > 0) {
-                    const rEnd = this.#reasoningEnd ?? performance.now();
-                    const rElapsed = ((rEnd - this.#reasoningStart) / 1000).toFixed(1);
-                    const rTok = Math.round(this.reasoning.length / this.charsPerToken);
-                    parts.push(`Reasoning: ~${rTok} t · ${rElapsed}s`);
-                }
-                const cElapsed = ((performance.now() - this.#contentStart) / 1000).toFixed(1);
-                const cTok = Math.round(this.content.length / this.charsPerToken);
-                let finalTps = '';
-                if (this.timings && this.timings.predicted_per_second) {
-                    finalTps = ` · ${Math.round(this.timings.predicted_per_second)} tok/s`;
-                }
-                parts.push(`Content: ~${cTok} t · ${cElapsed}s${finalTps}`);
-                return parts.join(' │ ');
-            }
-            default:
-                return '';
+        const now = performance.now();
+        const format = (ms) => ms != null ? `${(ms / 1000).toFixed(1)}s` : '0.0s';
+
+        const elapsed = (start, ...ends) => start != null ? Math.min(...[...ends, now].filter(t => t != null)) - start : null;
+
+        const pd = this.prefillData;
+        const cache = pd?.cache ?? 0;
+        const curr_pp = Math.max(0, (pd?.processed ?? 0) - cache);
+        const total_pp = Math.max(0, (pd?.total ?? 0) - cache);
+        const pp_time_ms = pd?.time_ms ?? 0;
+
+        const server_latency = format(elapsed(this.#instantiated, this.#reasonStart, this.#contentStart, this.#timingsStart, now) - (pd?.time_ms ?? 0));
+
+        const pp_pct = total_pp > 0 ? Math.round((curr_pp / total_pp) * 100) : 0;
+        const prefill_time = format(pd?.time_ms);
+
+        const pp_tps_raw = this.timings
+            ? this.timings.prompt_per_second
+            : (pp_time_ms > 0 ? curr_pp / (pp_time_ms / 1000) : null);
+
+        const pp_tps = pp_tps_raw != null ? `${pp_tps_raw.toFixed(1)} tok/s` : '—';
+
+        const reason_time = elapsed(this.#reasonStart, this.#contentStart, now);
+        const content_time = elapsed(this.#contentStart, this.#timingsStart, now);
+
+        const reason_tok = Math.round(this.reasoning.length / this.#charsPerToken);
+        const content_tok = Math.round(this.content.length / this.#charsPerToken);
+
+        const elapsed_gen_ms = (reason_time ?? 0) + (content_time ?? 0);
+        const raw_tps = this.timings?.predicted_per_second
+            ?? (elapsed_gen_ms > 0 ? ((reason_tok + content_tok) / elapsed_gen_ms) * 1000 : null);
+        const tps = raw_tps != null ? `${raw_tps.toFixed(1)} tok/s` : '—';
+
+        const latency_running_str = `⏳ Waiting for server ... ${server_latency}`;
+        const latency_str = `⏳ ${server_latency}`;
+        const pp_running_str = `Prefill: ${curr_pp}/${total_pp} tok (${pp_pct}%) · ${prefill_time}  🕛 ${pp_tps}`;
+        const pp_str = `Prefill: ${total_pp} tok · ${prefill_time} · ${pp_tps}`;
+        const reason_str = `Reasoning: ${reason_tok} tok · ${format(reason_time)}`;
+        const content_str = `Content: ${content_tok} tok · ${format(content_time)}`;
+        const tps_running_str = `🕛 ${tps}`;
+        const tps_str = `· ${tps}`;
+
+        switch (this.#phase) {
+            case 'waitingForData':
+                return latency_running_str;
+            case 'prefill':
+                return `${latency_str} │ ${pp_running_str}`;
+            case 'reasoning':
+                return `${latency_str} │ ${pp_str} │ ${reason_str} ${tps_running_str}`;
+            case 'content':
+                return `${latency_str} │ ${pp_str} │ ${reason_str} │ ${content_str} ${tps_running_str}`;
+            case 'final':
+                return `${latency_str} │ ${pp_str} │ ${reason_str} │ ${content_str} | ${tps_str}`;
         }
     }
-
     appendError(message) {
         this.content += `\n[Error: ${message}]`;
         this.contentBody.classList.remove('text-[#f3f4f6]');
@@ -193,7 +175,7 @@ class AssistantMessage extends BaseComponent {
 
     setSelected(selected) {
         this.classList.toggle('bg-[#111827]/80', Boolean(selected));
-        this.classList.toggle('shadow-[0_0_0_1px_#10b981]', Boolean(selected));
+        this.classList.toggle('shadow-[0_0_01px_#10b981]', Boolean(selected));
     }
 
     scrollIntoView(options = {}) { super.scrollIntoView({ behavior: 'smooth', block: 'nearest', ...options }); }

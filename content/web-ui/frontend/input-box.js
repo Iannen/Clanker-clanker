@@ -1,40 +1,54 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 
 const html = `
-    <div class="max-w-[42rem] mx-auto w-full flex gap-3">
-        <textarea
-            id="prompt-input"
-            rows="2"
-            autofocus
-            placeholder="Ask a follow-up or start a conversation (Esc to focus here)..."
-            class="flex-1 bg-[#030712] border border-[#1f2937] rounded-lg p-3 text-[#f3f4f6] outline-none resize-none font-[inherit] focus:border-[#10b981]"
-        ></textarea>
+    <div class="input-box-wrapper" data-link="class:wrapperClasses">
+        <div class="max-w-[42rem] mx-auto w-full flex gap-3">
+            <textarea
+                id="prompt-input"
+                rows="2"
+                autofocus
+                placeholder="Ask a follow-up or start a conversation (Esc to focus here)..."
+                data-link="class:inputClasses"
+            ></textarea>
 
-        <button
-            id="send-btn"
-            type="button"
-            data-bind-attr="disabled:disabled"
-            class="w-auto flex items-center justify-center px-6 py-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#059669] hover:bg-[#10b981] disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-            Send
-        </button>
+            <button
+                id="send-btn"
+                type="button"
+                data-link="disabled:disabled"
+                class="w-auto flex items-center justify-center px-6 py-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#059669] hover:bg-[#10b981] disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+                Send
+            </button>
+        </div>
     </div>
 `;
 
-const className = 'block bg-[#111827] border-t border-[#1f2937] p-4';
+const className = 'contents';
 
-class InputBox extends BaseComponent {
+class InputBox extends EzUI {
     html = html;
     className = className;
+
+    props = {
+        hidden: false,
+        focused: false,
+    };
 
     refs = {
         promptInput: 'textarea',
         sendBtn: 'button',
     };
 
-    boundProps = {
-        disabled: {
-            initial: false,
+    bindings = {
+        disabled: false,
+        wrapperClasses: () => this.hidden ? 'hidden' : 'block bg-[#111827] border-t border-[#1f2937] p-4',
+        inputClasses: () => {
+            const base = 'flex-1 bg-[#030712] border rounded-lg p-3 text-[#f3f4f6] outline-none resize-none font-[inherit] focus:border-[#10b981]';
+            if (this.focused) {
+                this.promptInput.focus();
+            }
+            const border = this.focused ? 'border-[#10b981]' : 'border-[#1f2937]';
+            return `${base} ${border}`;
         },
     };
 
@@ -64,21 +78,14 @@ class InputBox extends BaseComponent {
     listeners = [
         { target: 'sendBtn', event: 'click', handler: () => this.#dispatchSubmit() },
         { target: 'promptInput', event: 'keydown', handler: this.#handleKeydown },
+        { target: 'self', event: 'focusout', handler: (e) => {
+            if (e.target === this.promptInput && !this.contains(e.relatedTarget)) {
+                this.focused = false;
+            }
+        } },
     ];
 
-    #highlightTimeout = null;
     #halted = false;
-
-    focus() {
-        this.promptInput.focus();
-        this.promptInput.classList.add('!border-[#10b981]');
-
-        clearTimeout(this.#highlightTimeout);
-        this.#highlightTimeout = setTimeout(() => {
-            this.promptInput.classList.remove('!border-[#10b981]');
-            this.#highlightTimeout = null;
-        }, 1000);
-    }
 
     setDisabled(disabled) {
         this.#halted = disabled;

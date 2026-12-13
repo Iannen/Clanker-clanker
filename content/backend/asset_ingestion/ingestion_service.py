@@ -116,10 +116,10 @@ class IngestionServiceImpl(d.IngestionService):
             node.test_cmd = test_cmd
 
         doc_edits: list[tuple[str, str | None, str]] = []
-        for node in tree.get(mod.DocumentEdit):
-            doc_edits.append((node.name.strip(), None, node.to_persist()))
-        for node in tree.get(mod.DocumentEditSectioned):
-            doc_edits.append((node.name.strip(), node.section.strip(), node.to_persist()))
+        for node in tree.get(mod.DocEdit):
+            doc_edits.append((node.doc_name.strip(), None, node.to_persist()))
+        for node in tree.get(mod.SectionEdit):
+            doc_edits.append((node.doc_name.strip(), node.section_header.strip(), node.to_persist()))
 
         # Pre-flight: reject on parse errors
         if tree.errs:
@@ -164,17 +164,18 @@ class IngestionServiceImpl(d.IngestionService):
         # every region against the original content (phase 1: validation only).
         document_edit_errors: list[str] = []
         raws: dict[str, str] = {}
-        groups: dict[str, list[tuple[str, tuple[int, int], str]]] = {}
+        groups: dict[str, list[tuple[str, str, tuple[int, int], str]]] = {}
 
         for name, section, content in doc_edits:
-            err, file_obj = self._resolve_document_edit(name, section, domain, prompt)
+            tool_name = "doc_edit" if section is None else "section_edit"
+            err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
             if err is not None:
                 document_edit_errors.append(err)
                 continue
             try:
                 raw = self.files.get_file_contents(file_obj.path)
             except Exception as ex:
-                document_edit_errors.append(f"Document edit '{name}': cannot read file: {ex}")
+                document_edit_errors.append(f"{tool_name} '{name}': cannot read file: {ex}")
                 continue
             raws[file_obj.path] = raw
 
@@ -184,21 +185,21 @@ class IngestionServiceImpl(d.IngestionService):
                 try:
                     region = self.shaper.section_offsets(raw, file_obj.truncation_spec)
                 except SectionGeometryError as ex:
-                    document_edit_errors.append(f"Document edit '{name}': {ex}")
+                    document_edit_errors.append(f"{tool_name} '{name}': {ex}")
                     continue
 
-            groups.setdefault(file_obj.path, []).append((name, region, content))
+            groups.setdefault(file_obj.path, []).append((name, tool_name, region, content))
 
         # Phase 1: no two regions on one file may touch. Carried offsets make
         # intra-file ordering irrelevant, so overlap is rejected rather than detected later.
         for path, edits in groups.items():
             for i in range(len(edits)):
                 for j in range(i + 1, len(edits)):
-                    name_a, region_a, _ = edits[i]
-                    name_b, region_b, _ = edits[j]
+                    name_a, tool_a, region_a, _ = edits[i]
+                    name_b, tool_b, region_b, _ = edits[j]
                     if self._regions_intersect(region_a, region_b):
                         document_edit_errors.append(
-                            f"Document edit '{name_a}' and '{name_b}' overlap on '{path}': "
+                            f"{tool_a} '{name_a}' and {tool_b} '{name_b}' overlap on '{path}': "
                             f"edits to one document must not touch the same region"
                         )
 
@@ -252,7 +253,7 @@ class IngestionServiceImpl(d.IngestionService):
         for path, edits in groups.items():
             temp = raws[path]
             shift = 0
-            for name, (start, end), content in sorted(edits, key=lambda item: item[1][0]):
+            for name, tool_name, (start, end), content in sorted(edits, key=lambda item: item[2][0]):
                 newcontent = content + "\n" if content else content
                 start_off = start + shift
                 end_off = end + shift
@@ -260,7 +261,7 @@ class IngestionServiceImpl(d.IngestionService):
                 shift += len(newcontent) - (end - start)
             try:
                 self.files.write_file(path, temp)
-                document_edits_done.extend(name for name, _, _ in edits)
+                document_edits_done.extend(name for name, _, _, _ in edits)
             except Exception as ex:
                 raise RuntimeError(f"Document edit failed for {path}: {ex}") from ex
 
@@ -287,9 +288,9 @@ class IngestionServiceImpl(d.IngestionService):
             return s2 >= s1 and s2 <= e1
         return s1 < e2 and s2 < e1
 
-    def _resolve_document_edit(self, name: str, section: str | None, domain: e.Domain | None, prompt: e.Prompt | None):
+    def _resolve_document_edit(self, tool_name: str, name: str, section: str | None, domain: e.Domain | None, prompt: e.Prompt | None):
         if domain is None or prompt is None:
-            return f"Document edit '{name}': no domain/prompt context", None
+            return f"{tool_name} '{name}': no domain/prompt context", None
 
         sources: list[list[e.Resolver]] = []
         if prompt.render.inherit_domain:
@@ -304,14 +305,14 @@ class IngestionServiceImpl(d.IngestionService):
                         if f.name == name:
                             matches.append(f)
         if not matches:
-            return f"Document edit '{name}': no matching MultiDocResolver file", None
+            return f"{tool_name} '{name}': no matching MultiDocResolver file", None
 
         if section is None:
             whole = [f for f in matches if f.truncation_spec is None]
             if not whole:
                 return (
-                    f"Document edit '{name}': no whole-document target — every '{name}' entry "
-                    f"declares a truncation spec; supply section=",
+                    f"{tool_name} '{name}': no whole-document target — every '{name}' entry "
+                    f"declares a truncation spec; use section_edit",
                     None,
                 )
             return None, whole[0]
@@ -328,17 +329,14 @@ class IngestionServiceImpl(d.IngestionService):
             })
             if declared:
                 return (
-                    f"Document edit '{name}': section '{section}' does not match any declared section "
+                    f"{tool_name} '{name}': section '{section}' does not match any declared section "
                     f"for '{name}' (declared: {', '.join(declared)})",
                     None,
                 )
-            return (
-                f"Document edit '{name}': section '{section}' supplied but '{name}' declares no truncation spec",
-                None,
-            )
+            return f"{tool_name} '{name}': '{name}' declares no sections", None
         if len(sectioned) > 1:
             return (
-                f"Document edit '{name}': ambiguous target ({len(sectioned)} matches for section '{section}')",
+                f"{tool_name} '{name}': ambiguous target ({len(sectioned)} matches for section '{section}')",
                 None,
             )
         return None, sectioned[0]

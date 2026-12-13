@@ -1,21 +1,25 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 import { apiClient } from './api-client.js';
 
 const sharedDomKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 const pudDomKeys = ['q', 'w', 'e', 'r'];
 const promptKeys = ['a', 's', 'd', 'f'];
-
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
-
 const boundKeys = new Set([...sharedDomKeys, ...pudDomKeys, ...promptKeys, 'Enter']);
 
-const DEFAULT_HEADER_STATUS = 'Domain → Prompt';
+const BTN_BASE = 'kb-btn inline-flex items-center justify-center min-w-9 min-h-9 px-2 py-1 rounded-md border text-xs font-mono cursor-pointer transition-colors gap-1';
+const BTN_STATES = {
+    inactive: ['bg-[#030712]', 'text-[#6b7280]', 'border-[#1f2937]'],
+    active: ['bg-[#064e3b]', 'text-[#6ee7b7]', 'border-[#10b981]'],
+    highlighted: ['bg-[#111827]', 'text-[#f3f4f6]', 'border-[#374151]'],
+};
+const ALL_STATE_CLASSES = Object.values(BTN_STATES).flat();
 
 function buildRow(label, keys) {
     const buttons = keys.map(key =>
-        `<button type="button" class="kb-btn kb-inactive" data-key="${key}">
-            <span class="key-badge">${key}</span>
-            <span class="btn-label"></span>
+        `<button type="button" class="${BTN_BASE} ${BTN_STATES.inactive.join(' ')}" data-key="${key}">
+            <span class="key-badge font-bold">${key}</span>
+            <span class="btn-label text-[0.625rem] max-w-32 overflow-hidden text-ellipsis whitespace-nowrap"></span>
         </button>`
     ).join('\n            ');
 
@@ -29,114 +33,145 @@ function buildRow(label, keys) {
 }
 
 const html = `
-    <style>
-        .kb-btn {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-width: 2.25rem;
-            min-height: 2.25rem;
-            padding: 0.25rem 0.5rem;
-            border-radius: 0.375rem;
-            border: 1px solid #1f2937;
-            background: #030712;
-            color: #9ca3af;
-            font-family: monospace;
-            font-size: 0.75rem;
-            cursor: pointer;
-            transition: background 0.15s, color 0.15s, border-color 0.15s;
-            gap: 0.25rem;
-        }
-        .kb-btn .key-badge {
-            font-weight: 700;
-        }
-        .kb-btn .btn-label {
-            font-size: 0.625rem;
-            max-width: 8rem;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .kb-inactive {
-            background: #030712;
-            color: #6b7280;
-            border-color: #1f2937;
-        }
-        .kb-active {
-            background: #064e3b;
-            color: #6ee7b7;
-            border-color: #10b981;
-        }
-        .kb-highlighted {
-            background: #111827;
-            color: #f3f4f6;
-            border-color: #374151;
-        }
-        #kb-zone2[hidden] {
-            display: none;
-        }
-    </style>
+    <div id="kb-wrap" tabindex="0" data-link="class:wrapClasses">
+        <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
+            <span id="kb-glyph" class="text-xs select-none" data-link="textContent:glyph">▸</span>
+            <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
+            <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-link="textContent:headerStatus"></span>
+        </div>
 
-    <div id="kb-header" class="flex items-center gap-2 mb-2 border-l-2 border-[#10b981] pl-2 text-sm font-semibold">
-        <span id="kb-glyph" class="text-xs select-none" data-bind="glyph">▸</span>
-        <span class="text-xs font-mono text-[#9ca3af] select-none">Ctrl+I</span>
-        <span id="kb-status" class="text-sm text-[#e5e7eb] border-l border-[#374151] pl-2 ml-1" data-bind="headerStatus">Domain → Prompt</span>
-    </div>
+        <div id="kb-zone2-wrap" data-link="class:zone2Classes">
+            <div id="kb-zone2" class="flex flex-col flex-1 min-h-0">
+                ${buildRow('Shared-Dom', sharedDomKeys)}
+                ${buildRow('Pud-Dom', pudDomKeys)}
+                ${buildRow('Prompt', promptKeys)}
 
-    <div id="kb-zone2" class="flex flex-col flex-1 min-h-0" data-bind-attr="hidden:collapsed">
-        ${buildRow('Shared-Dom', sharedDomKeys)}
-        ${buildRow('Pud-Dom', pudDomKeys)}
-        ${buildRow('Prompt', promptKeys)}
-
-        <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-bind="previewLabel">— → —</div>
-        <div id="rendered" class="mt-1 font-mono text-sm flex-1 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-bind="rendered">No prompt rendered yet — select a domain and prompt key</div>
+                <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-link="textContent:previewLabel">— → —</div>
+                <div id="rendered" class="mt-1 font-mono text-sm flex-1 min-h-0 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-link="textContent:rendered">No prompt rendered yet — select a domain and prompt key</div>
+            </div>
+        </div>
     </div>
 `;
 
-const className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4';
-
-class KeyboardBar extends BaseComponent {
+class KeyboardBar extends EzUI {
     html = html;
-    className = className;
+    className = 'contents';
+    //className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4';
+    //className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4 flex-1 min-h-0';
 
-    boundProps = {
-        collapsed: { initial: true },
-        headerStatus: { initial: DEFAULT_HEADER_STATUS },
-        previewLabel: { initial: '— → —' },
-        rendered: { derive: this.#deriveRendered },
-        glyph: { derive: this.#deriveGlyph },
+    props = {
+        selectedDomain: null,
+        selectedPrompt: null,
+        selectedRendered: null,
+        previewDomain: null,
+        previewPrompt: null,
+        previewRendered: null,
+        collapsed: true,
     };
 
+    refs = {
+        wrap: '#kb-wrap',
+    };
+    focus() { this.wrap.focus(); }
+    bindings = {
+        glyph: () => this.collapsed ? '▸' : '▾',
+        headerStatus: () => this.#selectionLabel(this.selectedDomain, this.selectedPrompt, this.selectedRendered),
+        previewLabel: () => this.#selectionLabel(this.previewDomain, this.previewPrompt, this.previewRendered),
+        rendered: () => this.previewRendered?.text ?? 'No prompt rendered yet — select a domain and prompt key',
+        wrapClasses: () => this.collapsed
+            ? 'w-full bg-[#111827] overflow-hidden flex flex-col p-4'
+            : 'w-full bg-[#111827] overflow-hidden flex flex-col p-4 flex-1 min-h-0',
+        zone2Classes: () => this.collapsed ? 'hidden' : 'flex flex-col flex-1 min-h-0',
+    };
+
+    listeners = [
+        { target: 'self', event: 'keydown', handler: (e) => this.#onKeydown(e) },
+        { target: 'self', event: 'click', handler: (e) => this.#onClick(e) },
+        { target: '#kb-header', event: 'click', handler: (e) => {
+            this.dispatchEvent(new CustomEvent('kb-bar-toggle', { bubbles: true }));
+        } },
+    ];
+
     #busy = false;
-    #msgs = [];
-    #selectedPrompt = null;
     #sharedDomains = [];
     #pudDomains = [];
-    #selectedDomain = null;
-    #previewDomain = null;
-    #previewPrompt = null;
-    #previewRendered = null;
+    basemsg = null;
 
-    #deriveRendered() {
-        return this.#previewRendered ? this.#previewRendered.text : 'No prompt rendered yet — select a domain and prompt key';
+    getSelected() { return { domain: this.selectedDomain, prompt: this.selectedPrompt }; }
+
+    setDomains(shared, pud) {
+        this.#sharedDomains = shared || [];
+        this.#pudDomains = pud || [];
+        this.selectedDomain = null;
+        this.selectedPrompt = null;
+        this.selectedRendered = null;
+        this.previewDomain = null;
+        this.previewPrompt = null;
+        this.previewRendered = null;
+        this.basemsg = null;
+        this.#refreshAllStates();
     }
 
-    #deriveGlyph() {
-        return this.collapsed ? '▸' : '▾';
+    async setSelected(data) {
+        if (!data) return;
+
+        this.selectedDomain = data.domain ?? null;
+        this.selectedPrompt = data.prompt ?? null;
+        this.selectedRendered = null;
+        this.previewDomain = null;
+        this.previewPrompt = null;
+        this.previewRendered = null;
+        this.#refreshAllStates();
+
+        if (!this.selectedDomain || !this.selectedPrompt) {
+            this.basemsg = null;
+            return;
+        }
+
+        const response = await apiClient.renderPrompt(this.selectedDomain, this.selectedPrompt);
+        this.selectedRendered = response;
+        this.basemsg = { role: 'user', content: response.text };
     }
 
-    #handleKeydown = (event) => {
+    #selectionLabel(dom, prompt, rendered) {
+        if (!dom && !prompt) return 'Nothing selected';
+        if (!prompt) return `Domain: ${dom.name}, no prompt selected`;
+        if (!rendered) return `Domain: ${dom.name}, Prompt: ${prompt.name} (rendering...)`;
+        return `Domain: ${dom.name}, Prompt: ${prompt.name} (${rendered.lines} lines, ${rendered.chars} chars)`;
+    }
+
+    #setBtn(btn, state, label) {
+        btn.classList.remove(...ALL_STATE_CLASSES);
+        btn.classList.add(...BTN_STATES[state]);
+        const el = btn.querySelector('.btn-label');
+        if (el) el.textContent = label || '';
+    }
+
+    #refreshAllStates() {
+        const rows = [
+            [sharedDomKeys, this.#sharedDomains, this.previewDomain],
+            [pudDomKeys, this.#pudDomains, this.previewDomain],
+            [promptKeys, this.previewDomain?.prompts, this.previewPrompt],
+        ];
+        for (const [keys, items, active] of rows) {
+            keys.forEach((key, i) => {
+                const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
+                if (!btn) return;
+                const item = items?.[i];
+                const state = !item ? 'inactive' : item === active ? 'highlighted' : 'active';
+                this.#setBtn(btn, state, item?.name);
+            });
+        }
+    }
+
+    #onKeydown(event) {
         if (event.ctrlKey && event.key === 'Enter') {
-            if (!this.#msgs.length) return;
+            if (!this.basemsg) return;
             event.stopPropagation();
             event.preventDefault();
-            navigator.clipboard.writeText(this.#msgs[0].content)
-                .then(() => {
-                    this.dispatchEvent(new CustomEvent('prompt-copied'));
-                })
-                .catch(() => {
-                    this.#updatePreviewLabel('❌ Failed to copy to clipboard');
-                });
+            navigator.clipboard.writeText(this.basemsg.content)
+                .then(() => this.dispatchEvent(new CustomEvent('prompt-copied')))
+                .catch(() => this.dispatchEvent(new CustomEvent('kb-bar-error', { detail: '❌ Failed to copy to clipboard' })));
             return;
         }
 
@@ -144,261 +179,75 @@ class KeyboardBar extends BaseComponent {
 
         if (SCROLL_KEYS.has(event.key)) {
             const pane = this.querySelector('#rendered');
-            if (pane) {
-                event.stopPropagation();
-                event.preventDefault();
-                let amount;
-                if (event.key === 'ArrowUp') amount = -40;
-                else if (event.key === 'ArrowDown') amount = 40;
-                else if (event.key === 'PageUp') amount = -pane.clientHeight * 0.75;
-                else amount = pane.clientHeight * 0.75;
-                pane.scrollBy({ top: amount, behavior: event.repeat ? 'auto' : 'smooth' });
-                return;
-            }
+            if (!pane) return;
+            event.stopPropagation();
+            event.preventDefault();
+            const amount = event.key === 'ArrowUp' ? -40
+                : event.key === 'ArrowDown' ? 40
+                : event.key === 'PageUp' ? -pane.clientHeight * 0.75
+                : pane.clientHeight * 0.75;
+            pane.scrollBy({ top: amount, behavior: event.repeat ? 'auto' : 'smooth' });
+            return;
         }
 
         if (!boundKeys.has(event.key)) return;
 
         if (event.key === 'Enter') {
-            if (!this.#previewRendered) return;
+            if (!this.previewRendered) return;
             event.stopPropagation();
             event.preventDefault();
-            this.#selectedDomain = this.#previewDomain;
-            this.#selectedPrompt = this.#previewPrompt;
-            this.#msgs = [{ role: 'user', content: this.#previewRendered.text }];
-            this.#updateHeaderLabel();
+            this.selectedDomain = this.previewDomain;
+            this.selectedPrompt = this.previewPrompt;
+            this.selectedRendered = this.previewRendered;
+            this.basemsg = { role: 'user', content: this.previewRendered.text };
             this.dispatchEvent(new CustomEvent('prompt-selected'));
             return;
         }
 
         event.stopPropagation();
         event.preventDefault();
+        this.#dispatchKey(event.key);
+    }
 
-        if (sharedDomKeys.includes(event.key) || pudDomKeys.includes(event.key)) {
-            this.#onDomainKey(event.key);
-        } else if (promptKeys.includes(event.key)) {
-            this.#onPromptKey(event.key);
-        }
-    };
+    #onClick(event) {
+        const key = event.target.closest('.kb-btn')?.dataset.key;
+        if (key) this.#dispatchKey(key);
+    }
 
-    #handleClick = (e) => {
-        const btn = e.target.closest('.kb-btn');
-        if (!btn) return;
-        const key = btn.dataset.key;
+    #dispatchKey(key) {
         if (sharedDomKeys.includes(key) || pudDomKeys.includes(key)) {
             this.#onDomainKey(key);
         } else if (promptKeys.includes(key)) {
             this.#onPromptKey(key);
         }
-    };
-
-    listeners = [
-        { target: 'self', event: 'keydown', handler: this.#handleKeydown },
-        { target: 'self', event: 'click', handler: (e) => { if (this.collapsed) this.toggleExpanded(); } },
-        { target: 'self', event: 'click', handler: this.#handleClick },
-    ];
-
-    isExpanded() { return !this.collapsed; }
-
-    getMsgs() { return this.#msgs; }
-
-    getSelected() {
-        return { domain: this.#selectedDomain, prompt: this.#selectedPrompt };
-    }
-
-    setDomains(shared, pud) {
-        this.#sharedDomains = shared || [];
-        this.#pudDomains = pud || [];
-        this.#selectedDomain = null;
-        this.#selectedPrompt = null;
-        this.#msgs = [];
-        this.#previewDomain = null;
-        this.#previewPrompt = null;
-        this.#previewRendered = null;
-        this.#refreshAllStates();
-        this.#updateHeaderLabel();
-        this.#updatePreviewLabel();
-    }
-
-    setExpanded(expanded) {
-        this.collapsed = !expanded;
-        if (expanded) {
-            this.classList.add('flex-1', 'min-h-0');
-        } else {
-            this.classList.remove('flex-1', 'min-h-0');
-        }
-    }
-
-    toggleExpanded() { this.setExpanded(!this.isExpanded()); }
-
-    async setSelected(data) {
-        if (!data) return;
-
-        this.#selectedDomain = data.domain ?? null;
-        this.#selectedPrompt = data.prompt ?? null;
-
-        // The selection has moved, so any in-flight preview is stale — clearing the
-        // trio and refreshing keeps a highlighted prompt button from surviving it.
-        this.#previewDomain = null;
-        this.#previewPrompt = null;
-        this.#previewRendered = null;
-        this.#refreshAllStates();
-        this.headerStatus = DEFAULT_HEADER_STATUS;
-
-        if (!this.#selectedDomain || !this.#selectedPrompt) return;
-
-        const response = await apiClient.renderPrompt(this.#selectedDomain, this.#selectedPrompt);
-        // #msgs seeds the next round; it is not display state.
-        this.#msgs = [{ role: 'user', content: response.text }];
-    }
-
-    #updateHeaderLabel() {
-        if (!this.#selectedDomain) {
-            this.headerStatus = DEFAULT_HEADER_STATUS;
-        } else if (!this.#selectedPrompt) {
-            this.headerStatus = `${this.#selectedDomain.name} → ?`;
-        } else {
-            this.headerStatus = `${this.#selectedDomain.name} → ${this.#selectedPrompt.name}`;
-        }
-    }
-
-    #updatePreviewLabel(msg) {
-        if (msg) {
-            this.previewLabel = msg;
-        } else {
-            const d = this.#previewDomain?.name ?? '—';
-            const p = this.#previewPrompt?.name ?? '—';
-            this.previewLabel = `${d} → ${p}`;
-        }
-    }
-
-    #setStateClass(btn, state) {
-        btn.classList.remove('kb-active', 'kb-highlighted', 'kb-inactive');
-        btn.classList.add(`kb-${state}`);
-    }
-
-    #setBtnLabel(btn, label) {
-        const labelEl = btn.querySelector('.btn-label');
-        if (labelEl) labelEl.textContent = label || '';
-    }
-
-    #refreshAllStates() {
-        const previewDomain = this.#previewDomain;
-
-        for (const key of sharedDomKeys) {
-            const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
-            if (!btn) continue;
-            const idx = sharedDomKeys.indexOf(key);
-            const dom = this.#sharedDomains[idx];
-            if (previewDomain && dom === previewDomain) {
-                this.#setStateClass(btn, 'highlighted');
-            } else if (dom) {
-                this.#setStateClass(btn, 'active');
-                this.#setBtnLabel(btn, dom.name);
-            } else {
-                this.#setStateClass(btn, 'inactive');
-                this.#setBtnLabel(btn, '');
-            }
-        }
-
-        for (const key of pudDomKeys) {
-            const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
-            if (!btn) continue;
-            const idx = pudDomKeys.indexOf(key);
-            const dom = this.#pudDomains[idx];
-            if (previewDomain && dom === previewDomain) {
-                this.#setStateClass(btn, 'highlighted');
-            } else if (dom) {
-                this.#setStateClass(btn, 'active');
-                this.#setBtnLabel(btn, dom.name);
-            } else {
-                this.#setStateClass(btn, 'inactive');
-                this.#setBtnLabel(btn, '');
-            }
-        }
-
-        for (const key of promptKeys) {
-            const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
-            if (!btn) continue;
-            const idx = promptKeys.indexOf(key);
-            const prompt = previewDomain?.prompts?.[idx];
-            if (prompt) {
-                if (this.#previewPrompt && prompt === this.#previewPrompt) {
-                    this.#setStateClass(btn, 'highlighted');
-                } else {
-                    this.#setStateClass(btn, 'active');
-                }
-                this.#setBtnLabel(btn, prompt.name);
-            } else {
-                this.#setStateClass(btn, 'inactive');
-                this.#setBtnLabel(btn, '');
-            }
-        }
-    }
-
-    #resetPromptStates() {
-        for (const key of promptKeys) {
-            const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
-            if (!btn) continue;
-            const idx = promptKeys.indexOf(key);
-            const hasPrompt = Boolean(this.#previewDomain?.prompts?.[idx]);
-            this.#setStateClass(btn, hasPrompt ? 'active' : 'inactive');
-        }
     }
 
     #onDomainKey(key) {
-        let domains = sharedDomKeys.includes(key) ? this.#sharedDomains : this.#pudDomains;
-        let keys = sharedDomKeys.includes(key) ? sharedDomKeys : pudDomKeys;
-        const idx = keys.indexOf(key);
-        const domain = domains[idx];
+        const isShared = sharedDomKeys.includes(key);
+        const domains = isShared ? this.#sharedDomains : this.#pudDomains;
+        const keys = isShared ? sharedDomKeys : pudDomKeys;
+        const domain = domains[keys.indexOf(key)];
+        if (!domain) return;
 
-        if (!domain) {
-            this.#updatePreviewLabel(`Domain [${key}] has no content`);
-            return;
-        }
-
-        this.#previewDomain = domain;
-        this.#previewPrompt = null;
-        this.#previewRendered = null;
+        this.previewDomain = domain;
+        this.previewPrompt = null;
+        this.previewRendered = null;
         this.#refreshAllStates();
-        this.#updatePreviewLabel();
     }
 
     async #onPromptKey(key) {
-        this.#resetPromptStates();
-
-        if (this.#busy) return;
-
-        if (!this.#previewDomain) {
-            this.#updatePreviewLabel('Select a domain first');
-            return;
-        }
-
-        const idx = promptKeys.indexOf(key);
-        const prompt = this.#previewDomain.prompts?.[idx];
-
-        if (!prompt) {
-            this.#updatePreviewLabel(`Prompt [${key}] has no content`);
-            return;
-        }
+        if (this.#busy || !this.previewDomain) return;
+        const prompt = this.previewDomain.prompts?.[promptKeys.indexOf(key)];
+        if (!prompt) return;
 
         this.#busy = true;
         try {
-            const response = await apiClient.renderPrompt(this.#previewDomain, prompt);
-
-            this.#previewPrompt = prompt;
-            this.#previewRendered = response;
-
-            const pressedBtn = this.querySelector(`.kb-btn[data-key="${key}"]`);
-            if (pressedBtn) this.#setStateClass(pressedBtn, 'highlighted');
-
-            const lines = response.lines ?? 0;
-            const chars = response.chars ?? 0;
-            this.#updatePreviewLabel(
-                `${this.#previewDomain.name} → ${prompt.name} — ${lines} lines, ${chars} chars — press Enter`
-            );
+            const response = await apiClient.renderPrompt(this.previewDomain, prompt);
+            this.previewPrompt = prompt;
+            this.previewRendered = response;
+            this.#refreshAllStates();
         } catch (error) {
-            this.#updatePreviewLabel('❌ ' + (error.message || 'Prompt render failed'));
+            this.dispatchEvent(new CustomEvent('kb-bar-error', { detail: '❌ ' + (error.message || 'Prompt render failed') }));
         } finally {
             this.#busy = false;
         }

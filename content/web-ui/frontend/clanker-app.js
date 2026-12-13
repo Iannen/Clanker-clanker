@@ -1,4 +1,4 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 import { apiClient } from './api-client.js';
 import './toast.js';
 import './messages-box.js';
@@ -10,7 +10,7 @@ import './sidepanel-right.js';
 const html = `
     <sidepanel-left></sidepanel-left>
     <div class="flex flex-col flex-1 min-h-0">
-        <keyboard-bar tabindex="0"></keyboard-bar>
+        <keyboard-bar></keyboard-bar>
         <messages-box></messages-box>
         <input-box></input-box>
     </div>
@@ -20,7 +20,7 @@ const html = `
 
 const className = 'flex flex-col h-screen overflow-hidden antialiased lg:grid lg:grid-cols-[260px_1fr_260px] bg-[#030712] text-[#f3f4f6] font-sans';
 
-class ClankerApp extends BaseComponent {
+class ClankerApp extends EzUI {
     html = html;
     className = className;
 
@@ -68,20 +68,26 @@ class ClankerApp extends BaseComponent {
     listeners = [
         { target: 'inputBox', event: 'submit', handler: (e) => { this.#generateResponse(e.detail); } },
         { target: 'keyboardBar', event: 'prompt-selected', handler: () => {
-            this.keyboardBar.setExpanded(false);
+            this.keyboardBar.collapsed = true;
+            this.messagesBox.hidden = false;
+            this.inputBox.hidden = false;
             this.messagesBox.clear();
-            this.messagesBox.classList.remove('hidden');
-            this.inputBox.classList.remove('hidden');
-            this.inputBox.focus();
+            this.inputBox.focused = true
+        } },
+        { target: 'keyboardBar', event: 'kb-bar-toggle', handler: () => {
+            this.#toggleKeyboardBar();
         } },
         { target: 'keyboardBar', event: 'prompt-copied', handler: () => {
             this.toast.show('📋 Prompt copied to clipboard');
+        } },
+        { target: 'keyboardBar', event: 'kb-bar-error', handler: (e) => {
+            this.toast.show(e.detail);
         } },
         { target: 'self', event: 'engage-scroll-lock', handler: () => {
             this.messagesBox.scrollLock = true;
         } },
         { target: 'messagesBox', event: 'focus-input', handler: () => {
-            this.inputBox.focus();
+            this.inputBox.focused = true
         } },
         { target: 'inputBox', event: 'focus-message', handler: (e) => {
             if (!this.messagesBox.hasMessages()) {
@@ -116,20 +122,18 @@ class ClankerApp extends BaseComponent {
             this.toast.show('❌ ' + (error.message || 'Boot failed'));
         }
         this.inputBox.setDisabled(false);
-        this.inputBox.focus();
+        this.inputBox.focused = true
     }
 
     #toggleKeyboardBar() {
-        if (this.keyboardBar.isExpanded()) {
-            this.keyboardBar.setExpanded(false);
-            this.messagesBox.classList.remove('hidden');
-            this.inputBox.classList.remove('hidden');
-            this.inputBox.focus();
+        let input_selected = this.keyboardBar.collapsed
+        this.keyboardBar.collapsed = !input_selected;
+        this.messagesBox.hidden = input_selected;
+        this.inputBox.hidden = input_selected;
+        if (!input_selected) {
+            this.inputBox.focused = true
         } else {
-            this.keyboardBar.setExpanded(true);
-            this.messagesBox.classList.add('hidden');
-            this.inputBox.classList.add('hidden');
-            this.keyboardBar.focus();
+        this.keyboardBar.focus();
         }
     }
 
@@ -177,11 +181,10 @@ class ClankerApp extends BaseComponent {
 
                 this.messagesBox.addMessages(userMsg, assistantMsg);
                 this.inputBox.setDisabled(true);
-                const fullHistory = [...this.keyboardBar.getMsgs(), ...this.messagesBox.getHistory()];
+                const base = this.keyboardBar.basemsg;
+                const fullHistory = [...(base ? [base] : []), ...this.messagesBox.getHistory()];
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
                 assistantMsg.sentChars = totalChars;
-
-                assistantMsg.startWaiting();
 
                 await apiClient.streamChatCompletion({
                     messages: fullHistory,
@@ -190,8 +193,6 @@ class ClankerApp extends BaseComponent {
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),
                     onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
                 });
-
-                assistantMsg.stopWaiting();
 
                 const data = await this.#ingestContent(assistantMsg.content, this.keyboardBar.getSelected());
                 await this.keyboardBar.setSelected(data);
@@ -203,7 +204,6 @@ class ClankerApp extends BaseComponent {
                 userMsg.open = false;
             }
         } catch (error) {
-            assistantMsg.stopWaiting();
             this.toast.show('❌ ' + (error.message || 'Request failed'));
             assistantMsg.appendError(error.message);
         } finally {

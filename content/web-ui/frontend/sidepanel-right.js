@@ -1,4 +1,4 @@
-import { BaseComponent, register } from './base-component.js';
+import { EzUI, register } from './ez-ui.js';
 
 const html = `
     <div class="text-sm font-bold text-[#34d399] tracking-wider uppercase border-b border-[#1f2937] pb-2">
@@ -48,7 +48,7 @@ const html = `
 const className = 'hidden lg:flex flex-col bg-[#111827] p-6 gap-4 overflow-y-auto border-l border-[#1f2937] w-full h-full';
 const hostAttrs = { role: 'complementary' };
 
-class SidepanelRight extends BaseComponent {
+class SidepanelRight extends EzUI {
     html = html;
     className = className;
     hostAttrs = hostAttrs;

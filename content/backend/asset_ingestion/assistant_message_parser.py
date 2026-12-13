@@ -399,22 +399,22 @@ class Show(Parser):
     path = "$path"
 
 
-class DocumentEdit(Parser):
-    TAG = "document_edit"
-    OPEN = ('<{TAG} name="', '$name', '">')
-    CLOSE = ('</{TAG} name="', '$name', '">')
-    name = "$name"
+class DocEdit(Parser):
+    TAG = "doc_edit"
+    OPEN = ('<{TAG} doc_name="', '$doc_name', '">')
+    CLOSE = ('</{TAG} doc_name="', '$doc_name', '">')
+    doc_name = "$doc_name"
 
 
-class DocumentEditSectioned(Parser):
-    """Section-targeted document edit. Disjoint from DocumentEdit: the literal
-    '" section="' part cannot be matched by DocumentEdit's single-capture pattern,
+class SectionEdit(Parser):
+    """Section-targeted document edit. Disjoint from DocEdit: the literal
+    '" section_header="' part cannot be matched by DocEdit's single-capture pattern,
     since a capture may not contain a quote character."""
-    TAG = "document_edit"
-    OPEN = ('<{TAG} name="', '$name', '" section="', '$section', '">')
-    CLOSE = ('</{TAG} name="', '$name', '" section="', '$section', '">')
-    name = "$name"
-    section = "$section"
+    TAG = "section_edit"
+    OPEN = ('<{TAG} doc_name="', '$doc_name', '" section_header="', '$section_header', '">')
+    CLOSE = ('</{TAG} doc_name="', '$doc_name', '" section_header="', '$section_header', '">')
+    doc_name = "$doc_name"
+    section_header = "$section_header"
 
 
 class RunTests(Parser):
@@ -432,7 +432,7 @@ class ToolCalls(Parser):
     TAG = "tool_calls"
     OPEN = ('<{TAG} num_calls="', '$num_calls', '">')
     CLOSE = ('</{TAG} num_calls="', '$num_calls', '">')
-    transitions = [Create, Update, Delete, Show, DocumentEdit, DocumentEditSectioned, RunTests]
+    transitions = [Create, Update, Delete, Show, DocEdit, SectionEdit, RunTests]
     num_calls = "$num_calls"
 
 

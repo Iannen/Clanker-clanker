@@ -83,7 +83,7 @@ class PromptServiceImpl(d.PromptService):
                 body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{path}")
             except Exception as ex:
                 body = f"[could not read file: {ex}]"
-            blocks.append(e.Delims.FULL_FILE_BLOCK.format(path, body))
+            blocks.append(e.Delims.FULL_FILE_BLOCK.format(path, body, path))
 
         res.harness_reply = "\n\n".join(blocks + test_blocks)
         return res
@@ -151,11 +151,11 @@ class PromptServiceImpl(d.PromptService):
             spec = file_obj.truncation_spec
             if spec is None:
                 fragments.append(
-                    e.Delims.FILELIST_BLOCK.format(file_obj.name, content)
+                    e.Delims.DOC_BLOCK.format(file_obj.name, content, file_obj.name)
                 )
             else:
                 fragments.append(
-                    e.Delims.FILELIST_BLOCK_SECTIONED.format(file_obj.name, spec.section, content)
+                    e.Delims.DOC_SECTION_BLOCK.format(file_obj.name, spec.section, content, file_obj.name, spec.section)
                 )
 
         return {resolver.anchor: "\n\n".join(fragments)}
