@@ -114,17 +114,16 @@ III. Slated for implementation
       - Remove the `#updateHeaderLabel()` call sites in `setDomains()` and the Enter keydown handler, and the `this.headerStatus = DEFAULT_HEADER_STATUS` write in `setSelected()`.
       - Keep `buildHeaderLabel()` as the binding target.
 
-4. Modernize KeyboardBar state and error reporting
-  Simplify message state by replacing the internal array with a public object and wire internal failures to the application via custom events.
-    [ ] 'content/web-ui/frontend/keyboard-bar.js': Refactor `#msgs` to `basemsg` and dispatch errors.
-      - Replace the private `#msgs = []` array with a public property `basemsg = null`.
-      - Update assignments in `#handleKeydown` and `setSelected()` to treat `basemsg` as a single message object (e.g., `{ role: 'user', content: ... }`) or `null`.
-      - Update the clipboard logic in `#handleKeydown` to check for `this.basemsg` existence before accessing its content.
-      - Remove the `getMsgs()` method.
-      - In the clipboard catch block and `#onPromptKey` catch block, replace comments with: `this.dispatchEvent(new CustomEvent('kb-bar-error', { detail: '...' }));`.
-    [ ] 'content/web-ui/frontend/clanker-app.js': Support `basemsg` object and handle `kb-bar-error`.
-      - In `#generateResponse`, update `fullHistory` construction to handle `keyboardBar.basemsg` as a nullable object instead of an array.
-      - Add a listener for `kb-bar-error` from `keyboardBar` that calls `this.toast.show(e.detail)`.
+5. Translate keyboard-bar header click into an application-level toggle event
+  The keyboard bar header should emit an event when clicked, which the main application handles by triggering the standard toggle action (equivalent to `Ctrl+I`), replacing the internal component-level toggle logic.
+    [x] 'content/web-ui/frontend/keyboard-bar.js': Add header click listener and remove old click logic
+      - Add a listener to the `listeners` array targeting `'#kb-header'` for the `click` event.
+      - The handler should dispatch a bubbling `kb-bar-toggle` CustomEvent.
+      - In the `#onClick` method, remove the `if (this.collapsed)` block that manually expands the component.
+    [x] 'content/web-ui/frontend/clanker-app.js': Handle the header toggle event
+      - Add a listener to the `listeners` array targeting `'keyboardBar'` for the `'kb-bar-toggle'` event.
+      - The handler should invoke `this.#toggleKeyboardBar()`.
+
 IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.

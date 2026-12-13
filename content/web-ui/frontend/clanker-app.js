@@ -74,6 +74,9 @@ class ClankerApp extends EzUI {
             this.inputBox.classList.remove('hidden');
             this.inputBox.focus();
         } },
+        { target: 'keyboardBar', event: 'kb-bar-toggle', handler: () => {
+            this.#toggleKeyboardBar();
+        } },
         { target: 'keyboardBar', event: 'prompt-copied', handler: () => {
             this.toast.show('📋 Prompt copied to clipboard');
         } },

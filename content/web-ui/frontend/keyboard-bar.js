@@ -75,6 +75,9 @@ class KeyboardBar extends EzUI {
     listeners = [
         { target: 'self', event: 'keydown', handler: (e) => this.#onKeydown(e) },
         { target: 'self', event: 'click', handler: (e) => this.#onClick(e) },
+        { target: '#kb-header', event: 'click', handler: (e) => {
+            this.dispatchEvent(new CustomEvent('kb-bar-toggle', { bubbles: true }));
+        } },
     ];
 
     #busy = false;
@@ -210,10 +213,6 @@ class KeyboardBar extends EzUI {
     }
 
     #onClick(event) {
-        if (this.collapsed) {
-            this.setExpanded(true);
-            return;
-        }
         const key = event.target.closest('.kb-btn')?.dataset.key;
         if (key) this.#dispatchKey(key);
     }
