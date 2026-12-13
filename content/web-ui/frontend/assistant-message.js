@@ -117,19 +117,20 @@ class AssistantMessage extends EzUI {
 
         const elapsed = (start, ...ends) => start != null ? Math.min(...[...ends, now].filter(t => t != null)) - start : null;
 
-        const server_latency = format(elapsed(this.#instantiated, this.#ppStart, this.#reasonStart, this.#contentStart, this.#timingsStart, now));
-
         const pd = this.prefillData;
         const curr_pp = pd?.processed ?? 0;
         const total_pp = pd?.total ?? 0;
         const pp_time_ms = pd?.time_ms ?? 0;
+
+        const server_latency = format(elapsed(this.#instantiated, this.#reasonStart, this.#contentStart, this.#timingsStart, now) - (pd?.time_ms ?? 0));
+
         const pp_pct = total_pp > 0 ? Math.round((curr_pp / total_pp) * 100) : 0;
         const prefill_time = format(pd?.time_ms);
 
-        const pp_tps_raw =
-            pd?.tokens_per_second ??
-            pd?.tps ??
-            (pp_time_ms > 0 && curr_pp > 0 ? curr_pp / (pp_time_ms / 1000) : null);
+        const pp_tps_raw = this.timings
+            ? this.timings.prompt_per_second
+            : (pp_time_ms > 0 ? (curr_pp - (pd?.cache ?? 0)) / (pp_time_ms / 1000) : null);
+
         const pp_tps = pp_tps_raw != null ? `${pp_tps_raw.toFixed(1)} tok/s` : '—';
 
         const reason_time = elapsed(this.#reasonStart, this.#contentStart, now);

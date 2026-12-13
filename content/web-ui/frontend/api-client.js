@@ -77,6 +77,7 @@ export class ApiClient {
             },
             body: JSON.stringify({
                 //model: 'qwen-47k',
+                model: 'default',
                 //model: 'CyberTiel-4',
                 messages,
                 stream: true,

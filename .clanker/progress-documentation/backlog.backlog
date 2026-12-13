@@ -11,12 +11,26 @@
         --prefill-cpu-share 0.2 \
         --wait-stats
 
+❯ ./bin/basalt serve models/Qwen4-35B-A3B-NVFP4.basalt \
+              --alias default \
+              --port 8080 \
+              --max-context 262144 \
+              --kv int8 \
+              --spec 8 \
+              --vram-reserve-mib 128 \
+              --expert-profile-save models/qwen4-nvfp4.prof \
+              --drafter mtp \
+              --vision dynamic \
+              --prefill-cpu-share 0.2
+
+
 
 I. Scratchpad
 # landing zone
 
-update document edit template to clarify it *only* works on doc tag
+backend parses content as it streams in, when a tool call block is received, halt & process
 
+frontend footer needs to subtract cached from total with reg to pp tokens
 ```
 ChatGPT thoughtdump:
 - KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
@@ -115,48 +129,45 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
-3. Fix prefill speed and latency calculation in assistant message footer
-  Two inaccuracies in `#buildStatsLine()`:
-  1. Prefill tok/s uses `prompt_progress.processed` which includes cached tokens, inflating the number. The server's final `timings` object already provides the correct `prompt_per_second`.
-  2. The latency segment overlaps with the prefill segment. The first `prompt_progress` tick signals "this batch of prefill is done," not "prefill is starting," so `#ppStart − #instantiated` already contains part of the prefill work that `pd.time_ms` also reports.
+3. Split the document-edit tool in two — doc_edit for whole-document replacement, section_edit for section-scoped replacement — and align outbound document tags with the tools' attributes.
+  Preamble: hard cut; no compatibility alias for the old single tool. IngestApplyResult field names (document_edits, document_edit_errors) stay generic — no rename. Outbound and inbound share one attribute vocabulary: doc_name, section_header; closing tags repeat all opening attributes so the prompt never presents a bare closer as an example.
+  Read for context (do not edit):
+    'content/backend/executor/executor_service.py': the result passes through unchanged; confirms generic fields need no consumer updates.
+    'content/backend/asset_ingestion/extractors/map_extractor2.py': how shared_cfg file entries become File entities — plain-string entries get truncation_spec None, dict entries carry from_line/up_to/section.
+    'content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template': example of how Python-constructed templates are evaluated.
+    [ ] 'content/backend/asset_ingestion/assistant_message_parser.py': rename and re-attribute the two document classes.
+        - DocumentEdit → DocEdit: TAG 'doc_edit', single slot doc_name; OPEN/CLOSE '<doc_edit doc_name="$doc_name">' / '</doc_edit doc_name="$doc_name">'.
+        - DocumentEditSectioned → SectionEdit: TAG 'section_edit', slots doc_name then section_header, in that order on both open and close.
+        - Disjointness must come from the tag-name literal prefix, not attribute count — doc_edit must never parse a sectioned tag.
+        - Update ToolCalls.transitions accordingly.
+    [ ] 'content/backend/render_pipeline/content_shaper.py': _TEMPLATE_NAMES — replace DocumentEdit/DocumentEditSectioned with DocEdit/SectionEdit (the names eval'd against output templates).
+    [ ] 'content/backend/core/core/entities.py': rename the two document delims; closing tags repeat all attributes.
+        - FILELIST_BLOCK → DOC_BLOCK: '<doc doc_name="{}">\n{}\n</doc doc_name="{}">' (three holes).
+        - FILELIST_BLOCK_SECTIONED → DOC_SECTION_BLOCK: '<doc_section doc_name="{}" section_header="{}">\n{}\n</doc_section doc_name="{}" section_header="{}">' (five holes).
+    [ ] 'content/backend/render_pipeline/render_service.py': _res_multi_doc passes attributes twice — once for open tag, once for close.
+        - spec None → e.Delims.DOC_BLOCK.format(name, content, name); speced → e.Delims.DOC_SECTION_BLOCK.format(name, section, content, name, section).
+    [ ] 'content/backend/asset_ingestion/ingestion_service.py': extraction and resolution split by tool.
+        - Extraction: DocEdit yields (doc_name, None, content); SectionEdit yields (doc_name, section_header, content); internal lists and result fields stay generic.
+        - doc_edit resolution: whole-document targets only (truncation_spec None); if the named document has only sectioned entries, refuse with a message naming section_edit.
+        - section_edit resolution: exact (non-fuzzy) match of doc_name plus section_header; drop the 'section supplied but no spec' branch — the tool always carries both attributes.
+        - Keep no-match, ambiguity, and overlap error paths; prefix messages with the issuing tool name. Phase-2 splicing logic unchanged.
+    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/document_edit.output-template': delete.
+    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/doc_edit.output-template': new ParseResult template stating its scope.
+        - Scope rule: only whole documents (delivered without a section header) can be targeted; sections and repo files are out of scope — use section_edit for sections.
+        - Keep existing rule style (replacement/envelopment/closing-tag) with a DocEdit example and matching num_calls.
+    [ ] 'content/a_lib/shared-assets/prompt-fragments/output-instructions/section_edit.output-template': new ParseResult template stating its scope.
+        - Scope rule: only sections within documents; both doc_name and section_header are required and must match the document's declared section header exactly.
+        - Keep existing rule style with a SectionEdit example and matching num_calls.
+    [ ] 'content/a_lib/shared-assets/config-fragments/shared_cfg.yaml': rewire template references.
+        - Wherever document_edit.output-template is referenced in a multi-document resolver, replace it with doc_edit.output-template and section_edit.output-template.
+    [ ] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction': update the tool bullet.
+        - Replace the <document_edit> entry with <doc_edit> and <section_edit> lines; keep the consent-before-edit requirement.
+    [ ] 'content/test/ingestion/assistant_message_parser_tests.py': update and extend parser coverage.
+        - Import/usage rename DocumentEdit → DocEdit with doc_name attribute; update the envelope case that uses it.
+        - Add SectionEdit cases: round-trip fidelity and attribute-repeat closing tag.
+    [ ] 'content/test/render/code_ingestion_service_tests.py': align as appropiate
 
-  [ ] 'content/web-ui/frontend/assistant-message.js': Update `#buildStatsLine()` — prefill speed and latency
-    - Prefill speed (`pp_tps_raw`): replace the current three-term `??` fallback chain with a ternary keyed on `this.timings`
-      - `this.timings` present → `this.timings.prompt_per_second`
-      - `this.timings` absent, `pp_time_ms > 0` → `(curr_pp - (pd?.cache ?? 0)) / (pp_time_ms / 1000)`
-      - otherwise → `null` (renders as `—`)
-      - Do not clamp the result; if the arithmetic goes negative, let it show.
-    - Latency (`server_latency`): remove `#ppStart` from the `elapsed()` endpoint list; subtract `pd?.time_ms ?? 0` from the result
-      - Current: `elapsed(this.#instantiated, this.#ppStart, this.#reasonStart, this.#contentStart, this.#timingsStart, now)`
-      - New: `elapsed(this.#instantiated, this.#reasonStart, this.#contentStart, this.#timingsStart, now) - (pd?.time_ms ?? 0)`
-      - Before any prefill data arrives (`pd` is null): subtraction is 0, value is `now − #instantiated` (unchanged behaviour)
-      - Once prefill data is present: value isolates network + server startup (and the small post-prefill gap in later phases)
-      - Do not clamp the result; if the subtraction goes negative, let it show.
-Data shape examples:
-```json
-{
-  "prompt_progress": {
-    "total": 13322,
-    "cache": 12742,
-    "processed": 13322,
-    "time_ms": 968
-  }
-}
-```
-```json
-{
-  "timings": {
-    "cache_n": 12742,
-    "prompt_n": 580,
-    "prompt_ms": 969.442,
-    "prompt_per_second": 598.28,
-    "predicted_n": 3041,
-    "predicted_ms": 63117.09,
-    "predicted_per_second": 48.16
-  }
-}
-```
-
+  Closing notes: hard cut means old-format document_edit calls are no longer recognized — they parse as literal prose, not errors. do-mode.mode_instruction names no tools and needs no edit. The configured test command (.clanker/pud_config.yaml system.test_command) must pass after the change.
 IIII. Implemented
 3. Modernize BaseComponent prop bindings and migrate AssistantMessage
   Refactor `BaseComponent` to support a 3-part prop taxonomy with a flatter syntax, while temporarily retaining support for the legacy `boundProps` API. Migrate `assistant-message.js` to the new system to establish the pattern.
@@ -250,17 +261,17 @@ IIII. Implemented
     - Update import and extend `EzUI`.
 
 10. Migrate the sidepanel-right component to EzUI
-  Update the right sidepanel component to inherit from EzUI.
+    Update the right sidepanel component to inherit from EzUI.
     [x] 'content/web-ui/frontend/sidepanel-right.js': Refactor sidepanel-right component
     - Update import and extend `EzUI`.
 
 11. Migrate the toast component to EzUI
-  Update the toast notification component to inherit from EzUI.
+    Update the toast notification component to inherit from EzUI.
     [x] 'content/web-ui/frontend/toast.js': Refactor toast component
     - Update import and extend `EzUI`.
 
 12. Remove the legacy BaseComponent
-  Delete the legacy base class file now that all subclasses rely entirely on EzUI.
+    Delete the legacy base class file now that all subclasses rely entirely on EzUI.
     [x] 'content/web-ui/frontend/base-component.js': Delete file
     - Remove the legacy base component file.
 
@@ -307,3 +318,20 @@ IIII. Implemented
         - `this.inputBox.hidden = this.keyboardBar.collapsed;`
       - Ensure focus is managed correctly *after* visibility properties are updated.
       - In the `prompt-selected` listener, replace imperative class hiding with `this.keyboardBar.collapsed = true;`, `this.messagesBox.hidden = false;`, and `this.inputBox.hidden = false;`.
+3. Fix prefill speed and latency calculation in assistant message footer
+  Two inaccuracies in `#buildStatsLine()`:
+  1. Prefill tok/s uses `prompt_progress.processed` which includes cached tokens, inflating the number. The server's final `timings` object already provides the correct `prompt_per_second`.
+  2. The latency segment overlaps with the prefill segment. The first `prompt_progress` tick signals "this batch of prefill is done," not "prefill is starting," so `#ppStart − #instantiated` already contains part of the prefill work that `pd.time_ms` also reports.
+
+  [x] 'content/web-ui/frontend/assistant-message.js': Update `#buildStatsLine()` — prefill speed and latency
+    - Prefill speed (`pp_tps_raw`): replace the current three-term `??` fallback chain with a ternary keyed on `this.timings`
+      - `this.timings` present → `this.timings.prompt_per_second`
+      - `this.timings` absent, `pp_time_ms > 0` → `(curr_pp - (pd?.cache ?? 0)) / (pp_time_ms / 1000)`
+      - otherwise → `null` (renders as `—`)
+      - Do not clamp the result; if the arithmetic goes negative, let it show.
+    - Latency (`server_latency`): remove `#ppStart` from the `elapsed()` endpoint list; subtract `pd?.time_ms ?? 0` from the result
+      - Current: `elapsed(this.#instantiated, this.#ppStart, this.#reasonStart, this.#contentStart, this.#timingsStart, now)`
+      - New: `elapsed(this.#instantiated, this.#reasonStart, this.#contentStart, this.#timingsStart, now) - (pd?.time_ms ?? 0)`
+      - Before any prefill data arrives (`pd` is null): subtraction is 0, value is `now − #instantiated` (unchanged behaviour)
+      - Once prefill data is present: value isolates network + server startup (and the small post-prefill gap in later phases)
+      - Do not clamp the result; if the subtraction goes negative, let it show.
