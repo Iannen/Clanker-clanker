@@ -105,7 +105,7 @@ class ClankerApp extends EzUI {
     ];
 
     async setup() {
-        this.inputBox.setDisabled(true);
+        this.inputBox.disabled = true;
         try {
             const boot = await apiClient.boot();
 
@@ -121,7 +121,7 @@ class ClankerApp extends EzUI {
         } catch (error) {
             this.toast.show('❌ ' + (error.message || 'Boot failed'));
         }
-        this.inputBox.setDisabled(false);
+        this.inputBox.disabled = false;
         this.inputBox.focused = true
     }
 
@@ -151,9 +151,9 @@ class ClankerApp extends EzUI {
         }
     }
 
-    async #ingestContent(content, selection) {
+    async #ingestContent(content, selection, errorCount = 0) {
         if (!content) return null;
-        return await apiClient.ingestFileChanges(content, selection);
+        return await apiClient.ingestFileChanges(content, selection, errorCount);
     }
 
     async #ingestSelected() {
@@ -164,7 +164,7 @@ class ClankerApp extends EzUI {
         }
 
         try {
-            const data = await this.#ingestContent(msg.content, this.keyboardBar.getSelected());
+            const data = await this.#ingestContent(msg.content, this.keyboardBar.getSelected(), 0);
             await this.keyboardBar.setSelected(data);
         } catch (error) {
             this.toast.show('❌ ' + (error.message || 'Ingest failed'));
@@ -176,11 +176,12 @@ class ClankerApp extends EzUI {
         userMsg.content = prompt;
         let assistantMsg;
         try {
+            let errorCount = 0;
             while (true) {
                 assistantMsg = document.createElement('assistant-message');
 
                 this.messagesBox.addMessages(userMsg, assistantMsg);
-                this.inputBox.setDisabled(true);
+                this.inputBox.disabled = true;
                 const base = this.keyboardBar.basemsg;
                 const fullHistory = [...(base ? [base] : []), ...this.messagesBox.getHistory()];
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
@@ -194,8 +195,11 @@ class ClankerApp extends EzUI {
                     onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
                 });
 
-                const data = await this.#ingestContent(assistantMsg.content, this.keyboardBar.getSelected());
+                const data = await this.#ingestContent(assistantMsg.content, this.keyboardBar.getSelected(), errorCount);
                 await this.keyboardBar.setSelected(data);
+
+                errorCount = data?.error_count ?? 0;
+                if (errorCount >= 3) break;
 
                 if (!data?.harness_reply) break;
 
@@ -207,7 +211,7 @@ class ClankerApp extends EzUI {
             this.toast.show('❌ ' + (error.message || 'Request failed'));
             assistantMsg.appendError(error.message);
         } finally {
-            this.inputBox.setDisabled(false);
+            this.inputBox.disabled = false;
         }
     }
 }

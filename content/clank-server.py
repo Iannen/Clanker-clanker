@@ -4,7 +4,6 @@ import json
 import sys
 import traceback
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from http.client import HTTPResponse
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
@@ -52,7 +51,7 @@ class _Handler(SimpleHTTPRequestHandler):
 
 
     def _write(self, status: int, ctype: str, body):
-        if isinstance(body, HTTPResponse):
+        if hasattr(body, 'read'):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-cache")
@@ -100,7 +99,7 @@ def main() -> None:
 
     ingestion = IngestionServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)
     prompt_service = PromptServiceImpl(files=files_adapter)
-    executor = ExecutorServiceImpl()
+    executor = ExecutorServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)
 
     controller = ClankController(
         prompt_service=prompt_service,

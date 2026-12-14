@@ -4,6 +4,7 @@ from dataclasses import asdict
 from typing import Any, Callable
 
 from backend.core import engine_deps as d
+from backend.asset_ingestion.stream_monitor import StreamMonitor
 
 ROUTES: dict[tuple[str, str], Callable] = {}
 
@@ -22,6 +23,30 @@ def POST(path: str):
         ROUTES[("POST", path)] = wrapper
         return fn
     return deco
+
+
+class ManagedStream:
+    def __init__(self, response, monitor: StreamMonitor):
+        self.response = response
+        self.monitor = monitor
+        self._cut_off = False
+
+    def read(self, size=-1):
+        if self._cut_off:
+            return b""
+            
+        chunk = self.response.read(size)
+        if not chunk:
+            self._cut_off = True
+            return b""
+            
+        if self.monitor.process_chunk(chunk):
+            print(f"Halting generation: detected {self.monitor.detected_tags}")
+            self._cut_off = True
+            self.response.close()
+            return chunk
+            
+        return chunk
 
 
 class ClankController:
@@ -59,16 +84,19 @@ class ClankController:
     @POST("/api/ingest")
     def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
         try:
-            res = self.ingestion.process_message(body)
-            res = self.executor.execute(res)
-            res = self.prompt_service.generate_harness_reply(res)
+            domain, prompt, tree, error_count = self.ingestion.process_message(body)
+            call_result, updated_error_count = self.executor.execute(domain, prompt, tree, error_count)
+            harness_reply = self.prompt_service.generate_harness_reply(call_result)
+            
         except Exception as ex:
             return (500, "text/plain", f"Ingest failed: {ex}")
 
+        # 4. Dispatch
         return (200, "application/json", {
-            "harness_reply": res.harness_reply,
-            "domain": asdict(res.domain) if res.domain is not None else None,
-            "prompt": asdict(res.prompt) if res.prompt is not None else None,
+            "harness_reply": harness_reply,
+            "error_count": updated_error_count,
+            "domain": asdict(domain) if domain is not None else None,
+            "prompt": asdict(prompt) if prompt is not None else None,
         })
 
     @POST("/v1/chat/completions")
@@ -89,4 +117,8 @@ class ClankController:
             method="POST",
         )
         resp = urllib.request.urlopen(req)
-        return (resp.status, resp.headers.get("Content-Type", "text/plain"), resp)
+        
+        monitor = StreamMonitor()
+        managed_stream = ManagedStream(resp, monitor)
+        
+        return (resp.status, resp.headers.get("Content-Type", "text/plain"), managed_stream)

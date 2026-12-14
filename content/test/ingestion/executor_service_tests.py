@@ -1,0 +1,511 @@
+import unittest
+
+from importlib import import_module
+
+from backend.core import entities as e
+from backend.core import engine_deps as d
+from backend.executor.executor_service import ExecutorServiceImpl
+
+_parser = import_module("backend.asset_ingestion.assistant_message_parser")
+ParseResult = _parser.ParseResult
+Create = _parser.Create
+Update = _parser.Update
+Delete = _parser.Delete
+Show = _parser.Show
+DocEdit = _parser.DocEdit
+SectionEdit = _parser.SectionEdit
+ToolCalls = _parser.ToolCalls
+
+BACKLOG_PATH = e.PudAssets.Documentation.BACKLOG
+BACKLOG_NAME = BACKLOG_PATH.rsplit("/", 1)[-1]
+
+
+# ── stubs ──────────────────────────────────────────────────────────────
+
+
+class StubDiskPort(d.DiskPort):
+
+    def __init__(self, contents: dict[str, str] | None = None):
+        self._contents: dict[str, str] = dict(contents or {})
+        self._writes: list[tuple[str, str]] = []
+
+    def get_file_contents(self, tokenized_path: str) -> str:
+        if tokenized_path in self._contents:
+            return self._contents[tokenized_path]
+        raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
+
+    def create_dir(self, tokenized_path: str) -> None:
+        pass
+
+    def copy_file(self, from_path: str, to_path: str) -> None:
+        pass
+
+    def write_file(self, tokenized_path: str, content: str) -> None:
+        self._writes.append((tokenized_path, content))
+        self._contents[tokenized_path] = content
+
+    def delete_file(self, tokenized_path: str) -> None:
+        self._contents.pop(tokenized_path, None)
+
+    def is_cwd_script_dir(self) -> bool:
+        return False
+
+    def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
+        return set()
+
+    def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
+        return set()
+
+
+class StubConfigParserPort(d.ConfigParserPort):
+    def get_as_dict(self, raw_text: str) -> dict:
+        return {"system": {"test_command": ""}}
+
+
+# ── helpers ────────────────────────────────────────────────────────────
+
+
+def _service(contents: dict[str, str] | None = None) -> tuple[StubDiskPort, ExecutorServiceImpl]:
+    files = StubDiskPort(contents)
+    return files, ExecutorServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
+
+
+def _envelope(*children) -> str:
+    calls = [child for child in children if not isinstance(child, str)]
+    return ToolCalls(list(children), num_calls=str(len(calls))).reassemble()
+
+
+def _unclosed(node) -> str:
+    """Fragment a node contributes when its closing tag never arrives."""
+    closer = type(node).build_pattern("CLOSE", node.tag_attrs)
+    return node.reassemble().removesuffix(closer)
+
+
+def _make_file(path: str, spec: e.TruncationSpec | None = None) -> e.File:
+    name = path.rsplit("/", 1)[-1]
+    return e.File(name=name, truncation_spec=spec, path=path)
+
+
+def _entities_no_docs() -> tuple[e.Domain | None, e.Prompt | None]:
+    """No domain, no prompt — used for mutation tests that don't need context."""
+    return None, None
+
+
+def _entities_with_docs(files: list[e.File]) -> tuple[e.Domain, e.Prompt]:
+    """Domain and prompt carrying a MultiDocResolver with the given files."""
+    resolver = e.MultiDocResolver(
+        anchor="docs",
+        files=e.Filelist(name=None, files=files),
+    )
+    prompt = e.Prompt(
+        name="p",
+        render=e.Render(resolvers=[resolver], inherit_domain=False),
+        expanded_paths=[],
+    )
+    domain = e.Domain(name="d", prompts=[], resolvers=[])
+    return domain, prompt
+
+
+def _entities_with_meta_files(meta_files: list[str]) -> tuple[e.Domain | None, e.Prompt | None]:
+    """Prompt carrying a RepoContentResolver whose catalogue includes meta_files."""
+    resolver = e.RepoContentResolver(
+        anchor="repo",
+        content_fileset=None,
+        meta_fileset=None,
+        meta_files=meta_files,
+    )
+    prompt = e.Prompt(
+        name="p",
+        render=e.Render(resolvers=[resolver], inherit_domain=False),
+        expanded_paths=[],
+    )
+    return None, prompt
+
+
+# ── pre-flight rejection tests ─────────────────────────────────────────
+
+
+class TestExecutorPreFlight(unittest.TestCase):
+
+    def _assert_all_or_nothing(self, result: d.CallResult) -> None:
+        error_lists = [
+            result.errors,
+            result.missing_paths,
+            result.unexpected_paths,
+        ]
+        has_errors = any(len(l) > 0 for l in error_lists)
+        happy_lists = [result.created, result.updated, result.deleted, result.document_edits]
+
+        if has_errors:
+            for l in happy_lists:
+                self.assertEqual(l, [], "Happy-path list should be empty when errors are present")
+        else:
+            for l in error_lists:
+                self.assertEqual(l, [], "Error list should be empty when no errors")
+
+    def test_reject_parse_error(self):
+        path = "src/foo.py"
+        raw = _envelope(_unclosed(Create(["```python\nx = 1\n```"], path=path)))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+
+        _, service = _service()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self._assert_all_or_nothing(result)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("create", result.errors[0])
+        self.assertIn(path, result.errors[0])
+
+    def test_reject_create_on_existing_path(self):
+        tokenized = "<PUD>/src/calculator.py"
+        _, service = _service({tokenized: "existing-content"})
+
+        raw = _envelope(Create(["```python\ndef new(): pass\n```"], path="src/calculator.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self._assert_all_or_nothing(result)
+        self.assertEqual(result.unexpected_paths, ["src/calculator.py"])
+        self.assertEqual(result.created, [])
+
+    def test_failed_preflight_reports_no_expansions(self):
+        tokenized = "<PUD>/src/calculator.py"
+        _, service = _service({tokenized: "existing-content"})
+
+        raw = _envelope(
+            Show(path="src/calculator.py"),
+            Create(["```python\ndef new(): pass\n```"], path="src/calculator.py"),
+        )
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["src/calculator.py"])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertEqual(result.unexpected_paths, ["src/calculator.py"])
+        self.assertEqual(
+            result.expanded,
+            [],
+            "A rejected round must not report shows the model never received",
+        )
+
+    def test_reject_update_on_missing_path(self):
+        _, service = _service()
+
+        raw = _envelope(Update(["```python\ndef ghost(): pass\n```"], path="src/ghost.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self._assert_all_or_nothing(result)
+        self.assertEqual(result.missing_paths, ["src/ghost.py"])
+
+    def test_reject_delete_on_missing_path(self):
+        _, service = _service()
+
+        raw = _envelope(Delete(path="src/phantom.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self._assert_all_or_nothing(result)
+        self.assertEqual(result.missing_paths, ["src/phantom.py"])
+
+    def test_error_count_increments_on_validation_errors(self):
+        _, service = _service()
+        raw = _envelope(Create(["x = 1"], path="src/foo.py"), Update(["y = 2"], path="src/missing.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+
+        result, err_count = service.execute(domain, prompt, tree, 0)
+        self.assertEqual(err_count, 1)
+        self.assertTrue(len(result.errors) > 0)
+
+        result, err_count = service.execute(domain, prompt, tree, 1)
+        self.assertEqual(err_count, 2)
+
+    def test_error_count_resets_on_success(self):
+        _, service = _service({"<PUD>/src/foo.py": "old"})
+        raw = _envelope(Update(["new"], path="src/foo.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+
+        result, err_count = service.execute(domain, prompt, tree, 2)
+        self.assertEqual(err_count, 0)
+        self.assertEqual(len(result.errors), 0)
+
+
+# ── disk mutation tests ───────────────────────────────────────────────
+
+
+class TestExecutorMutations(unittest.TestCase):
+
+    def test_create_surfaces(self):
+        _, service = _service()
+
+        raw = _envelope("Some prose ", Create(["x = 1"], path="src/foo.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.created, ["src/foo.py"])
+        self.assertEqual(result.errors, [])
+        self.assertEqual(result.expanded, [])
+
+    def test_update_surfaces(self):
+        _, service = _service({"<PUD>/src/foo.py": "old"})
+
+        raw = _envelope(Update(["new"], path="src/foo.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.updated, ["src/foo.py"])
+
+    def test_delete_surfaces(self):
+        _, service = _service({"<PUD>/src/foo.py": "existing"})
+
+        raw = _envelope("Some prose ", Delete(path="src/foo.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.deleted, ["src/foo.py"])
+        self.assertEqual(result.errors, [])
+
+    def test_multiple_mixed_mutations(self):
+        _, service = _service({"<PUD>/src/existing.py": "old"})
+
+        raw = _envelope(
+            Create(["new = 1"], path="src/brand_new.py"),
+            Update(["updated = 2"], path="src/existing.py"),
+            Delete(path="src/to_remove.py"),
+        )
+        # need to_add for delete
+        service.files._contents["<PUD>/src/to_remove.py"] = "bye"
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.created, ["src/brand_new.py"])
+        self.assertEqual(result.updated, ["src/existing.py"])
+        self.assertEqual(result.deleted, ["src/to_remove.py"])
+
+
+# ── show expansion ledger tests ───────────────────────────────────────
+
+
+class TestExecutorShowExpansion(unittest.TestCase):
+
+    def test_show_in_catalogue_added_to_expanded(self):
+        _, service = _service()
+
+        raw = _envelope("Some prose ", Show(path="src/foo.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["src/foo.py"])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.expanded, ["src/foo.py"])
+        self.assertEqual(prompt.expanded_paths, ["src/foo.py"])
+
+    def test_show_not_in_catalogue_not_added(self):
+        _, service = _service()
+
+        raw = _envelope(Show(path="src/unknown.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["src/foo.py"])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.expanded, [])
+        self.assertEqual(prompt.expanded_paths, [])
+
+    def test_duplicate_show_only_added_once(self):
+        _, service = _service()
+
+        raw = _envelope(Show(path="a.py"), Show(path="a.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["a.py"])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.expanded, ["a.py"])
+
+    def test_multiple_shows_all_added(self):
+        _, service = _service()
+
+        raw = _envelope(Show(path="a.py"), Show(path="b.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["a.py", "b.py"])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.expanded, ["a.py", "b.py"])
+
+
+# ── document edit splicing tests ──────────────────────────────────────
+
+
+class TestExecutorDocumentEdit(unittest.TestCase):
+
+    def test_happy_path_section_edit(self):
+        files, service = _service({BACKLOG_PATH: "line1\nmarker\nold\nmarker\nend"})
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
+
+        raw = _envelope(SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="excerpt"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.document_edits, [BACKLOG_NAME])
+        self.assertEqual(result.errors, [])
+        self.assertEqual(files._contents[BACKLOG_PATH], "line1\nmarker\nnew content\nmarker\nend")
+
+    def test_discarded_tail_lines_preserved_in_head(self):
+        files, service = _service({BACKLOG_PATH: "a\nb\nc\nd"})
+        spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None, section="tail")
+
+        raw = _envelope(SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="tail"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.document_edits, [BACKLOG_NAME])
+        self.assertEqual(files._contents[BACKLOG_PATH], "a\nb\nnew content\n")
+
+    def test_empty_newcontent_allowed(self):
+        files, service = _service({BACKLOG_PATH: "line1\nmarker\nold\nmarker\nend"})
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
+
+        raw = _envelope(SectionEdit([], doc_name=BACKLOG_NAME, section_header="excerpt"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.document_edits, [BACKLOG_NAME])
+        self.assertEqual(files._contents[BACKLOG_PATH], "line1\nmarker\nmarker\nend")
+
+    def test_no_truncation_spec_replaces_whole_file(self):
+        files, service = _service({BACKLOG_PATH: "line1\nline2\nline3"})
+
+        raw = _envelope(DocEdit(["new content"], doc_name=BACKLOG_NAME))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH)])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.document_edits, [BACKLOG_NAME])
+        self.assertEqual(files._contents[BACKLOG_PATH], "new content\n")
+
+    def test_name_only_edit_reports_whole_document_target_error(self):
+        files, service = _service({BACKLOG_PATH: "content"})
+        spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None, section="excerpt")
+
+        raw = _envelope(DocEdit(["new content"], doc_name=BACKLOG_NAME))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("no whole-document target", result.errors[0])
+        self.assertIn("declares a truncation spec", result.errors[0])
+
+    def test_ambiguous_section_target_errors(self):
+        files, service = _service({BACKLOG_PATH: "content"})
+        spec_a = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="dup")
+        spec_b = e.TruncationSpec(tail_lines=None, from_line=r"^c", up_to=r"^d", section="dup")
+
+        raw = _envelope(SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="dup"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([
+            _make_file(BACKLOG_PATH, spec_a),
+            _make_file(BACKLOG_PATH, spec_b),
+        ])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("ambiguous", result.errors[0])
+
+    def test_section_not_declared_errors(self):
+        files, service = _service({BACKLOG_PATH: "content"})
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="history tail")
+
+        raw = _envelope(SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="other"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("section", result.errors[0])
+
+    def test_two_disjoint_section_edits_to_one_file_apply(self):
+        content = "A\nm1\nx\nm1\nB\nm2\ny\nm2\nC"
+        files, service = _service({BACKLOG_PATH: content})
+        spec_one = e.TruncationSpec(tail_lines=None, from_line=r"^m1", up_to=r"^m1", section="one")
+        spec_two = e.TruncationSpec(tail_lines=None, from_line=r"^m2", up_to=r"^m2", section="two")
+
+        raw = _envelope(
+            SectionEdit(["Y"], doc_name=BACKLOG_NAME, section_header="two"),
+            SectionEdit(["X"], doc_name=BACKLOG_NAME, section_header="one"),
+        )
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([
+            _make_file(BACKLOG_PATH, spec_one),
+            _make_file(BACKLOG_PATH, spec_two),
+        ])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 0)
+        self.assertEqual(result.errors, [])
+        self.assertEqual(sorted(result.document_edits), [BACKLOG_NAME, BACKLOG_NAME])
+        self.assertEqual(files._contents[BACKLOG_PATH], "A\nm1\nX\nm1\nB\nm2\nY\nm2\nC")
+
+    def test_same_section_twice_rejected_as_overlap(self):
+        files, service = _service({BACKLOG_PATH: "A\nm\nx\nm\nC"})
+        spec = e.TruncationSpec(tail_lines=None, from_line=r"^m", up_to=r"^m", section="excerpt")
+
+        raw = _envelope(
+            SectionEdit(["first"], doc_name=BACKLOG_NAME, section_header="excerpt"),
+            SectionEdit(["second"], doc_name=BACKLOG_NAME, section_header="excerpt"),
+        )
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertEqual(result.document_edits, [])
+        self.assertTrue(len(result.errors) >= 1)
+        self.assertIn("overlap", "\n".join(result.errors))
+        self.assertEqual(files._writes, [])
+
+    def test_no_domain_prompt_errors(self):
+        files, service = _service({BACKLOG_PATH: "content"})
+
+        raw = _envelope(DocEdit(["new content"], doc_name=BACKLOG_NAME))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_no_docs()
+        result, err_count = service.execute(domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertEqual(result.document_edits, [])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("no domain/prompt context", result.errors[0])

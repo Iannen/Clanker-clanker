@@ -2588,3 +2588,41 @@ XVI: ASSISTANT MESSAGE TELEMETRY REFINEMENT
     - Negative values are not clamped — if arithmetic produces them, they render as-is, making bugs visible rather than hidden.
     - Timings remain in reactiveProps so assignment in onPerformanceTimings triggers the final draw.
     Reflection: The footer now reflects accurate prefill performance without cache inflation. The monotonic heartbeat self-terminates cleanly, removing the need for external orchestration in clanker-app. Uncached token counts give a truthful picture of effective prompt size.
+
+XVII: STREAM MONITOR EARLY HALT AND ENVELOPE VERIFICATION
+    Purpose: Prevent models from hallucinating that tool call responses have already been provided. Because tool results arrive on the subsequent turn via result injection rather than immediate injection, halting generation the moment a tool call envelope is complete stops the model from generating fake continuations.
+    - Implemented a StreamMonitor class that tracks line buffers and accumulated text across SSE chunks.
+    - Integrated into the controller via a ManagedStream wrapper that severs upstream connections upon detection.
+    - Replaced fixed window logic with an offset-tracked scan to handle tags split across chunks safely.
+    - Refined detection to capture num_calls and verify matching opening tags before halting.
+    Reflection: Generation halts promptly without modifying forwarded bytes. The offset scan eliminates false negatives from chunk boundaries, and envelope verification prevents halting on prose or mismatched tags.
+
+XVIII: INPUTBOX DISABLED STATE CODE HYGIENE
+    Purpose: Enforce code hygiene by migrating InputBox state management to the baseclass's declarative and reactive architecture, removing imperative DOM manipulation.
+    - Removed the #halted private variable and setDisabled() method from input-box.js.
+    - Added disabled: false to props and updated sendBtnClasses binding to apply disabled styles reactively.
+    - Updated clanker-app.js to assign inputBox.disabled directly, allowing the baseclass to handle the DOM updates.
+    Reflection: Disabled state is now cleanly declarative and component-owned, properly leveraging the baseclass architecture instead of fighting it.
+
+XIX: PLAN-MODE WORKFLOW REFINEMENT
+    Purpose: Refine the workflow system by establishing clear responsibility boundaries between agents.
+    - Added a scope exclusion note to plan-mode.mode_instruction clarifying that draining completed items out of Section III belongs to the reviewing agent.
+    Reflection: Streamlines agent responsibilities and prevents plan-mode from overstepping its scope.
+
+XX: THREE-STAGE PIPELINE SEPARATION (INGESTION / EXECUTOR / RENDER)
+    Purpose: Shift the backend from a monolithic ingestion pipeline to a strict 3-stage architecture: pure translation (Ingestion), action and mutation (Executor), and presentation (Render).
+    - Updated result.py to introduce CallResult.
+    - Refactored ingestion_service.py to return the parsed trio and strip all disk mutations.
+    - Moved pre-flight validation, file mutations, and ledger logic to executor_service.py.
+    - Simplified render_service.py to pure presentation formatting.
+    - Updated controller.py to orchestrate the sequence and clank-server.py for dependency injection.
+    - Realigned test suites to cover the isolated contracts.
+    Reflection: Clear separation of concerns allows independent testing of translation, execution, and presentation. The controller now acts purely as an orchestrator holding domain entities.
+
+XXI: ERROR-BOUNDED REPLY LOOP
+    Purpose: Introduce a mechanism to bound the execution loop, ensuring it cannot run infinitely when the model repeatedly fails.
+    - Added errorCount tracking to clanker-app.js to break loops after 3 errors.
+    - Unified error reporting in result.py and updated executor_service.py to aggregate errors, skip execution on failure, and manage the counter.
+    - Updated render_service.py to format errors and controller.py to propagate the count.
+    - Hardened ingestion_service.py against invalid payloads.
+    Reflection: Introduces a functional, albeit crude, bounding mechanism. Future revisions will likely replace this strict numerical limit with a more sophisticated and lenient mechanism yet to be decided upon.

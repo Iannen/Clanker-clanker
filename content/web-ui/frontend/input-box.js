@@ -14,8 +14,7 @@ const html = `
             <button
                 id="send-btn"
                 type="button"
-                data-link="disabled:disabled"
-                class="w-auto flex items-center justify-center px-6 py-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#059669] hover:bg-[#10b981] disabled:opacity-50 disabled:cursor-not-allowed"
+                data-link="class:sendBtnClasses"
             >
                 Send
             </button>
@@ -32,6 +31,7 @@ class InputBox extends EzUI {
     props = {
         hidden: false,
         focused: false,
+        disabled: false,
     };
 
     refs = {
@@ -40,8 +40,10 @@ class InputBox extends EzUI {
     };
 
     bindings = {
-        disabled: false,
         wrapperClasses: () => this.hidden ? 'hidden' : 'block bg-[#111827] border-t border-[#1f2937] p-4',
+        sendBtnClasses: () => this.disabled
+            ? 'w-auto flex items-center justify-center px-6 py-3 font-bold text-sm border-none rounded-lg transition-colors text-white bg-[#4b5563] cursor-not-allowed'
+            : 'w-auto flex items-center justify-center px-6 py-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#059669] hover:bg-[#10b981]',
         inputClasses: () => {
             const base = 'flex-1 bg-[#030712] border rounded-lg p-3 text-[#f3f4f6] outline-none resize-none font-[inherit] focus:border-[#10b981]';
             if (this.focused) {
@@ -85,15 +87,8 @@ class InputBox extends EzUI {
         } },
     ];
 
-    #halted = false;
-
-    setDisabled(disabled) {
-        this.#halted = disabled;
-        this.disabled = disabled;
-    }
-
     #dispatchSubmit() {
-        if (this.#halted) return;
+        if (this.disabled) return;
 
         const prompt = this.promptInput.value.trim();
         if (!prompt) return;

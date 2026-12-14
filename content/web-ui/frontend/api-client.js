@@ -37,8 +37,8 @@ export class ApiClient {
         }, 'render');
     }
 
-    async ingestFileChanges(content, { domain = null, prompt = null } = {}) {
-        const payload = { content };
+    async ingestFileChanges(content, { domain = null, prompt = null } = {}, errorCount = 0) {
+        const payload = { content, error_count: errorCount };
         // The wire contract keeps domain and prompt both present or both absent.
         if (domain && prompt) {
             payload.domain = domain;
