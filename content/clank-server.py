@@ -99,7 +99,7 @@ def main() -> None:
 
     ingestion = IngestionServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)
     prompt_service = PromptServiceImpl(files=files_adapter)
-    executor = ExecutorServiceImpl()
+    executor = ExecutorServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)
 
     controller = ClankController(
         prompt_service=prompt_service,

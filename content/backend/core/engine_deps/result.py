@@ -66,7 +66,7 @@ class BootResult:
 
 
 @dataclass
-class IngestApplyResult:
+class CallResult:
     created: list[str]
     updated: list[str]
     deleted: list[str]
@@ -77,9 +77,6 @@ class IngestApplyResult:
     document_edits: list[str] = field(default_factory=list)
     document_edit_errors: list[str] = field(default_factory=list)
     run_tests: list[Any] = field(default_factory=list)
-    harness_reply: str | None = None
-    domain: e.Domain | None = None
-    prompt: e.Prompt | None = None
 
 
 class IngestionService(ABC):
@@ -88,16 +85,16 @@ class IngestionService(ABC):
     @abstractmethod
     def initialize_workspace(self) -> BootResult: ...
     @abstractmethod
-    def process_message(self, body: dict) -> IngestApplyResult: ...
+    def process_message(self, body: dict) -> tuple[e.Domain | None, e.Prompt | None, Any]: ...
 
 
 class ExecutorService(ABC):
     @abstractmethod
-    def execute(self, res: IngestApplyResult) -> IngestApplyResult: ...
+    def execute(self, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any) -> CallResult: ...
 
 
 class PromptService(ABC):
     @abstractmethod
     def render_from_entities(self, domain: e.Domain, prompt: e.Prompt) -> PromptRenderOutput: ...
     @abstractmethod
-    def generate_harness_reply(self, res: IngestApplyResult) -> IngestApplyResult: ...
+    def generate_harness_reply(self, res: CallResult) -> str | None: ...

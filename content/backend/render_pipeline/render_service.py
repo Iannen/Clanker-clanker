@@ -36,46 +36,10 @@ class PromptServiceImpl(d.PromptService):
         text, lines, chars = self._assemble_render(template, resolvers)
         return d.PromptRenderOutput(text=text, lines=lines, chars=chars)
 
-    def generate_harness_reply(self, res: d.IngestApplyResult) -> d.IngestApplyResult:
-        """Owns the expansion ledger and composes the reply onto the same result.
-
-        Nothing else is touched: the result is mutated and returned as-is, carrying
-        domain and prompt through whether or not a reply was built, because the
-        frontend reads both off this response.
-        """
-        domain = res.domain
-        prompt = res.prompt
-        # A round may legitimately request shows with no entities in flight.
-        if domain is None or prompt is None:
-            return res
-
-        catalogue = self._meta_catalogue(domain, prompt)
-        ledger = prompt.expanded_paths
-        seen: set[str] = set()
-        added: list[str] = []
-
-        for path in res.expanded:
-            if path in seen:
-                continue
-            seen.add(path)
-
-            in_catalogue = path in catalogue
-            in_ledger = path in ledger
-
-            if in_catalogue and not in_ledger:
-                ledger.append(path)
-                added.append(path)
-            elif in_ledger and not in_catalogue:
-                ledger.remove(path)
-
-        test_blocks = []
-        for test_node in res.run_tests:
-            if getattr(test_node, "executed", False):
-                test_output = getattr(test_node, "test_output", "")
-                test_blocks.append(f"<test_output>\n{test_output}\n</test_output>")
-
-        if not added and not test_blocks:
-            return res
+    def generate_harness_reply(self, res: d.CallResult) -> str | None:
+        added = res.expanded
+        if not added and not any(getattr(n, "executed", False) for n in res.run_tests):
+            return None
 
         blocks: list[str] = []
         for path in added:
@@ -85,8 +49,16 @@ class PromptServiceImpl(d.PromptService):
                 body = f"[could not read file: {ex}]"
             blocks.append(e.Delims.FULL_FILE_BLOCK.format(path, body, path))
 
-        res.harness_reply = "\n\n".join(blocks + test_blocks)
-        return res
+        test_blocks = []
+        for test_node in res.run_tests:
+            if getattr(test_node, "executed", False):
+                test_output = getattr(test_node, "test_output", "")
+                test_blocks.append(f"<test_output>\n{test_output}\n</test_output>")
+
+        if not blocks and not test_blocks:
+            return None
+
+        return "\n\n".join(blocks + test_blocks)
 
     def _collect_resolvers(self, domain: e.Domain | None, prompt: e.Prompt | None) -> list[e.Resolver]:
         if prompt is None:

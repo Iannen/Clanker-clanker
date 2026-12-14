@@ -115,56 +115,6 @@ II. Refinements
 
 
 III. Slated for implementation
-1. Refactor the ingestion-executor pipeline to separate translation from execution
-  - This shifts the backend from a monolithic ingestion pipeline into a strict 3-stage pipeline: pure translation (Ingestion), action and mutation (Executor), and presentation (Render). The Controller orchestrates the sequence and holds the domain/prompt entities.
-  - [ ] 'content/backend/core/engine_deps/result.py': Replace `IngestApplyResult` with `CallResult` and update service interfaces.
-    - Create `CallResult` dataclass containing: `created`, `updated`, `deleted`, `missing_paths`, `unexpected_paths`, `parse_errors`, `expanded` (for shows added to ledger), `document_edits`, `document_edit_errors`, and `run_tests`.
-    - Update `IngestionService.process_message` signature to return `tuple[e.Domain | None, e.Prompt | None, ParseResult]`.
-    - Update `ExecutorService.execute` signature to take `(domain, prompt, tree)` and return `CallResult`.
-    - Update `PromptService.generate_harness_reply` signature to take `res: CallResult` and return `str | None`.
-  - [ ] 'content/backend/asset_ingestion/ingestion_service.py': Strip side-effects and return the parsed trio.
-    - Update `process_message` to validate the wire format, deserialize domain/prompt, parse the assistant text into a `ParseResult` tree, and return `(domain, prompt, tree)`.
-    - Remove `apply_file_changes` and all disk mutation logic (pre-flight checks, file writes, splicing) — this moves entirely to the Executor.
-  - [ ] 'content/backend/executor/executor_service.py': Absorb tool call execution, ledger mutation, and DI.
-    - Update constructor `__init__` to accept `files: d.DiskPort` and `cfg_ingestor: d.ConfigParserPort`.
-    - Implement `execute(domain, prompt, tree)`.
-    - Move the pre-flight validation, file creations/updates/deletions, and document edit splicing logic from `IngestionService.apply_file_changes` into this method.
-    - Move the `<show>` expansion ledger logic from `PromptService` here: validate requested shows against the meta-catalogue, mutate `prompt.expanded_paths`, and record the newly added paths in the `CallResult`.
-    - Read `test_command` from `cfg_ingestor` (parsing `.clanker/pud_config.yaml`), execute `run_tests`, and populate test outputs in the `CallResult`.
-  - [ ] 'content/backend/render_pipeline/render_service.py': Simplify to pure presentation.
-    - Update `generate_harness_reply` to accept `CallResult`.
-    - Remove all ledger mutation logic (now handled by Executor).
-    - Return a formatted string (`str | None`) composed of the full file blocks for newly expanded paths and test outputs, rather than mutating and returning the result object.
-  - [ ] 'content/backend/controller.py': Orchestrate the pipeline and handle serialization.
-    - Refactor the `@POST("/api/ingest")` method to call the three services sequentially.
-    - Reference implementation:
-      ```python
-      @POST("/api/ingest")
-      def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
-          try:
-              # 1. Ingestion (Pure Translation)
-              domain, prompt, tree = self.ingestion.process_message(body)
-              
-              # 2. Executor (Action & Mutation)
-              # Note: 'prompt' is mutated in place here to update the expansion ledger.
-              call_result = self.executor.execute(domain, prompt, tree)
-              
-              # 3. Render (Presentation)
-              harness_reply = self.prompt_service.generate_harness_reply(call_result)
-              
-          except Exception as ex:
-              return (500, "text/plain", f"Ingest failed: {ex}")
-
-          # 4. Dispatch
-          return (200, "application/json", {
-              "harness_reply": harness_reply,
-              "domain": asdict(domain) if domain is not None else None,
-              "prompt": asdict(prompt) if prompt is not None else None,
-          })
-      ```
-  - [ ] 'content/clank-server.py': Update dependency injection wiring.
-    - Pass the shared ports to the newly instantiated `ExecutorServiceImpl`.
-    - Change `executor = ExecutorServiceImpl()` to `executor = ExecutorServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)`.
 IIII. Implemented
 3. Intercept streaming chunks to halt model generation immediately upon completing a tool call block
   Creates a parallel sniffer in the HTTP proxy that watches the model's output stream; when a complete tool call envelope is detected, the upstream connection is severed before the model can continue generating.
@@ -222,3 +172,47 @@ IIII. Implemented
 2. Update plan-mode instruction to clarify Section III drain responsibility
    - [x] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction': Add scope exclusion note
      - Under the "Backlog flow" heading, after the item-numbers bullet, add: "Note: draining completed items out of Section III is the responsibility of the reviewing agent and is outside the scope of this mode."
+
+6. Refactor the ingestion-executor pipeline to separate translation from execution
+  - This shifts the backend from a monolithic ingestion pipeline into a strict 3-stage pipeline: pure translation (Ingestion), action and mutation (Executor), and presentation (Render). The Controller orchestrates the sequence and holds the domain/prompt entities.
+  - [x] 'content/backend/core/engine_deps/result.py': Replace `IngestApplyResult` with `CallResult` and update service interfaces.
+    - Create `CallResult` dataclass containing: `created`, `updated`, `deleted`, `missing_paths`, `unexpected_paths`, `parse_errors`, `expanded` (for shows added to ledger), `document_edits`, `document_edit_errors`, and `run_tests`.
+    - Update `IngestionService.process_message` signature to return `tuple[e.Domain | None, e.Prompt | None, ParseResult]`.
+    - Update `ExecutorService.execute` signature to take `(domain, prompt, tree)` and return `CallResult`.
+    - Update `PromptService.generate_harness_reply` signature to take `res: CallResult` and return `str | None`.
+  - [x] 'content/backend/asset_ingestion/ingestion_service.py': Strip side-effects and return the parsed trio.
+    - Update `process_message` to validate the wire format, deserialize domain/prompt, parse the assistant text into a `ParseResult` tree, and return `(domain, prompt, tree)`.
+    - Remove `apply_file_changes` and all disk mutation logic (pre-flight checks, file writes, splicing) — this moves entirely to the Executor.
+  - [x] 'content/backend/executor/executor_service.py': Absorb tool call execution, ledger mutation, and DI.
+    - Update constructor `__init__` to accept `files: d.DiskPort` and `cfg_ingestor: d.ConfigParserPort`.
+    - Implement `execute(domain, prompt, tree)`.
+    - Move the pre-flight validation, file creations/updates/deletions, and document edit splicing logic from `IngestionService.apply_file_changes` into this method.
+    - Move the `<show>` expansion ledger logic from `PromptService` here: validate requested shows against the meta-catalogue, mutate `prompt.expanded_paths`, and record the newly added paths in the `CallResult`.
+    - Read `test_command` from `cfg_ingestor` (parsing `.clanker/pud_config.yaml`), execute `run_tests`, and populate test outputs in the `CallResult`.
+  - [x] 'content/backend/render_pipeline/render_service.py': Simplify to pure presentation.
+    - Update `generate_harness_reply` to accept `CallResult`.
+    - Remove all ledger mutation logic (now handled by Executor).
+    - Return a formatted string (`str | None`) composed of the full file blocks for newly expanded paths and test outputs, rather than mutating and returning the result object.
+  - [x] 'content/backend/controller.py': Orchestrate the pipeline and handle serialization.
+    - Refactor the `@POST("/api/ingest")` method to call the three services sequentially.
+  - [x] 'content/clank-server.py': Update dependency injection wiring.
+    - Pass the shared ports to the newly instantiated `ExecutorServiceImpl`.
+    - Change `executor = ExecutorServiceImpl()` to `executor = ExecutorServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)`.
+
+7. Realign the test suite to match the 3-stage ingestion-executor pipeline
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Refactor to test pure translation.
+    - Strip out all tests related to disk mutation, pre-flight validation, `<show>` expansion, and document editing.
+    - Focus strictly on verifying the `process_message` wire contract.
+    - Assert that valid inputs return the correct `(domain, prompt, tree)` tuple.
+    - Verify that malformed payloads or missing required keys correctly raise `ValueError`.
+    [x] 'content/test/ingestion/executor_service_tests.py': Create new test suite for execution.
+    - Port all mutation and pre-flight logic tests from the legacy ingestion test file.
+    - Test pre-flight validation rejections (unexpected/missing paths, parse errors, doc edit errors).
+    - Test disk mutations (creates, updates, deletes) via the `DiskPort`.
+    - Test the `<show>` expansion ledger mutation.
+    - Test document edit splicing (overlaps, disjoint edits, section targeting).
+    [x] 'content/test/render/render_service_tests.py': Create new test suite for presentation.
+    - Constrain to the ingestion pipeline's presentation phase: `generate_harness_reply`.
+    - Test that the `CallResult` is correctly formatted into the final string payload.
+    - Verify handling of expanded blocks and test outputs when present.
+    - Assert that `None` is returned when there are no expansions and no executed tests.

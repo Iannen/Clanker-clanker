@@ -84,16 +84,18 @@ class ClankController:
     @POST("/api/ingest")
     def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
         try:
-            res = self.ingestion.process_message(body)
-            res = self.executor.execute(res)
-            res = self.prompt_service.generate_harness_reply(res)
+            domain, prompt, tree = self.ingestion.process_message(body)
+            call_result = self.executor.execute(domain, prompt, tree)
+            harness_reply = self.prompt_service.generate_harness_reply(call_result)
+            
         except Exception as ex:
             return (500, "text/plain", f"Ingest failed: {ex}")
 
+        # 4. Dispatch
         return (200, "application/json", {
-            "harness_reply": res.harness_reply,
-            "domain": asdict(res.domain) if res.domain is not None else None,
-            "prompt": asdict(res.prompt) if res.prompt is not None else None,
+            "harness_reply": harness_reply,
+            "domain": asdict(domain) if domain is not None else None,
+            "prompt": asdict(prompt) if prompt is not None else None,
         })
 
     @POST("/v1/chat/completions")
