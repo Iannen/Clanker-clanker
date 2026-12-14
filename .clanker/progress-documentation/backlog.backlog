@@ -28,25 +28,12 @@
 I. Scratchpad
 # landing zone
 
-backend parses content as it streams in, when a tool call block is received, halt & process
-
 - add test file for stream monitor functionality
   - verify chunk boundary overlapping logic catches tags split across multiple chunks
   - verify count-matched tag validation (only halts when opening and closing tags match)
   - verify ManagedStream proxy behavior (severs connection, yields final chunk, then returns empty bytes)
 
-```
-ChatGPT thoughtdump:
-- KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
-```
-
-- InputBox: Refactor halted mechanism to use submitDisabled prop
-  - Add `submitDisabled: false` to `props`.
-  - Update `send-btn` HTML: `data-link="disabled:submitDisabled"`.
-  - Delete `#halted` private variable and `setDisabled()` method.
-  - Update `#dispatchSubmit()` to guard against `this.submitDisabled`.
-  - Refactor `clanker-app.js` to assign `this.inputBox.submitDisabled` directly instead of calling setters.
-  - Note: Keep functionality so user can input text while msgs stream, but not send new msg.
+- mouse scroll dont free scroll lock
 
 - add grep tool:
   - `<grep_tool cmd="short grep example"/>`
@@ -56,19 +43,15 @@ ChatGPT thoughtdump:
 - git related tool calls
 - give implement prompt access to test tool
 
-- new service, to handle tool calls
+- Executor service, to handle tool calls
+  - we have this. it should absorb ingestion functionality with regards to effectuating tc's
   - ingestion becomes responsible for converting domain and prompt json to entities, assitantmsg to parseresult
-  - this travels to new service, returns something to controller
-  - and then the output of that travels to renderservice for interpretation into harness reply or not
-  - and then 200 from controller
 
 - documents (like the backlog sections) might be given a static meta-tag representation with `<show>` tool call functionality so they can be lazily loaded instead of pre-delivered
 
 - modernize keyboard-bar DOM manipulation
   - `#refreshAllStates()` manually toggles CSS classes instead of using `boundProps`
   - migrate to reactive state for consistency across frontend components
-
-- update plan mode instructions to note that promoting completed items out of Section III is the responsibility of a reviewing agent
 
 # low value
 
@@ -107,7 +90,7 @@ II. Refinements
 - scope: what the model receives as reply; frontend notification is unchanged and separate; freshness check applies to show paths already in the expansion ledger
 - open: how the reply is composed — per-call lines mirroring call order, or a grouped account; whether an unrecognised call can be reported at all without re-opening the shape-match that false-positives on quoted prose; how freshness is detected (hash, timestamp, or content comparison)
 
-2. A tool call is acted on only when intended, permitted in context, and provably what was meant to be sent
+2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
 - why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
 - done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
 - mitigations:
@@ -130,18 +113,58 @@ II. Refinements
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 
-3. Intercept streaming chunks to halt model generation immediately upon completing a tool call block
-- why: the model currently hallucinates responses to tool calls because it continues generating text while waiting for the results, which arrive on the next turn. Cutting off the model the moment it finishes a tool call block prevents it from wasting tokens, stops the hallucination of system responses, and keeps the system perfectly synchronous.
-- done when: 
-    - The backend stream handler evaluates a fast, O(1) check over an overlap window of the last two chunks to detect the exact end of a tool call envelope, ensuring end tags spanning chunk boundaries are caught.
-    - Upon detection in the window, it verifies the matching start envelope exists in the accumulated text and immediately severs the upstream connection to the model.
-    - The frontend automatically receives the final chunk (ending in the tool call), the stream resolves, and it immediately proceeds to ingestion without requiring frontend logic changes.
-    - If the model fails to escape a tool call block in prose, the stream halts, but ingestion recognizes the empty operation list and issues a specific "empty tool call" receipt, reminding the model to use escape syntax in the future.
-- scope: 
-    - In: The chunk interception logic in the backend streaming loop, the two-chunk window detection heuristic, upstream connection termination, and the new "empty tool call" harness receipt.
-    - Out: Refactoring the core parser (which remains the final validator), modifying frontend ingestion flow, or attempting to perfectly distinguish prose from instructions during the stream (we rely on the receipt feedback loop for unescaped prose).
 
 III. Slated for implementation
+1. Refactor the ingestion-executor pipeline to separate translation from execution
+  - This shifts the backend from a monolithic ingestion pipeline into a strict 3-stage pipeline: pure translation (Ingestion), action and mutation (Executor), and presentation (Render). The Controller orchestrates the sequence and holds the domain/prompt entities.
+  - [ ] 'content/backend/core/engine_deps/result.py': Replace `IngestApplyResult` with `CallResult` and update service interfaces.
+    - Create `CallResult` dataclass containing: `created`, `updated`, `deleted`, `missing_paths`, `unexpected_paths`, `parse_errors`, `expanded` (for shows added to ledger), `document_edits`, `document_edit_errors`, and `run_tests`.
+    - Update `IngestionService.process_message` signature to return `tuple[e.Domain | None, e.Prompt | None, ParseResult]`.
+    - Update `ExecutorService.execute` signature to take `(domain, prompt, tree)` and return `CallResult`.
+    - Update `PromptService.generate_harness_reply` signature to take `res: CallResult` and return `str | None`.
+  - [ ] 'content/backend/asset_ingestion/ingestion_service.py': Strip side-effects and return the parsed trio.
+    - Update `process_message` to validate the wire format, deserialize domain/prompt, parse the assistant text into a `ParseResult` tree, and return `(domain, prompt, tree)`.
+    - Remove `apply_file_changes` and all disk mutation logic (pre-flight checks, file writes, splicing) — this moves entirely to the Executor.
+  - [ ] 'content/backend/executor/executor_service.py': Absorb tool call execution, ledger mutation, and DI.
+    - Update constructor `__init__` to accept `files: d.DiskPort` and `cfg_ingestor: d.ConfigParserPort`.
+    - Implement `execute(domain, prompt, tree)`.
+    - Move the pre-flight validation, file creations/updates/deletions, and document edit splicing logic from `IngestionService.apply_file_changes` into this method.
+    - Move the `<show>` expansion ledger logic from `PromptService` here: validate requested shows against the meta-catalogue, mutate `prompt.expanded_paths`, and record the newly added paths in the `CallResult`.
+    - Read `test_command` from `cfg_ingestor` (parsing `.clanker/pud_config.yaml`), execute `run_tests`, and populate test outputs in the `CallResult`.
+  - [ ] 'content/backend/render_pipeline/render_service.py': Simplify to pure presentation.
+    - Update `generate_harness_reply` to accept `CallResult`.
+    - Remove all ledger mutation logic (now handled by Executor).
+    - Return a formatted string (`str | None`) composed of the full file blocks for newly expanded paths and test outputs, rather than mutating and returning the result object.
+  - [ ] 'content/backend/controller.py': Orchestrate the pipeline and handle serialization.
+    - Refactor the `@POST("/api/ingest")` method to call the three services sequentially.
+    - Reference implementation:
+      ```python
+      @POST("/api/ingest")
+      def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
+          try:
+              # 1. Ingestion (Pure Translation)
+              domain, prompt, tree = self.ingestion.process_message(body)
+              
+              # 2. Executor (Action & Mutation)
+              # Note: 'prompt' is mutated in place here to update the expansion ledger.
+              call_result = self.executor.execute(domain, prompt, tree)
+              
+              # 3. Render (Presentation)
+              harness_reply = self.prompt_service.generate_harness_reply(call_result)
+              
+          except Exception as ex:
+              return (500, "text/plain", f"Ingest failed: {ex}")
+
+          # 4. Dispatch
+          return (200, "application/json", {
+              "harness_reply": harness_reply,
+              "domain": asdict(domain) if domain is not None else None,
+              "prompt": asdict(prompt) if prompt is not None else None,
+          })
+      ```
+  - [ ] 'content/clank-server.py': Update dependency injection wiring.
+    - Pass the shared ports to the newly instantiated `ExecutorServiceImpl`.
+    - Change `executor = ExecutorServiceImpl()` to `executor = ExecutorServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)`.
 IIII. Implemented
 3. Intercept streaming chunks to halt model generation immediately upon completing a tool call block
   Creates a parallel sniffer in the HTTP proxy that watches the model's output stream; when a complete tool call envelope is detected, the upstream connection is severed before the model can continue generating.
@@ -184,3 +207,18 @@ IIII. Implemented
     [x] 'content/backend/controller.py': update ManagedStream halt logging
       - In `ManagedStream.read`, when `monitor.process_chunk` returns `True`, access the stored tags.
       - Change the print statement to log the actual detected tags, e.g.: `print(f"Halting generation: detected {monitor.detected_tags}")`.
+
+1. Refactor InputBox disabled state mechanism
+   - [x] 'content/web-ui/frontend/input-box.js': Update component to use reactive `disabled` prop
+     - Delete the `#halted` private variable and the `setDisabled()` method.
+     - Move `disabled: false` into the `props` object.
+     - Update the send button's `data-link` to include `class:sendBtnClasses`.
+     - Implement the `sendBtnClasses` binding to apply `bg-[#4b5563]` and `cursor-not-allowed` when disabled, and `bg-[#059669]` with hover states when enabled.
+     - Update `#dispatchSubmit()` to check `if (this.disabled) return;` instead of `this.#halted`.
+   - [x] 'content/web-ui/frontend/clanker-app.js': Migrate to direct prop assignment
+     - Update `setup()` to assign `this.inputBox.disabled = true` and `this.inputBox.disabled = false`.
+     - Update `#generateResponse()` to assign `this.inputBox.disabled = true` and `false` directly instead of calling `setDisabled()`.
+
+2. Update plan-mode instruction to clarify Section III drain responsibility
+   - [x] 'content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction': Add scope exclusion note
+     - Under the "Backlog flow" heading, after the item-numbers bullet, add: "Note: draining completed items out of Section III is the responsibility of the reviewing agent and is outside the scope of this mode."

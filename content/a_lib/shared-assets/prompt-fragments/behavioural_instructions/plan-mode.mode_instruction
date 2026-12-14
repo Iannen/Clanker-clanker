@@ -13,6 +13,7 @@ Tools:
 
 Backlog flow (generally promote I. Scratchpad -> II. Refinements -> III. Slated for implementation; demotion allowed when needed):
 - Item numbers (`n.`) are unique internal handles across the backlog (e.g., "item 3")—an item lives in one section at a time, and IDs are not an external harness requirement.
+- Note: draining completed items out of Section III is the responsibility of the reviewing agent and is outside the scope of this mode.
 - I. Scratchpad: user raw capture/notes.
   - if writing here, use basic structured language.
 - II. Refinements: outcome-driven work ("why", "done when", optional scope/open questions)
