@@ -30,6 +30,11 @@ I. Scratchpad
 
 backend parses content as it streams in, when a tool call block is received, halt & process
 
+- add test file for stream monitor functionality
+  - verify chunk boundary overlapping logic catches tags split across multiple chunks
+  - verify count-matched tag validation (only halts when opening and closing tags match)
+  - verify ManagedStream proxy behavior (severs connection, yields final chunk, then returns empty bytes)
+
 ```
 ChatGPT thoughtdump:
 - KeyboardBar.collapsed → keep public; delete isExpanded() and setExpanded(). Move CSS class synchronization into drawCallbacks.
@@ -62,6 +67,8 @@ ChatGPT thoughtdump:
 - modernize keyboard-bar DOM manipulation
   - `#refreshAllStates()` manually toggles CSS classes instead of using `boundProps`
   - migrate to reactive state for consistency across frontend components
+
+- update plan mode instructions to note that promoting completed items out of Section III is the responsibility of a reviewing agent
 
 # low value
 
@@ -133,5 +140,47 @@ II. Refinements
 - scope: 
     - In: The chunk interception logic in the backend streaming loop, the two-chunk window detection heuristic, upstream connection termination, and the new "empty tool call" harness receipt.
     - Out: Refactoring the core parser (which remains the final validator), modifying frontend ingestion flow, or attempting to perfectly distinguish prose from instructions during the stream (we rely on the receipt feedback loop for unescaped prose).
+
 III. Slated for implementation
 IIII. Implemented
+3. Intercept streaming chunks to halt model generation immediately upon completing a tool call block
+  Creates a parallel sniffer in the HTTP proxy that watches the model's output stream; when a complete tool call envelope is detected, the upstream connection is severed before the model can continue generating.
+    [x] 'content/backend/asset_ingestion/stream_monitor.py': new StreamMonitor class for SSE sniffing
+      - Define a StreamMonitor class that tracks stream state across chunks.
+      - Hold two pieces of state: line_buffer (bytes) and accumulated_text (str).
+      - Implement process_chunk(chunk: bytes) -> bool.
+      - Append chunk to line_buffer, split by b'\n', retain the last (incomplete) element as the new line_buffer.
+      - For each complete line starting with b'data: ', decode and parse the JSON payload; skip [DONE] and malformed lines silently.
+      - Safely extract text from choices[0].delta.content (using .get() or try/except; handle both string and list formats) and append to accumulated_text.
+      - After processing all complete lines, check a window of the last 40 characters of accumulated_text against the regex `</tool_calls num_calls="\d+">`.
+      - Return True if the regex matches, False otherwise.
+    [x] 'content/backend/controller.py': integrate the monitor into the streaming proxy
+      - Modify the proxy_gpu handler to instantiate a StreamMonitor and wrap the urllib response in a streaming wrapper (e.g. ManagedStream).
+      - The wrapper exposes a read(size) method that the server loop can call; internally it reads from the upstream HTTPResponse, passes the raw bytes to monitor.process_chunk(), and returns the bytes unchanged.
+      - If process_chunk returns True, the wrapper closes the upstream response (severing the connection) and returns the final chunk on that call, then returns None (or b"") on subsequent calls.
+      - The raw bytes forwarded to the frontend are unmodified; no SSE re-framing or buffering is applied on the forward path.
+    [x] 'content/clank-server.py': adapt the response streaming logic
+      - Update the `isinstance(body, HTTPResponse)` check in the `_write` method to accommodate the new streaming wrapper returned by the controller (e.g., by checking `hasattr(body, 'read')` or explicitly checking for the wrapper class).
+      - Ensure the existing `while chunk := body.read(1024):` loop continues to work seamlessly with the wrapper's `read()` returning `None` or `b""` when the stream is cut off.
+
+4. Fix StreamMonitor: replace fixed 40-character window with tracked-index scan
+  The current implementation checks `accumulated_text[-40:]` after each chunk. This misses a closing tag whenever subsequent tokens within the same chunk push it outside that window — the tag is never re-examined on later chunks. Replace with an offset-tracked scan that is invariant to chunk boundaries.
+    [x] 'content/backend/asset_ingestion/stream_monitor.py': replace window logic with offset tracking
+      - Add `_checked_index: int = 0` to `__init__`.
+      - In `process_chunk`, after appending new text to `accumulated_text`, early-exit with `False` if `len(self.accumulated_text) == self._checked_index` (no new text this chunk).
+      - Compute `search_start = max(0, self._checked_index - 32)` — the 32-character overlap ensures a tag split across two chunks is still matched.
+      - Scan `self.accumulated_text[search_start:]` against the envelope regex.
+      - If matched, return `True`.
+      - Otherwise set `self._checked_index = len(self.accumulated_text)` and return `False`.
+
+5. Verify tool call envelope integrity and provide telemetry on halt
+  The monitor currently halts on any closing tag and logs a static message. Refine detection to capture the `num_calls` integer, verify a matching opening tag exists, and update the controller to log the specific tags that triggered the halt.
+    [x] 'content/backend/asset_ingestion/stream_monitor.py': implement count-matched envelope verification and state tracking
+      - Update `_envelope_regex` to `re.compile(r'</tool_calls num_calls="(\d+)">')`.
+      - When a match is found, extract the count (e.g., `match.group(1)`) and construct the expected opening tag: `<tool_calls num_calls="{count}">`.
+      - Search `accumulated_text` for this specific opening string.
+      - If both are found, store the matched tags (e.g., `self.detected_tags = (open_tag, close_tag)`) and return `True`.
+      - If only the close tag is found (mismatched or prose), update `_checked_index` and return `False`.
+    [x] 'content/backend/controller.py': update ManagedStream halt logging
+      - In `ManagedStream.read`, when `monitor.process_chunk` returns `True`, access the stored tags.
+      - Change the print statement to log the actual detected tags, e.g.: `print(f"Halting generation: detected {monitor.detected_tags}")`.

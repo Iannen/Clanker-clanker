@@ -4,6 +4,7 @@ from dataclasses import asdict
 from typing import Any, Callable
 
 from backend.core import engine_deps as d
+from backend.asset_ingestion.stream_monitor import StreamMonitor
 
 ROUTES: dict[tuple[str, str], Callable] = {}
 
@@ -22,6 +23,30 @@ def POST(path: str):
         ROUTES[("POST", path)] = wrapper
         return fn
     return deco
+
+
+class ManagedStream:
+    def __init__(self, response, monitor: StreamMonitor):
+        self.response = response
+        self.monitor = monitor
+        self._cut_off = False
+
+    def read(self, size=-1):
+        if self._cut_off:
+            return b""
+            
+        chunk = self.response.read(size)
+        if not chunk:
+            self._cut_off = True
+            return b""
+            
+        if self.monitor.process_chunk(chunk):
+            print(f"Halting generation: detected {self.monitor.detected_tags}")
+            self._cut_off = True
+            self.response.close()
+            return chunk
+            
+        return chunk
 
 
 class ClankController:
@@ -89,4 +114,8 @@ class ClankController:
             method="POST",
         )
         resp = urllib.request.urlopen(req)
-        return (resp.status, resp.headers.get("Content-Type", "text/plain"), resp)
+        
+        monitor = StreamMonitor()
+        managed_stream = ManagedStream(resp, monitor)
+        
+        return (resp.status, resp.headers.get("Content-Type", "text/plain"), managed_stream)

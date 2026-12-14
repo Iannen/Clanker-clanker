@@ -4,7 +4,6 @@ import json
 import sys
 import traceback
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from http.client import HTTPResponse
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
@@ -52,7 +51,7 @@ class _Handler(SimpleHTTPRequestHandler):
 
 
     def _write(self, status: int, ctype: str, body):
-        if isinstance(body, HTTPResponse):
+        if hasattr(body, 'read'):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-cache")
