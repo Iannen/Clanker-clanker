@@ -84,8 +84,8 @@ class ClankController:
     @POST("/api/ingest")
     def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
         try:
-            domain, prompt, tree = self.ingestion.process_message(body)
-            call_result = self.executor.execute(domain, prompt, tree)
+            domain, prompt, tree, error_count = self.ingestion.process_message(body)
+            call_result, updated_error_count = self.executor.execute(domain, prompt, tree, error_count)
             harness_reply = self.prompt_service.generate_harness_reply(call_result)
             
         except Exception as ex:
@@ -94,6 +94,7 @@ class ClankController:
         # 4. Dispatch
         return (200, "application/json", {
             "harness_reply": harness_reply,
+            "error_count": updated_error_count,
             "domain": asdict(domain) if domain is not None else None,
             "prompt": asdict(prompt) if prompt is not None else None,
         })

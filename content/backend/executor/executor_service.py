@@ -108,7 +108,7 @@ class ExecutorServiceImpl(d.ExecutorService):
             )
         return None, sectioned[0]
 
-    def execute(self, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any) -> d.CallResult:
+    def execute(self, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any, error_count: int) -> tuple[d.CallResult, int]:
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         
         shows = [node.path.strip() for node in tree.get(mod.Show)]
@@ -126,43 +126,17 @@ class ExecutorServiceImpl(d.ExecutorService):
         for node in run_tests:
             node.test_cmd = test_cmd
 
-        # Run tests early so they execute regardless of pre-flight failures
-        for node in run_tests:
-            if not node.test_cmd:
-                node.executed = True
-                node.test_output = "No test command configured."
-                continue
-            
-            try:
-                process = subprocess.run(
-                    node.test_cmd,
-                    shell=True,
-                    capture_output=True,
-                    text=True
-                )
-                output = process.stdout
-                if process.stderr:
-                    output += ("\n" if output else "") + process.stderr
-                node.test_output = output
-            except Exception as ex:
-                node.test_output = f"Failed to run tests: {ex}"
-            
-            node.executed = True
-
         doc_edits: list[tuple[str, str | None, str]] = []
         for node in tree.get(mod.DocEdit):
             doc_edits.append((node.doc_name.strip(), None, node.to_persist()))
         for node in tree.get(mod.SectionEdit):
             doc_edits.append((node.doc_name.strip(), node.section_header.strip(), node.to_persist()))
 
+        errors: list[str] = []
+
         # Pre-flight: reject on parse errors
         if tree.errs:
-            return d.CallResult(
-                created=[], updated=[], deleted=[],
-                missing_paths=[], unexpected_paths=[],
-                parse_errors=[str(err) for err in tree.errs],
-                run_tests=run_tests,
-            )
+            errors.extend([str(err) for err in tree.errs])
 
         # Pre-flight: create paths must NOT exist
         unexpected_paths: list[str] = []
@@ -190,6 +164,11 @@ class ExecutorServiceImpl(d.ExecutorService):
                 self.files.get_file_contents(tokenized)
             except d.NoSuchFile:
                 missing_paths.append(path)
+
+        if missing_paths:
+            errors.extend([f"Path does not exist: {p}" for p in missing_paths])
+        if unexpected_paths:
+            errors.extend([f"Path already exists (create target): {p}" for p in unexpected_paths])
 
         # Pre-flight: document_edit work orders — resolve targets, then compute
         # every region against the original content (phase 1: validation only).
@@ -234,15 +213,38 @@ class ExecutorServiceImpl(d.ExecutorService):
                             f"edits to one document must not touch the same region"
                         )
 
-        if unexpected_paths or missing_paths or document_edit_errors:
+        errors.extend(document_edit_errors)
+
+        if errors:
             return d.CallResult(
                 created=[], updated=[], deleted=[],
                 missing_paths=missing_paths,
                 unexpected_paths=unexpected_paths,
-                parse_errors=[],
-                document_edit_errors=document_edit_errors,
+                errors=errors,
                 run_tests=run_tests,
-            )
+            ), error_count + 1
+
+        for node in run_tests:
+            if not node.test_cmd:
+                node.executed = True
+                node.test_output = "No test command configured."
+                continue
+            
+            try:
+                process = subprocess.run(
+                    node.test_cmd,
+                    shell=True,
+                    capture_output=True,
+                    text=True
+                )
+                output = process.stdout
+                if process.stderr:
+                    output += ("\n" if output else "") + process.stderr
+                node.test_output = output
+            except Exception as ex:
+                node.test_output = f"Failed to run tests: {ex}"
+            
+            node.executed = True
 
         # Expansion ledger logic
         expanded = []
@@ -315,9 +317,8 @@ class ExecutorServiceImpl(d.ExecutorService):
 
         return d.CallResult(
             created=created, updated=updated, deleted=deleted,
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             expanded=expanded,
             document_edits=document_edits_done,
-            document_edit_errors=[],
             run_tests=run_tests,
-        )
+        ), 0

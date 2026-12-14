@@ -124,19 +124,21 @@ class TestProcessMessageWireContract(unittest.TestCase):
 
     def test_content_alone_returns_trio_with_none_entities(self):
         raw = _envelope(Create(["```python\nx = 1\n```"], path="src/brand_new.py"))
-        domain, prompt, tree = self.service.process_message({"content": raw})
+        domain, prompt, tree, error_count = self.service.process_message({"content": raw})
 
         self.assertIsNone(domain)
         self.assertIsNone(prompt)
+        self.assertEqual(error_count, 0)
         creates = tree.get(Create)
         self.assertEqual(len(creates), 1)
         self.assertEqual(creates[0].path, "src/brand_new.py")
 
     def test_empty_content_returns_empty_tree(self):
-        domain, prompt, tree = self.service.process_message({"content": ""})
+        domain, prompt, tree, error_count = self.service.process_message({"content": ""})
 
         self.assertIsNone(domain)
         self.assertIsNone(prompt)
+        self.assertEqual(error_count, 0)
         self.assertEqual(tree.get(Create), [])
         self.assertEqual(tree.get(Show), [])
         self.assertEqual(tree.get(Delete), [])
@@ -144,10 +146,11 @@ class TestProcessMessageWireContract(unittest.TestCase):
     def test_parse_errors_collected_in_tree_not_raised(self):
         """Malformed markup produces parse errors in the tree, not exceptions."""
         raw = '<tool_calls num_calls="1"><create path="src/foo.py">'
-        domain, prompt, tree = self.service.process_message({"content": raw})
+        domain, prompt, tree, error_count = self.service.process_message({"content": raw})
 
         self.assertIsNone(domain)
         self.assertIsNone(prompt)
+        self.assertEqual(error_count, 0)
         self.assertTrue(len(tree.errs) > 0)
 
     # --- Valid translation: full payload ---
@@ -157,12 +160,13 @@ class TestProcessMessageWireContract(unittest.TestCase):
             Create(["```python\nx = 1\n```"], path="src/foo.py"),
             Show(path="bar.py"),
         )
-        domain, prompt, tree = self.service.process_message(_request(raw, []))
+        domain, prompt, tree, error_count = self.service.process_message(_request(raw, []))
 
         self.assertIsNotNone(domain)
         self.assertIsNotNone(prompt)
         self.assertEqual(domain.name, "d")
         self.assertEqual(prompt.name, "p")
+        self.assertEqual(error_count, 0)
 
         creates = tree.get(Create)
         shows = tree.get(Show)
@@ -178,11 +182,26 @@ class TestProcessMessageWireContract(unittest.TestCase):
             Delete(path="c.py"),
             Show(path="d.py"),
         )
-        domain, prompt, tree = self.service.process_message(_request(raw, []))
+        domain, prompt, tree, error_count = self.service.process_message(_request(raw, []))
 
+        self.assertEqual(error_count, 0)
         self.assertEqual(len(tree.get(Create)), 1)
         self.assertEqual(len(tree.get(Update)), 1)
         self.assertEqual(len(tree.get(Delete)), 1)
         self.assertEqual(len(tree.get(Show)), 1)
         self.assertEqual(tree.get(Delete)[0].path, "c.py")
         self.assertEqual(tree.get(Show)[0].path, "d.py")
+
+    def test_invalid_error_count_coerced_to_zero(self):
+        raw = _envelope(Create(["x = 1"], path="a.py"))
+        req = _request(raw, [])
+        req["error_count"] = "not-an-integer"
+        domain, prompt, tree, error_count = self.service.process_message(req)
+        self.assertEqual(error_count, 0)
+
+    def test_string_error_count_coerced_to_int(self):
+        raw = _envelope(Create(["x = 1"], path="a.py"))
+        req = _request(raw, [])
+        req["error_count"] = "2"
+        domain, prompt, tree, error_count = self.service.process_message(req)
+        self.assertEqual(error_count, 2)

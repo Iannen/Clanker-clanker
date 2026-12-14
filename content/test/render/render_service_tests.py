@@ -66,7 +66,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
     def test_empty_result_returns_none(self):
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
         )
         reply = self.service.generate_harness_reply(res)
         self.assertIsNone(reply)
@@ -74,7 +74,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
     def test_unexecuted_tests_only_returns_none(self):
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             run_tests=[MockRunTestNode(executed=False, output="should not appear")],
         )
         reply = self.service.generate_harness_reply(res)
@@ -85,7 +85,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
 
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             expanded=["src/foo.py"],
         )
         reply = service.generate_harness_reply(res)
@@ -98,7 +98,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
     def test_executed_test_output_included(self):
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             run_tests=[MockRunTestNode(executed=True, output="Tests passed.")],
         )
         reply = self.service.generate_harness_reply(res)
@@ -113,7 +113,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
 
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             expanded=["src/foo.py"],
             run_tests=[MockRunTestNode(executed=True, output="All good")],
         )
@@ -134,7 +134,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
 
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             expanded=["src/missing.py"],
         )
         reply = service.generate_harness_reply(res)
@@ -151,7 +151,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
 
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             expanded=["a.py", "b.py"],
         )
         reply = service.generate_harness_reply(res)
@@ -165,7 +165,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
     def test_multiple_executed_tests_all_included(self):
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             run_tests=[
                 MockRunTestNode(executed=True, output="first"),
                 MockRunTestNode(executed=True, output="second"),
@@ -181,7 +181,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
     def test_mixed_executed_and_unexecuted_tests(self):
         res = d.CallResult(
             created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], parse_errors=[],
+            missing_paths=[], unexpected_paths=[], errors=[],
             run_tests=[
                 MockRunTestNode(executed=True, output="included"),
                 MockRunTestNode(executed=False, output="excluded"),
@@ -193,3 +193,13 @@ class TestGenerateHarnessReply(unittest.TestCase):
         self.assertIn("included", reply)
         self.assertNotIn("excluded", reply)
         self.assertEqual(reply.count("<test_output>"), 1)
+
+    def test_unified_errors_formatted_into_reply(self):
+        res = d.CallResult(
+            created=[], updated=[], deleted=[],
+            missing_paths=[], unexpected_paths=[], errors=["Error one", "Error two"],
+        )
+        reply = self.service.generate_harness_reply(res)
+
+        self.assertIsNotNone(reply)
+        self.assertIn("Execution failed due to the following errors:\nError one\nError two", reply)

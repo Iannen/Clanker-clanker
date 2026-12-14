@@ -72,10 +72,9 @@ class CallResult:
     deleted: list[str]
     missing_paths: list[str]
     unexpected_paths: list[str]
-    parse_errors: list[str]
+    errors: list[str] = field(default_factory=list)
     expanded: list[str] = field(default_factory=list)
     document_edits: list[str] = field(default_factory=list)
-    document_edit_errors: list[str] = field(default_factory=list)
     run_tests: list[Any] = field(default_factory=list)
 
 
@@ -85,12 +84,12 @@ class IngestionService(ABC):
     @abstractmethod
     def initialize_workspace(self) -> BootResult: ...
     @abstractmethod
-    def process_message(self, body: dict) -> tuple[e.Domain | None, e.Prompt | None, Any]: ...
+    def process_message(self, body: dict) -> tuple[e.Domain | None, e.Prompt | None, Any, int]: ...
 
 
 class ExecutorService(ABC):
     @abstractmethod
-    def execute(self, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any) -> CallResult: ...
+    def execute(self, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any, error_count: int) -> tuple[CallResult, int]: ...
 
 
 class PromptService(ABC):

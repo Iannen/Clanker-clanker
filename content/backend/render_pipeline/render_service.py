@@ -37,11 +37,11 @@ class PromptServiceImpl(d.PromptService):
         return d.PromptRenderOutput(text=text, lines=lines, chars=chars)
 
     def generate_harness_reply(self, res: d.CallResult) -> str | None:
-        added = res.expanded
-        if not added and not any(getattr(n, "executed", False) for n in res.run_tests):
-            return None
-
         blocks: list[str] = []
+        if res.errors:
+            blocks.append("Execution failed due to the following errors:\n" + "\n".join(res.errors))
+            
+        added = res.expanded
         for path in added:
             try:
                 body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{path}")
@@ -156,4 +156,4 @@ class PromptServiceImpl(d.PromptService):
 
     @staticmethod
     def _format_full_file(path: str, content: str) -> str:
-        return e.Delims.FULL_FILE_BLOCK.format(path, content)
+        return e.Delims.FULL_FILE_BLOCK.format(path, content, path)

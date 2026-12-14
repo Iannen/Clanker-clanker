@@ -72,7 +72,7 @@ class IngestionServiceImpl(d.IngestionService):
             self.files.copy_file(from_path=from_path, to_path=to_path)
         return self.get_runtime_config()
 
-    def process_message(self, body: dict) -> tuple[e.Domain | None, e.Prompt | None, Any]:
+    def process_message(self, body: dict) -> tuple[e.Domain | None, e.Prompt | None, Any, int]:
         """Wire entry point: owns the flat {content, domain, prompt} contract.
 
         'content' is required; 'domain' and 'prompt' are supplied together or not
@@ -83,6 +83,12 @@ class IngestionServiceImpl(d.IngestionService):
             raise ValueError("Expected a dict")
         if "content" not in body:
             raise ValueError("Missing 'content' key")
+
+        raw_error_count = body.get("error_count", 0)
+        try:
+            error_count = int(raw_error_count)
+        except (ValueError, TypeError):
+            error_count = 0
 
         raw_domain = body.get("domain")
         raw_prompt = body.get("prompt")
@@ -97,7 +103,7 @@ class IngestionServiceImpl(d.IngestionService):
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         tree = mod.ParseResult.from_text(body["content"])
 
-        return domain, prompt, tree
+        return domain, prompt, tree, error_count
 
     def deserialize_domain_prompt(self, data: dict) -> tuple[e.Domain, e.Prompt]:
         if not isinstance(data, dict):
