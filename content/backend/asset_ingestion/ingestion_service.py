@@ -33,22 +33,49 @@ class IngestionServiceImpl(d.IngestionService):
         except IsADirectoryError: return e.Filereq(filereq.name, filereq.value, "")
         except d.NoSuchFile: return d.Missing(filereq.name, filereq.value)
 
-    def get_runtime_config(self) -> d.BootResult:
+    def get_runtime_config(self, base_token: str = e.PathTokens.PUD) -> d.BootResult:
         ec = ErrorCollector()
         clank_classifier = ItemClassifier(ec)
         pud_classifier = ItemClassifier(ec)
 
         for req in [*e.ClankerAssets.templates, *e.ClankerAssets.layouts]: clank_classifier.classify(self._get_file_req(req))
-        for req in [*e.PudAssets.Directories, *e.PudAssets.Files, *e.PudAssets.Documentation]: pud_classifier.classify(self._get_file_req(req))
+        
+        for req in [*e.PudAssets.Directories, *e.PudAssets.Files, *e.PudAssets.Documentation]: 
+            if base_token != e.PathTokens.PUD:
+                path = req.value.replace(e.PathTokens.PUD, base_token)
+                try: 
+                    content = self.files.get_file_contents(path)
+                    r = e.Filereq(req.name, path, content)
+                except IsADirectoryError: r = e.Filereq(req.name, path, "")
+                except d.NoSuchFile: r = d.Missing(req.name, path)
+                pud_classifier.classify(r)
+            else:
+                pud_classifier.classify(self._get_file_req(req))
+
+        def get_cfg(config, is_pud):
+            if is_pud and base_token != e.PathTokens.PUD:
+                path = config.value.replace(e.PathTokens.PUD, base_token)
+                try:
+                    raw_content = self.files.get_file_contents(path)
+                    return e.Config(config.name, path, self.cfg_ingestor.get_as_dict(raw_content))
+                except d.NoSuchFile: return d.Missing(config.name, path)
+                except d.ConfigParseError as ex: return d.Malformed(config.name, path, str(ex))
+            return self._get_config(config)
+            
+        def get_asset_pack(token, roots, is_pud):
+            if is_pud and base_token != e.PathTokens.PUD:
+                try: return e.AssetPack(base_token, self.files.get_dir_manifest(base_token, roots))
+                except d.NoSuchFile: return d.Missing(token, roots)
+            return self._get_asset_pack(token, roots)
 
         assembler = Assembler(
             ec,
-            clank_classifier.classify(self._get_config(e.ClankerAssets.Configs.shared_cfg)),
-            clank_classifier.classify(self._get_config(e.ClankerAssets.Configs.sys_cfg)),
+            clank_classifier.classify(get_cfg(e.ClankerAssets.Configs.shared_cfg, False)),
+            clank_classifier.classify(get_cfg(e.ClankerAssets.Configs.sys_cfg, False)),
             clank_classifier.classify(self._get_asset_pack(e.PathTokens.SHARED, ["content/a_lib"])),
-            pud_classifier.classify(self._get_config(e.PudAssets.Configs.configuration_file)),
-            pud_classifier.classify(self._get_asset_pack(e.PathTokens.PUD, [".clanker"])),
-            pud_classifier.classify(self._get_asset_pack(e.PathTokens.PUD)),
+            pud_classifier.classify(get_cfg(e.PudAssets.Configs.configuration_file, True)),
+            pud_classifier.classify(get_asset_pack(e.PathTokens.PUD, [".clanker"], True)),
+            pud_classifier.classify(get_asset_pack(e.PathTokens.PUD, None, True)),
         )
         clank_classifier.complain()
         pud_result = pud_classifier.evaluate()
@@ -62,6 +89,14 @@ class IngestionServiceImpl(d.IngestionService):
         if pud_result is ClassificationResult.NONE_PRESENT:
             return d.BootResult(type=d.BootResultType.CLANKERIZE, shared_domains=[], pud_domains=[], report=ec)
 
+    def get_projects_boot_map(self) -> dict[str, d.BootResult]:
+        dirs = self.files.get_project_directories()
+        res = {}
+        for dirname in dirs:
+            base_token = f"{e.PathTokens.PROJECTS}/{dirname}"
+            res[dirname] = self.get_runtime_config(base_token)
+        return res
+
     def initialize_workspace(self) -> d.BootResult:
         if self.files.is_cwd_script_dir():
             raise e.CorruptClanker("Clanker repository initialized is beyond scope of app.")
@@ -72,7 +107,7 @@ class IngestionServiceImpl(d.IngestionService):
             self.files.copy_file(from_path=from_path, to_path=to_path)
         return self.get_runtime_config()
 
-    def process_message(self, body: dict) -> tuple[e.Domain | None, e.Prompt | None, Any, int]:
+    def process_message(self, body: dict) -> tuple[str | None, e.Domain | None, e.Prompt | None, Any, int]:
         """Wire entry point: owns the flat {content, domain, prompt} contract.
 
         'content' is required; 'domain' and 'prompt' are supplied together or not
@@ -83,6 +118,8 @@ class IngestionServiceImpl(d.IngestionService):
             raise ValueError("Expected a dict")
         if "content" not in body:
             raise ValueError("Missing 'content' key")
+
+        repo_name = body.get("repo_name")
 
         raw_error_count = body.get("error_count", 0)
         try:
@@ -98,20 +135,22 @@ class IngestionServiceImpl(d.IngestionService):
         domain: e.Domain | None = None
         prompt: e.Prompt | None = None
         if raw_domain is not None and raw_prompt is not None:
-            domain, prompt = self.deserialize_domain_prompt(body)
+            repo_name, domain, prompt = self.deserialize_domain_prompt(body)
 
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         tree = mod.ParseResult.from_text(body["content"])
 
-        return domain, prompt, tree, error_count
+        return repo_name, domain, prompt, tree, error_count
 
-    def deserialize_domain_prompt(self, data: dict) -> tuple[e.Domain, e.Prompt]:
+    def deserialize_domain_prompt(self, data: dict) -> tuple[str | None, e.Domain, e.Prompt]:
         if not isinstance(data, dict):
             raise ValueError("Expected a dict")
         if "domain" not in data:
             raise ValueError("Missing 'domain' key")
         if "prompt" not in data:
             raise ValueError("Missing 'prompt' key")
+
+        repo_name = data.get("repo_name")
 
         ec = ErrorCollector()
         numap = Numap(ec)
@@ -122,4 +161,4 @@ class IngestionServiceImpl(d.IngestionService):
         if domain is None or prompt is None:
             raise ValueError(f"Domain/prompt parse failed: {ec.get_all_complaints()}")
 
-        return domain, prompt
+        return repo_name, domain, prompt

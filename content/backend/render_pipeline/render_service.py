@@ -34,17 +34,17 @@ class PromptServiceImpl(d.PromptService):
     def __post_init__(self) -> None:
         self.shaper: PromptContentShaper = PromptContentShaper()
 
-    def render_from_entities(self, domain: e.Domain, prompt: e.Prompt) -> d.PromptRenderOutput:
+    def render_from_entities(self, repo_name: str, domain: e.Domain, prompt: e.Prompt) -> d.PromptRenderOutput:
         try:
             template = self.files.get_file_contents(e.ClankerAssets.layouts.PROMPT)
         except d.NoSuchFile as ex:
             raise e.CorruptClanker(f"Error loading template for '{prompt.render.template}': {ex}") from ex
 
         resolvers = self._collect_resolvers(domain, prompt)
-        text, lines, chars = self._assemble_render(template, resolvers)
+        text, lines, chars = self._assemble_render(template, resolvers, repo_name)
         return d.PromptRenderOutput(text=text, lines=lines, chars=chars)
 
-    def generate_harness_reply(self, res: d.CallResult) -> str | None:
+    def generate_harness_reply(self, repo_name: str, res: d.CallResult) -> str | None:
         parts: list[str] = []
 
         for err in res.errors:
@@ -76,7 +76,8 @@ class PromptServiceImpl(d.PromptService):
                 case mod.Show():
                     path = node.path.strip()
                     try:
-                        body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{path}")
+                        resolved_path = f"{e.PathTokens.PROJECTS}/{repo_name}/{path}"
+                        body = self.files.get_file_contents(resolved_path)
                         parts.append(e.Delims.FULL_FILE_BLOCK.format(path, body, path))
                     except Exception as ex:
                         parts.append(f"[could not read file: {ex}]")
@@ -124,6 +125,7 @@ class PromptServiceImpl(d.PromptService):
         self,
         template: str,
         resolvers: list[e.Resolver],
+        repo_name: str,
     ) -> tuple[str, int, int]:
         section_pattern = re.compile(r"§([^§]+)§")
         section_names = [m.group(1).strip() for m in section_pattern.finditer(template)]
@@ -143,7 +145,7 @@ class PromptServiceImpl(d.PromptService):
         for section_name, res_list in sections.items():
             header = e.Delims.SECTION_HEADER.format(section_name)
             fragments = [
-                self._dispatch(res)
+                self._dispatch(res, repo_name)
                 for res in res_list
             ]
             section_content = header + "\n\n" + "\n\n".join(fragments)
@@ -152,17 +154,20 @@ class PromptServiceImpl(d.PromptService):
         render = "\n\n\n".join(render_parts) + "\n"
         return render, len(render.splitlines()), len(render)
 
-    def _dispatch(self, res: e.Resolver) -> str:
+    def _dispatch(self, res: e.Resolver, repo_name: str) -> str:
         match res:
             case e.MultiDocResolver():
-                return self._res_multi_doc(res)[res.anchor]
+                return self._res_multi_doc(res, repo_name)[res.anchor]
             case e.RepoContentResolver():
-                return self._res_repo_content(res)[res.anchor]
+                return self._res_repo_content(res, repo_name)[res.anchor]
 
-    def _res_multi_doc(self, resolver: e.MultiDocResolver) -> dict[str, str]:
+    def _res_multi_doc(self, resolver: e.MultiDocResolver, repo_name: str) -> dict[str, str]:
         fragments = []
+        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
         for file_obj in resolver.files.files:
-            raw_content = self.files.get_file_contents(file_obj.path)
+            path = file_obj.path.replace(e.PathTokens.PUD, projects_base, 1)
+            
+            raw_content = self.files.get_file_contents(path)
             content = self.shaper.process(raw_content, file_obj)
             spec = file_obj.truncation_spec
             if spec is None:
@@ -176,19 +181,20 @@ class PromptServiceImpl(d.PromptService):
 
         return {resolver.anchor: "\n\n".join(fragments)}
 
-    def _res_repo_content(self, resolver: e.RepoContentResolver) -> dict[str, str]:
+    def _res_repo_content(self, resolver: e.RepoContentResolver, repo_name: str) -> dict[str, str]:
         blocks: list[str] = []
+        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
 
         for p in resolver.user_selected_files:
             try:
-                content = self.files.get_file_contents(f"{e.PathTokens.PUD}/{p}").rstrip()
+                content = self.files.get_file_contents(f"{projects_base}/{p}").rstrip()
                 blocks.append(self._format_full_file(p, content))
             except UnicodeDecodeError:
                 pass
 
         for p in resolver.meta_files:
             try:
-                content = self.files.get_file_contents(f"{e.PathTokens.PUD}/{p}")
+                content = self.files.get_file_contents(f"{projects_base}/{p}")
                 line_count = len(content.splitlines())
                 blocks.append(
                     e.Delims.SELF_CLOSE_LOC_TMPL.format(verb="file_meta", path=p, loc=line_count)

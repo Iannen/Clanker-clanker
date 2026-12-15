@@ -132,6 +132,7 @@ class Delims:
 class PathTokens:
     PUD = "<PUD>"
     SHARED = "<SHARED>"
+    PROJECTS = "<PROJECTS>"
 
 SHR_CFG_FRAGS = PathTokens.SHARED + "/content/a_lib/shared-assets/config-fragments/"
 SHR_TEMPL = PathTokens.SHARED + "/content/a_lib/templates/"

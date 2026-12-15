@@ -43,6 +43,9 @@ class DiskPort(ABC):
         rel_roots: list[str]
     ) -> set[str]: ...  # raises: InvalidPathToken, NoSuchFile, FileAccessError
 
+    @abstractmethod
+    def get_project_directories(self) -> list[str]: ...  # raises: FileAccessError
+
 
 class ConfigParseError(Exception):pass
 class ConfigParserPort(ABC):

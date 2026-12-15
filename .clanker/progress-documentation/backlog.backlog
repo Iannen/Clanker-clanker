@@ -44,6 +44,7 @@ I. Scratchpad
 
 - tool ideas
   - 'append to' tool: makes migrations much easier on the reviewer
+  - tool to pull fresh state of backlog sections: right now they are provided one-time
 
 - add grep tool:
   - `<grep_tool cmd="short grep example"/>`
@@ -78,21 +79,6 @@ Promptable/persisted backlog items
   - Then files to work on already settled -> get to work implementing
 
 # high value
-- make it so that console logs from frontend load becomes part of test
-- fine a way to include frontent stuff in test output
-
-Test tool call
-  - LLM can call a test command and get the output back as a tool result.
-  - Not detailed yet: what commands, where they run, what comes back.
-
-Add GET /api/repositories and drop the cwd concept
-  - let user select active repo from the frontend on boot.
-
-- dead asset cleanup: delete files not used
-  - clanker work? ingestion work?
-
-- update show tool description to clarify that set is constrained to meta fileset
-  - <show> only resolves paths listed as <file_meta> in the rendered prompt; anything else is silently dropped
 II. Refinements
 2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
 - why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
@@ -116,5 +102,81 @@ II. Refinements
     - run the real parser over repository files; report every file which has non-empty parseresult
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
+
+3. Frontend test coverage via headless browser
+- why: the configured test command exercises only the Python backend; frontend components (rendering, state, interaction) are untested, so UI regressions go undetected until manual observation
+- done when: running the configured test command exercises frontend behavior and surfaces failures in test output; the mechanism is self-contained (headless browser run, no manual steps)
+- scope: in: test command configuration, headless browser harness (Playwright) integrated into the existing test tool, component-level test coverage; out: visual regression, screenshot comparison, performance metrics
+
+4. Repository selection at boot — drop the cwd concept
+- why: the server currently operates on the working directory of the process, requiring the operator to start it from the correct repo directory; this is opaque, error-prone, and makes multi-repo workflows impossible without restarting the server
+- done when: the server starts without scanning anything; a dedicated endpoint discovers repos by scanning the server's parent directory and returns a list of options; the frontend kb bar offers repo selection (clearing domain/prompt selection on change); the selected repo is tracked as frontend state and used to scope all subsequent operations
+- scope: in: repo discovery endpoint (defaulting to parent dir), frontend selection flow in kb bar, backend request scoping to the selected repo; out: repo management (creating/deleting repos), system config overrides for discovery paths
 III. Slated for implementation
 IIII. Implemented
+
+4. Repository selection at boot (Phase 1: Discovery & Mapping)
+  - why: The server currently operates on the process working directory, which is opaque and prevents multi-repo workflows. To support a future selection UI, the backend must first be able to identify and provide a boot result for every potential repository in the workspace.
+  - preamble: This phase introduces repository discovery and multi-repo boot mapping. It does not yet alter the downstream `render-prompt` or `ingest` endpoints, nor does it add the selection UI.
+    [x] 'content/backend/core/core/entities.py': Add `PROJECTS` path token.
+      - Add `PROJECTS = "<PROJECTS>"` to the `PathTokens` class.
+    [x] 'content/backend/core/engine_deps/ports.py': Add directory discovery to `DiskPort`.
+      - Add an abstract method to list the immediate subdirectories of the project directory.
+    [x] 'content/backend/adapters/disk_adapter.py': Implement project discovery and `<PROJECTS>` resolution.
+      - In `__init__`, define `self.project_dir` as the parent of the clanker repo root (e.g., `Path(os.path.realpath(__file__)).parent.parent.parent.parent.parent`).
+      - Implement the new `DiskPort` method to return the names of immediate subdirectories within `self.project_dir`.
+      - Update `_resolve_tokenized_path` to recognize `PathTokens.PROJECTS` and resolve paths starting with it relative to `self.project_dir`.
+    [x] 'content/backend/asset_ingestion/ingestion_service.py': Map boot results across all repos.
+      - Implement a new method (e.g., `get_projects_boot_map()`) that retrieves all project directory names via the `DiskPort`.
+      - Iterate through each directory name and execute the boot logic for it, constructing paths using `PathTokens.PROJECTS` combined with the directory name (e.g., `<PROJECTS>/<dirname>/...`) instead of relying on `<PUD>`.
+      - Return a dictionary mapping each directory name to its corresponding `BootResult`. No validity filtering should be applied; every directory is assumed to be a repo.
+    [x] 'content/backend/controller.py': Update boot route to return the map.
+      - Change the `/api/boot` handler to call the new ingestion service method and return the `{<dir_name>: asdict(BootResult)}` dictionary.
+    [x] 'content/web-ui/frontend/clanker-app.js': Extract active repo from the new boot map.
+      - In the `setup()` method, receive the new boot map object from `/api/boot`.
+      - Explicitly extract the value for the key `'Clanker-clanker'` (or equivalent directory name) to maintain identical current behavior, discarding the rest of the entries.
+
+5. Repository selection at boot (Phase 2: Interactive Selection & Context Routing)
+  - why: Phase 1 successfully mapped repositories to the frontend, but the UI was hardcoded to select 'Clanker-clanker' and the backend execution was still hardcoded to `<PUD>`. This phase exposes the selection to the user and correctly routes all execution and rendering to the selected repository.
+  - preamble: Introduces the 3-row keyboard layout (Projects, Domains, Prompts), reactive preview/selected state for repositories, and the routing mechanism where the frontend sends the `repo_name` and the backend replaces `<PUD>` with `<PROJECTS>/{repo_name}` to route all I/O. Ingestion service is responsible for extracting `repo_name` from the request payload.
+    [x] 'content/web-ui/frontend/keyboard-bar.js': Implement 3-row selection state and UI.
+      - Update key arrays: `projectKeys` (1-0), `domainKeys` (capped at 6, e.g., 'q' through 'y'), `promptKeys` (asdf).
+      - Add `setProjects(bootMap)` to receive the multi-repo map from the app.
+      - Implement reactive state for `previewRepo`, `previewDomains` (flattened from shared/pud), and `previewPrompt`.
+      - Implement selection logic: pressing a repo key clears preview domain/prompt; pressing a domain key clears preview prompt.
+      - On `Enter`, commit preview state to `selected` state if all three are present, then dispatch `prompt-selected`.
+      - Update `#selectionLabel` to accept and display `repo` as the first argument.
+    [x] 'content/web-ui/frontend/clanker-app.js': Delegate project setup to keyboard bar.
+      - Remove the hardcoded extraction of `'Clanker-clanker'`.
+      - Pass the entire `bootMap` to `this.keyboardBar.setProjects(bootMap)`.
+    [x] 'content/web-ui/frontend/api-client.js': Include `repo_name` in API requests.
+      - Update `renderPrompt` and `ingestFileChanges` to accept and send `repo_name` in their JSON payloads.
+    [x] 'content/backend/asset_ingestion/ingestion_service.py': Extract `repo_name` from payloads.
+      - Update `deserialize_domain_prompt` to extract `repo_name` and return it alongside domain/prompt.
+      - Update `process_message` to extract `repo_name` and return it alongside domain/prompt/tree/error_count.
+    [x] 'content/backend/controller.py': Forward `repo_name` from ingestion service.
+      - In `render_prompt` and `ingest` routes, receive `repo_name` from the ingestion service tuple unpacking and pass it to `render_from_entities`, `execute`, and `generate_harness_reply`.
+    [x] 'content/backend/render_pipeline/render_service.py': Route reads to the selected repo.
+      - Update `render_from_entities` and `generate_harness_reply` to accept `repo_name`.
+      - In `_res_multi_doc` and `_res_repo_content`, replace `<PUD>` with `<PROJECTS>/{repo_name}` when resolving file paths (ensuring shared assets are unaffected).
+      - In `generate_harness_reply`, replace `<PUD>` with `<PROJECTS>/{repo_name}` for `<show>` tool reads.
+    [x] 'content/backend/executor/executor_service.py': Route writes and tool calls to the selected repo.
+      - Update `execute` to accept `repo_name`.
+      - Update `_prefix_path` to accept `repo_name`, replacing any `<PUD>` tokens and prefixing un-tokend paths with `<PROJECTS>/{repo_name}/`.
+      - Update `_get_config` to replace `<PUD>` with `<PROJECTS>/{repo_name}` when reading the configuration file.
+      - Ensure document edit operations correctly replace `<PUD>` with `<PROJECTS>/{repo_name}` for `file_obj.path` so edits target the active repo.
+
+6. Realign test suite with Phase 1 & 2 Repository Selection routing
+  - why: The recent implementation of repository selection at boot changed core service signatures, return shapes, and added a new abstract method to `DiskPort`. The test suite was not updated to match, causing integration tests to crash.
+  - preamble: Realigned the integration test suite with the new multi-repo routing and execution context introduced in Phase 1 and Phase 2.
+    [x] 'content/test/ingestion/code_ingestion_service_tests.py': Update stub and process_message assertions.
+      - Add `get_project_directories() -> list[str]` to `StubDiskPort` (returning an empty list).
+      - Update `process_message` test assertions to unpack the new 5-tuple return signature `(repo_name, domain, prompt, tree, error_count)`.
+    [x] 'content/test/ingestion/executor_service_tests.py': Update stub, execute calls, and mock keys.
+      - Add `get_project_directories() -> list[str]` to `StubDiskPort`.
+      - Update all `service.execute(...)` calls to pass `repo_name` (or `None`) as the first argument.
+      - Update mock dictionary keys (e.g., `"<PUD>/src/foo.py"`) to match the newly resolved paths (`<PROJECTS>/<repo_name>`).
+    [x] 'content/test/render/render_service_tests.py': Update stub, generate_harness_reply calls, and mock keys.
+      - Add `get_project_directories() -> list[str]` to `StubDiskPort`.
+      - Update all `service.generate_harness_reply(...)` calls to pass `repo_name` as the first argument.
+      - Align mock dictionary keys to match the resolved `<PROJECTS>/<repo_name>` path structure.

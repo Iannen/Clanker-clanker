@@ -23,12 +23,13 @@ class ExecutorServiceImpl(d.ExecutorService):
         except Exception:
             return None
 
-    def _get_config(self, config: StrEnum) -> e.Config | d.Missing | d.Malformed:
+    def _get_config(self, config: StrEnum, repo_name: str) -> e.Config | d.Missing | d.Malformed:
         try:
-            raw_content = self.files.get_file_contents(config.value)
-            return e.Config(config.name, config.value, self.cfg_ingestor.get_as_dict(raw_content))
-        except d.NoSuchFile: return d.Missing(config.name, config.value)
-        except d.ConfigParseError as ex: return d.Malformed(config.name, config.value, str(ex))
+            val = config.value.replace(e.PathTokens.PUD, f"{e.PathTokens.PROJECTS}/{repo_name}", 1)
+            raw_content = self.files.get_file_contents(val)
+            return e.Config(config.name, val, self.cfg_ingestor.get_as_dict(raw_content))
+        except d.NoSuchFile: return d.Missing(config.name, val)
+        except d.ConfigParseError as ex: return d.Malformed(config.name, val, str(ex))
 
     def _collect_resolvers(self, domain: e.Domain | None, prompt: e.Prompt | None) -> list[e.Resolver]:
         if prompt is None:
@@ -47,10 +48,13 @@ class ExecutorServiceImpl(d.ExecutorService):
         return catalogue
 
     @staticmethod
-    def _prefix_path(path: str) -> str:
-        if path.startswith(e.PathTokens.PUD) or path.startswith(e.PathTokens.SHARED):
+    def _prefix_path(path: str, repo_name: str) -> str:
+        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
+        if path.startswith(e.PathTokens.PUD):
+            return path.replace(e.PathTokens.PUD, projects_base, 1)
+        if path.startswith(e.PathTokens.SHARED):
             return path
-        return f"{e.PathTokens.PUD}/{path}"
+        return f"{projects_base}/{path}"
 
     @staticmethod
     def _regions_intersect(a: tuple[int, int], b: tuple[int, int]) -> bool:
@@ -116,7 +120,7 @@ class ExecutorServiceImpl(d.ExecutorService):
             )
         return None, sectioned[0]
 
-    def handle_path_tcs(self, path_tcs: list[Any], catalogue: set[str], ledger: dict[str, str], valids: list[Any], no_ops: list[Any], errs: list[Any]) -> None:
+    def handle_path_tcs(self, path_tcs: list[Any], catalogue: set[str], ledger: dict[str, str], valids: list[Any], no_ops: list[Any], errs: list[Any], repo_name: str) -> None:
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         seen_shows: set[str] = set()
 
@@ -126,7 +130,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 errs.append(mod.PathNotInMetaError(node))
                 continue
 
-            tokenized = self._prefix_path(path)
+            tokenized = self._prefix_path(path, repo_name)
             fp = self._get_fingerprint(tokenized)
 
             match node:
@@ -156,7 +160,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                         seen_shows.add(path)
                         valids.append(node)
 
-    def execute(self, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any, error_count: int) -> tuple[d.CallResult, int]:
+    def execute(self, repo_name: str, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any, error_count: int) -> tuple[d.CallResult, int]:
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         
         path_tcs = [*tree.get(mod.Create), *tree.get(mod.Show), *tree.get(mod.Update), *tree.get(mod.Delete)]
@@ -174,7 +178,7 @@ class ExecutorServiceImpl(d.ExecutorService):
         catalogue = self._meta_catalogue(domain, prompt)
         ledger = prompt.read_ledger if prompt is not None else {}
         
-        self.handle_path_tcs(path_tcs, catalogue, ledger, valids, no_ops, errs)
+        self.handle_path_tcs(path_tcs, catalogue, ledger, valids, no_ops, errs, repo_name)
 
         valids.extend(run_tests)
 
@@ -184,6 +188,9 @@ class ExecutorServiceImpl(d.ExecutorService):
         groups: dict[str, list[tuple[Any, str, str, tuple[int, int]]]] = {}
 
         doc_edit_params = [(n, "doc_edit", None) for n in doc_edits] + [(n, "section_edit", n.section_header.strip()) for n in section_edits]
+        
+        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
+
         for node, tool_name, section in doc_edit_params:
             name = node.doc_name.strip()
             err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
@@ -191,13 +198,14 @@ class ExecutorServiceImpl(d.ExecutorService):
                 document_edit_errors.append(err)
                 errored_nodes.add(id(node))
                 continue
+            target_path = file_obj.path.replace(e.PathTokens.PUD, projects_base, 1)
             try:
-                raw = self.files.get_file_contents(file_obj.path)
+                raw = self.files.get_file_contents(target_path)
             except Exception as ex:
                 document_edit_errors.append(f"cannot read file: {ex}")
                 errored_nodes.add(id(node))
                 continue
-            raws[file_obj.path] = raw
+            raws[target_path] = raw
 
             if file_obj.truncation_spec is None:
                 region = (0, len(raw))
@@ -209,7 +217,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                     errored_nodes.add(id(node))
                     continue
 
-            groups.setdefault(file_obj.path, []).append((node, name, tool_name, region))
+            groups.setdefault(target_path, []).append((node, name, tool_name, region))
 
         for path, edits in groups.items():
             for i in range(len(edits)):
@@ -248,7 +256,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 no_ops=no_ops
             ), error_count + 1
 
-        cfg_res = self._get_config(e.PudAssets.Configs.configuration_file)
+        cfg_res = self._get_config(e.PudAssets.Configs.configuration_file, repo_name)
         test_cmd = ""
         if isinstance(cfg_res, e.Config):
             test_cmd = cfg_res.data.get("system", {}).get("test_command", "")
@@ -261,7 +269,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 case mod.Create():
                     path = node.path.strip()
                     content = node.to_persist()
-                    tokenized = self._prefix_path(path)
+                    tokenized = self._prefix_path(path, repo_name)
                     try:
                         self.files.write_file(tokenized, content)
                     except Exception as ex:
@@ -269,21 +277,21 @@ class ExecutorServiceImpl(d.ExecutorService):
                 case mod.Update():
                     path = node.path.strip()
                     content = node.to_persist()
-                    tokenized = self._prefix_path(path)
+                    tokenized = self._prefix_path(path, repo_name)
                     try:
                         self.files.write_file(tokenized, content)
                     except Exception as ex:
                         raise RuntimeError(f"Update failed for {path}: {ex}") from ex
                 case mod.Delete():
                     path = node.path.strip()
-                    tokenized = self._prefix_path(path)
+                    tokenized = self._prefix_path(path, repo_name)
                     try:
                         self.files.delete_file(tokenized)
                     except Exception as ex:
                         raise RuntimeError(f"Delete failed for {path}: {ex}") from ex
                 case mod.Show():
                     path = node.path.strip()
-                    tokenized = self._prefix_path(path)
+                    tokenized = self._prefix_path(path, repo_name)
                     fp = self._get_fingerprint(tokenized)
                     if prompt is not None:
                         prompt.read_ledger[path] = fp
@@ -316,14 +324,15 @@ class ExecutorServiceImpl(d.ExecutorService):
                 
             name = node.doc_name.strip()
             err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
-            raw = raws[file_obj.path]
+            target_path = file_obj.path.replace(e.PathTokens.PUD, projects_base, 1)
+            raw = raws[target_path]
             
             if file_obj.truncation_spec is None:
                 region = (0, len(raw))
             else:
                 region = self.shaper.section_offsets(raw, file_obj.truncation_spec)
             
-            groups_exec.setdefault(file_obj.path, []).append((node, name, tool_name, region))
+            groups_exec.setdefault(target_path, []).append((node, name, tool_name, region))
 
         for path, edits in groups_exec.items():
             temp = raws[path]
@@ -346,4 +355,3 @@ class ExecutorServiceImpl(d.ExecutorService):
             no_ops=no_ops,
             run_tests=run_tests
         ), error_count
-        #fingerprint fudger2

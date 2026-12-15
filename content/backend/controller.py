@@ -58,8 +58,8 @@ class ClankController:
 
     @GET("/api/boot")
     def boot(self, params: dict) -> tuple[int, str, str | dict]:
-        result = self.ingestion.get_runtime_config()
-        return (200, "application/json", asdict(result))
+        result = self.ingestion.get_projects_boot_map()
+        return (200, "application/json", {dirname: asdict(boot_res) for dirname, boot_res in result.items()})
 
     @POST("/api/clankerize")
     def clankerize(self, body: dict, path: str) -> tuple[int, str, dict]:
@@ -69,14 +69,14 @@ class ClankController:
     @POST("/api/render-prompt")
     def render_prompt(self, body: dict, path: str) -> tuple[int, str, dict | str]:
         try:
-            domain, prompt = self.ingestion.deserialize_domain_prompt(body)
+            repo_name, domain, prompt = self.ingestion.deserialize_domain_prompt(body)
         except ValueError as ex:
             return (400, "text/plain", str(ex))
         except Exception as ex:
             return (500, "text/plain", str(ex))
 
         try:
-            result = self.prompt_service.render_from_entities(domain, prompt)
+            result = self.prompt_service.render_from_entities(repo_name, domain, prompt)
             return (200, "application/json", asdict(result))
         except Exception as ex:
             return (500, "text/plain", str(ex))
@@ -84,9 +84,9 @@ class ClankController:
     @POST("/api/ingest")
     def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
         try:
-            domain, prompt, tree, error_count = self.ingestion.process_message(body)
-            call_result, updated_error_count = self.executor.execute(domain, prompt, tree, error_count)
-            harness_reply = self.prompt_service.generate_harness_reply(call_result)
+            repo_name, domain, prompt, tree, error_count = self.ingestion.process_message(body)
+            call_result, updated_error_count = self.executor.execute(repo_name, domain, prompt, tree, error_count)
+            harness_reply = self.prompt_service.generate_harness_reply(repo_name, call_result)
             
         except Exception as ex:
             return (500, "text/plain", f"Ingest failed: {ex}")
@@ -95,6 +95,7 @@ class ClankController:
         return (200, "application/json", {
             "harness_reply": harness_reply,
             "error_count": updated_error_count,
+            "repo_name": repo_name,
             "domain": asdict(domain) if domain is not None else None,
             "prompt": asdict(prompt) if prompt is not None else None,
         })
