@@ -67,14 +67,9 @@ class BootResult:
 
 @dataclass
 class CallResult:
-    created: list[str]
-    updated: list[str]
-    deleted: list[str]
-    missing_paths: list[str]
-    unexpected_paths: list[str]
-    errors: list[str] = field(default_factory=list)
-    expanded: list[str] = field(default_factory=list)
-    document_edits: list[str] = field(default_factory=list)
+    errors: list[tuple[Any, str]] = field(default_factory=list)
+    valids: list[Any] = field(default_factory=list)
+    no_ops: list[Any] = field(default_factory=list)
     run_tests: list[Any] = field(default_factory=list)
 
 

@@ -1,8 +1,12 @@
 import unittest
 
+from importlib import import_module
+
 from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.render_pipeline.render_service import PromptServiceImpl
+
+_parser = import_module("backend.asset_ingestion.assistant_message_parser")
 
 
 # ── stubs ──────────────────────────────────────────────────────────────
@@ -44,15 +48,10 @@ def _service(contents: dict[str, str] | None = None) -> PromptServiceImpl:
     return PromptServiceImpl(files=StubDiskPort(contents))
 
 
-# ── helpers ────────────────────────────────────────────────────────────
-
-
-class MockRunTestNode:
-    """Stand-in for a RunTests parser node with executed/test_output attrs."""
-
-    def __init__(self, executed: bool = True, output: str = ""):
-        self.executed = executed
-        self.test_output = output
+def _mock_run_tests(output: str):
+    node = _parser.RunTests.__new__(_parser.RunTests)
+    node.test_output = output
+    return node
 
 
 # ── tests ──────────────────────────────────────────────────────────────
@@ -64,42 +63,40 @@ class TestGenerateHarnessReply(unittest.TestCase):
         self.service = _service()
 
     def test_empty_result_returns_none(self):
-        res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-        )
+        res = d.CallResult()
         reply = self.service.generate_harness_reply(res)
         self.assertIsNone(reply)
 
-    def test_unexecuted_tests_only_returns_none(self):
+    def test_errors_formatted_correctly(self):
+        show_node = _parser.Show(path="src/foo.py")
+        doc_node = _parser.DocEdit(["content"], doc_name="my_doc")
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-            run_tests=[MockRunTestNode(executed=False, output="should not appear")],
+            errors=[
+                (show_node, "Error one"),
+                (doc_node, "Error two")
+            ]
         )
         reply = self.service.generate_harness_reply(res)
-        self.assertIsNone(reply)
+
+        self.assertIsNotNone(reply)
+        self.assertEqual(reply, "show 'src/foo.py': Error one\n\ndoc_edit 'my_doc': Error two")
 
     def test_expanded_paths_formatted_correctly(self):
         service = _service({"<PUD>/src/foo.py": "x = 1"})
 
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-            expanded=["src/foo.py"],
+            valids=[_parser.Show(path="src/foo.py")]
         )
         reply = service.generate_harness_reply(res)
 
         self.assertIsNotNone(reply)
         self.assertIn('<file path="src/foo.py">', reply)
         self.assertIn("x = 1", reply)
-        self.assertIn("</file path=\"src/foo.py\">", reply)
+        self.assertIn('</file path="src/foo.py">', reply)
 
     def test_executed_test_output_included(self):
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-            run_tests=[MockRunTestNode(executed=True, output="Tests passed.")],
+            valids=[_mock_run_tests("Tests passed.")]
         )
         reply = self.service.generate_harness_reply(res)
 
@@ -112,10 +109,10 @@ class TestGenerateHarnessReply(unittest.TestCase):
         service = _service({"<PUD>/src/foo.py": "x = 1"})
 
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-            expanded=["src/foo.py"],
-            run_tests=[MockRunTestNode(executed=True, output="All good")],
+            valids=[
+                _parser.Show(path="src/foo.py"),
+                _mock_run_tests("All good")
+            ]
         )
         reply = service.generate_harness_reply(res)
 
@@ -133,14 +130,11 @@ class TestGenerateHarnessReply(unittest.TestCase):
         service = _service()  # no files on disk
 
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-            expanded=["src/missing.py"],
+            valids=[_parser.Show(path="src/missing.py")]
         )
         reply = service.generate_harness_reply(res)
 
         self.assertIsNotNone(reply)
-        self.assertIn("<file path=\"src/missing.py\">", reply)
         self.assertIn("[could not read file:", reply)
 
     def test_multiple_expanded_paths_all_formatted(self):
@@ -150,9 +144,10 @@ class TestGenerateHarnessReply(unittest.TestCase):
         })
 
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-            expanded=["a.py", "b.py"],
+            valids=[
+                _parser.Show(path="a.py"),
+                _parser.Show(path="b.py")
+            ]
         )
         reply = service.generate_harness_reply(res)
 
@@ -164,12 +159,10 @@ class TestGenerateHarnessReply(unittest.TestCase):
 
     def test_multiple_executed_tests_all_included(self):
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-            run_tests=[
-                MockRunTestNode(executed=True, output="first"),
-                MockRunTestNode(executed=True, output="second"),
-            ],
+            valids=[
+                _mock_run_tests("first"),
+                _mock_run_tests("second")
+            ]
         )
         reply = self.service.generate_harness_reply(res)
 
@@ -178,28 +171,30 @@ class TestGenerateHarnessReply(unittest.TestCase):
         self.assertIn("second", reply)
         self.assertEqual(reply.count("<test_output>"), 2)
 
-    def test_mixed_executed_and_unexecuted_tests(self):
+    def test_no_ops_formatted_correctly(self):
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=[],
-            run_tests=[
-                MockRunTestNode(executed=True, output="included"),
-                MockRunTestNode(executed=False, output="excluded"),
-            ],
+            no_ops=[_parser.Show(path="src/foo.py")]
         )
         reply = self.service.generate_harness_reply(res)
-
         self.assertIsNotNone(reply)
-        self.assertIn("included", reply)
-        self.assertNotIn("excluded", reply)
-        self.assertEqual(reply.count("<test_output>"), 1)
+        self.assertEqual(reply, "show 'src/foo.py': file unchanged, no new content provided.")
 
-    def test_unified_errors_formatted_into_reply(self):
+    def test_mutations_formatted_correctly(self):
         res = d.CallResult(
-            created=[], updated=[], deleted=[],
-            missing_paths=[], unexpected_paths=[], errors=["Error one", "Error two"],
+            valids=[
+                _parser.Create(["c"], path="c.py"),
+                _parser.Update(["u"], path="u.py"),
+                _parser.Delete(path="d.py"),
+                _parser.DocEdit(["de"], doc_name="doc"),
+                _parser.SectionEdit(["se"], doc_name="doc", section_header="sec"),
+            ]
         )
         reply = self.service.generate_harness_reply(res)
-
-        self.assertIsNotNone(reply)
-        self.assertIn("Execution failed due to the following errors:\nError one\nError two", reply)
+        expected = (
+            "create 'c.py': file successfully created.\n\n"
+            "update 'u.py': file successfully updated.\n\n"
+            "delete 'd.py': file successfully deleted.\n\n"
+            "doc_edit 'doc': document successfully edited.\n\n"
+            "section_edit 'doc' (section 'sec'): section successfully edited."
+        )
+        self.assertEqual(reply, expected)

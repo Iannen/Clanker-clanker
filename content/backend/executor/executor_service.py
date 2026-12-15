@@ -1,3 +1,4 @@
+import hashlib
 import subprocess
 from importlib import import_module
 
@@ -14,6 +15,13 @@ class ExecutorServiceImpl(d.ExecutorService):
 
     def __post_init__(self):
         self.shaper = PromptContentShaper()
+
+    def _get_fingerprint(self, path: str) -> str | None:
+        try:
+            content = self.files.get_file_contents(path)
+            return hashlib.sha256(content.encode('utf-8')).hexdigest()
+        except Exception:
+            return None
 
     def _get_config(self, config: StrEnum) -> e.Config | d.Missing | d.Malformed:
         try:
@@ -111,81 +119,97 @@ class ExecutorServiceImpl(d.ExecutorService):
     def execute(self, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any, error_count: int) -> tuple[d.CallResult, int]:
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         
-        shows = [node.path.strip() for node in tree.get(mod.Show)]
-        creates = [(node.path.strip(), node.to_persist()) for node in tree.get(mod.Create)]
-        updates = [(node.path.strip(), node.to_persist()) for node in tree.get(mod.Update)]
-        deletes = [node.path.strip() for node in tree.get(mod.Delete)]
+        all_nodes = []
+        def collect(node):
+            if isinstance(node, mod.ToolCalls):
+                for child in node.children:
+                    collect(child)
+            elif isinstance(node, (mod.Show, mod.Create, mod.Update, mod.Delete, mod.DocEdit, mod.SectionEdit, mod.RunTests)):
+                all_nodes.append(node)
+        for child in tree.children:
+            collect(child)
+
+        valids: list[Any] = []
+        no_ops: list[Any] = []
+        errs: list[tuple[Any, str]] = []
+
+        for err in tree.errs:
+            errs.append((None, str(err)))
+
+        catalogue = self._meta_catalogue(domain, prompt)
+        ledger = prompt.read_ledger if prompt is not None else {}
         
-        run_tests = tree.get(mod.RunTests)
-        
-        cfg_res = self._get_config(e.PudAssets.Configs.configuration_file)
-        test_cmd = ""
-        if isinstance(cfg_res, e.Config):
-            test_cmd = cfg_res.data.get("system", {}).get("test_command", "")
+        seen_shows: set[str] = set()
+
+        for node in all_nodes:
+            if isinstance(node, mod.Show):
+                path = node.path.strip()
+                if path not in catalogue:
+                    errs.append((node, "path not in permitted meta set"))
+                    continue
+                
+                tokenized = self._prefix_path(path)
+                fp = self._get_fingerprint(tokenized)
+                if fp is None:
+                    errs.append((node, "missing on disk"))
+                    continue
+                    
+                if ledger.get(path) == fp:
+                    no_ops.append(node)
+                    continue
+                    
+                if path in seen_shows:
+                    no_ops.append(node)
+                    continue
+                    
+                seen_shows.add(path)
+                valids.append(node)
             
-        for node in run_tests:
-            node.test_cmd = test_cmd
+            elif isinstance(node, mod.Create):
+                path = node.path.strip()
+                tokenized = self._prefix_path(path)
+                if self._get_fingerprint(tokenized) is not None:
+                    errs.append((node, "path already exists (create target)"))
+                else:
+                    valids.append(node)
+                    
+            elif isinstance(node, mod.Update):
+                path = node.path.strip()
+                tokenized = self._prefix_path(path)
+                if self._get_fingerprint(tokenized) is None:
+                    errs.append((node, "path does not exist"))
+                else:
+                    valids.append(node)
+                    
+            elif isinstance(node, mod.Delete):
+                path = node.path.strip()
+                tokenized = self._prefix_path(path)
+                if self._get_fingerprint(tokenized) is None:
+                    errs.append((node, "path does not exist"))
+                else:
+                    valids.append(node)
+                    
+            elif isinstance(node, mod.RunTests):
+                valids.append(node)
 
-        doc_edits: list[tuple[str, str | None, str]] = []
-        for node in tree.get(mod.DocEdit):
-            doc_edits.append((node.doc_name.strip(), None, node.to_persist()))
-        for node in tree.get(mod.SectionEdit):
-            doc_edits.append((node.doc_name.strip(), node.section_header.strip(), node.to_persist()))
-
-        errors: list[str] = []
-
-        # Pre-flight: reject on parse errors
-        if tree.errs:
-            errors.extend([str(err) for err in tree.errs])
-
-        # Pre-flight: create paths must NOT exist
-        unexpected_paths: list[str] = []
-        for path, _ in creates:
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.get_file_contents(tokenized)
-                unexpected_paths.append(path)
-            except d.NoSuchFile:
-                pass
-
-        # Pre-flight: update paths must exist
-        missing_paths: list[str] = []
-        for path, _ in updates:
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.get_file_contents(tokenized)
-            except d.NoSuchFile:
-                missing_paths.append(path)
-
-        # Pre-flight: delete paths must exist
-        for path in deletes:
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.get_file_contents(tokenized)
-            except d.NoSuchFile:
-                missing_paths.append(path)
-
-        if missing_paths:
-            errors.extend([f"Path does not exist: {p}" for p in missing_paths])
-        if unexpected_paths:
-            errors.extend([f"Path already exists (create target): {p}" for p in unexpected_paths])
-
-        # Pre-flight: document_edit work orders — resolve targets, then compute
-        # every region against the original content (phase 1: validation only).
-        document_edit_errors: list[str] = []
+        doc_edit_nodes = [n for n in all_nodes if isinstance(n, (mod.DocEdit, mod.SectionEdit))]
+        document_edit_errors: list[tuple[Any, str]] = []
         raws: dict[str, str] = {}
-        groups: dict[str, list[tuple[str, str, tuple[int, int], str]]] = {}
+        groups: dict[str, list[tuple[Any, str, str, tuple[int, int]]]] = {}
 
-        for name, section, content in doc_edits:
-            tool_name = "doc_edit" if section is None else "section_edit"
+        for node in doc_edit_nodes:
+            tool_name = "doc_edit" if isinstance(node, mod.DocEdit) else "section_edit"
+            name = node.doc_name.strip()
+            section = node.section_header.strip() if isinstance(node, mod.SectionEdit) else None
+            
             err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
             if err is not None:
-                document_edit_errors.append(err)
+                document_edit_errors.append((node, err))
                 continue
             try:
                 raw = self.files.get_file_contents(file_obj.path)
             except Exception as ex:
-                document_edit_errors.append(f"{tool_name} '{name}': cannot read file: {ex}")
+                document_edit_errors.append((node, f"cannot read file: {ex}"))
                 continue
             raws[file_obj.path] = raw
 
@@ -195,115 +219,129 @@ class ExecutorServiceImpl(d.ExecutorService):
                 try:
                     region = self.shaper.section_offsets(raw, file_obj.truncation_spec)
                 except SectionGeometryError as ex:
-                    document_edit_errors.append(f"{tool_name} '{name}': {ex}")
+                    document_edit_errors.append((node, str(ex)))
                     continue
 
-            groups.setdefault(file_obj.path, []).append((name, tool_name, region, content))
+            groups.setdefault(file_obj.path, []).append((node, name, tool_name, region))
 
-        # Phase 1: no two regions on one file may touch. Carried offsets make
-        # intra-file ordering irrelevant, so overlap is rejected rather than detected later.
         for path, edits in groups.items():
             for i in range(len(edits)):
                 for j in range(i + 1, len(edits)):
-                    name_a, tool_a, region_a, _ = edits[i]
-                    name_b, tool_b, region_b, _ = edits[j]
+                    node_a, name_a, tool_a, region_a = edits[i]
+                    node_b, name_b, tool_b, region_b = edits[j]
                     if self._regions_intersect(region_a, region_b):
                         document_edit_errors.append(
-                            f"{tool_a} '{name_a}' and {tool_b} '{name_b}' overlap on '{path}': "
-                            f"edits to one document must not touch the same region"
+                            (node_b, 
+                             f"overlaps with {tool_a} '{name_a}' on '{path}': edits to one document must not touch the same region")
                         )
+                        
+        errored_nodes = set(map(id, [e[0] for e in document_edit_errors]))
+        for node in doc_edit_nodes:
+            if id(node) not in errored_nodes:
+                valids.append(node)
+        errs.extend(document_edit_errors)
 
-        errors.extend(document_edit_errors)
-
-        if errors:
+        if errs:
             return d.CallResult(
-                created=[], updated=[], deleted=[],
-                missing_paths=missing_paths,
-                unexpected_paths=unexpected_paths,
-                errors=errors,
-                run_tests=run_tests,
+                errors=errs,
+                valids=[],
+                no_ops=[],
             ), error_count + 1
 
+        if all_nodes and not valids:
+            return d.CallResult(
+                errors=[],
+                valids=[],
+                no_ops=no_ops
+            ), error_count + 1
+
+        cfg_res = self._get_config(e.PudAssets.Configs.configuration_file)
+        test_cmd = ""
+        if isinstance(cfg_res, e.Config):
+            test_cmd = cfg_res.data.get("system", {}).get("test_command", "")
+            
+        run_tests = tree.get(mod.RunTests)
         for node in run_tests:
-            if not node.test_cmd:
-                node.executed = True
-                node.test_output = "No test command configured."
-                continue
-            
-            try:
-                process = subprocess.run(
-                    node.test_cmd,
-                    shell=True,
-                    capture_output=True,
-                    text=True
-                )
-                output = process.stdout
-                if process.stderr:
-                    output += ("\n" if output else "") + process.stderr
-                node.test_output = output
-            except Exception as ex:
-                node.test_output = f"Failed to run tests: {ex}"
-            
-            node.executed = True
+            node.test_cmd = test_cmd
 
-        # Expansion ledger logic
-        expanded = []
-        if prompt is not None:
-            catalogue = self._meta_catalogue(domain, prompt)
-            ledger = prompt.expanded_paths
-            seen: set[str] = set()
-            added: list[str] = []
+        for node in valids:
+            if isinstance(node, mod.Create):
+                path = node.path.strip()
+                content = node.to_persist()
+                tokenized = self._prefix_path(path)
+                try:
+                    self.files.write_file(tokenized, content)
+                except Exception as ex:
+                    raise RuntimeError(f"Write failed for {path}: {ex}") from ex
+                    
+            elif isinstance(node, mod.Update):
+                path = node.path.strip()
+                content = node.to_persist()
+                tokenized = self._prefix_path(path)
+                try:
+                    self.files.write_file(tokenized, content)
+                except Exception as ex:
+                    raise RuntimeError(f"Update failed for {path}: {ex}") from ex
+                    
+            elif isinstance(node, mod.Delete):
+                path = node.path.strip()
+                tokenized = self._prefix_path(path)
+                try:
+                    self.files.delete_file(tokenized)
+                except Exception as ex:
+                    raise RuntimeError(f"Delete failed for {path}: {ex}") from ex
+                    
+            elif isinstance(node, mod.Show):
+                path = node.path.strip()
+                tokenized = self._prefix_path(path)
+                fp = self._get_fingerprint(tokenized)
+                if prompt is not None:
+                    prompt.read_ledger[path] = fp
 
-            for path in shows:
-                if path in seen:
+            elif isinstance(node, mod.RunTests):
+                if not node.test_cmd:
+                    node.executed = True
+                    node.test_output = "No test command configured."
                     continue
-                seen.add(path)
+                
+                try:
+                    process = subprocess.run(
+                        node.test_cmd,
+                        shell=True,
+                        capture_output=True,
+                        text=True
+                    )
+                    output = process.stdout
+                    if process.stderr:
+                        output += ("\n" if output else "") + process.stderr
+                    node.test_output = output
+                except Exception as ex:
+                    node.test_output = f"Failed to run tests: {ex}"
+                
+                node.executed = True
 
-                in_catalogue = path in catalogue
-                in_ledger = path in ledger
+        groups_exec: dict[str, list[tuple[Any, str, str, tuple[int, int]]]] = {}
+        for node in valids:
+            if isinstance(node, (mod.DocEdit, mod.SectionEdit)):
+                tool_name = "doc_edit" if isinstance(node, mod.DocEdit) else "section_edit"
+                name = node.doc_name.strip()
+                section = node.section_header.strip() if isinstance(node, mod.SectionEdit) else None
+                
+                err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
+                raw = raws[file_obj.path]
+                
+                if file_obj.truncation_spec is None:
+                    region = (0, len(raw))
+                else:
+                    region = self.shaper.section_offsets(raw, file_obj.truncation_spec)
+                
+                groups_exec.setdefault(file_obj.path, []).append((node, name, tool_name, region))
 
-                if in_catalogue and not in_ledger:
-                    ledger.append(path)
-                    added.append(path)
-                elif in_ledger and not in_catalogue:
-                    ledger.remove(path)
-            expanded = added
-
-        created: list[str] = []
-        updated: list[str] = []
-        deleted: list[str] = []
-        document_edits_done: list[str] = []
-
-        for path, content in creates:
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.write_file(tokenized, content)
-                created.append(path)
-            except Exception as ex:
-                raise RuntimeError(f"Write failed for {path}: {ex}") from ex
-
-        for path, content in updates:
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.write_file(tokenized, content)
-                updated.append(path)
-            except Exception as ex:
-                raise RuntimeError(f"Update failed for {path}: {ex}") from ex
-
-        for path in deletes:
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.delete_file(tokenized)
-                deleted.append(path)
-            except Exception as ex:
-                raise RuntimeError(f"Delete failed for {path}: {ex}") from ex
-
-        # Phase 2: splice against the phase-1 geometry, carrying growth so earlier
-        # insertions shift later regions. Never re-split against mutated content.
-        for path, edits in groups.items():
+        for path, edits in groups_exec.items():
             temp = raws[path]
             shift = 0
-            for name, tool_name, (start, end), content in sorted(edits, key=lambda item: item[2][0]):
+            for node, name, tool_name, (start, end) in sorted(edits, key=lambda item: item[3][0]):
+                content = node.to_persist()
                 newcontent = content + "\n" if content else content
                 start_off = start + shift
                 end_off = end + shift
@@ -311,14 +349,12 @@ class ExecutorServiceImpl(d.ExecutorService):
                 shift += len(newcontent) - (end - start)
             try:
                 self.files.write_file(path, temp)
-                document_edits_done.extend(name for name, _, _, _ in edits)
             except Exception as ex:
                 raise RuntimeError(f"Document edit failed for {path}: {ex}") from ex
 
         return d.CallResult(
-            created=created, updated=updated, deleted=deleted,
-            missing_paths=[], unexpected_paths=[], errors=[],
-            expanded=expanded,
-            document_edits=document_edits_done,
-            run_tests=run_tests,
-        ), 0
+            errors=[],
+            valids=valids,
+            no_ops=no_ops,
+            run_tests=run_tests
+        ), error_count

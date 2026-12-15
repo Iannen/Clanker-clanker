@@ -1,9 +1,12 @@
 import re
+from importlib import import_module
 
 from backend.core import entities as e
 from backend.stdlib import dataclass
 from backend.core import engine_deps as d
 from . import PromptContentShaper
+
+mod = import_module("backend.asset_ingestion.assistant_message_parser")
 
 
 TYPE_ORDER: list[type] = [
@@ -17,6 +20,11 @@ def _resolver_rank(r: e.Resolver) -> int:
         if isinstance(r, cls):
             return i
     return len(TYPE_ORDER)
+
+
+def _to_snake_case(name: str) -> str:
+    s1 = re.sub(r'(.)([A-Z][a-z]+)', r'\1_\2', name)
+    return re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', s1).lower()
 
 
 @dataclass
@@ -37,28 +45,51 @@ class PromptServiceImpl(d.PromptService):
         return d.PromptRenderOutput(text=text, lines=lines, chars=chars)
 
     def generate_harness_reply(self, res: d.CallResult) -> str | None:
-        blocks: list[str] = []
-        if res.errors:
-            blocks.append("Execution failed due to the following errors:\n" + "\n".join(res.errors))
-            
-        added = res.expanded
-        for path in added:
-            try:
-                body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{path}")
-            except Exception as ex:
-                body = f"[could not read file: {ex}]"
-            blocks.append(e.Delims.FULL_FILE_BLOCK.format(path, body, path))
+        parts: list[str] = []
 
-        test_blocks = []
-        for test_node in res.run_tests:
-            if getattr(test_node, "executed", False):
-                test_output = getattr(test_node, "test_output", "")
-                test_blocks.append(f"<test_output>\n{test_output}\n</test_output>")
+        for node, reason in res.errors:
+            tool_class = "unknown"
+            target = "unknown"
+            if node is not None:
+                tool_class = _to_snake_case(type(node).__name__)
+                if hasattr(node, "path"):
+                    target = getattr(node, "path")
+                elif hasattr(node, "doc_name"):
+                    target = getattr(node, "doc_name")
+            parts.append(f"{tool_class} '{target}': {reason}")
 
-        if not blocks and not test_blocks:
+        for node in res.valids:
+            match node:
+                case mod.Show():
+                    path = node.path.strip()
+                    try:
+                        body = self.files.get_file_contents(f"{e.PathTokens.PUD}/{path}")
+                        parts.append(e.Delims.FULL_FILE_BLOCK.format(path, body, path))
+                    except Exception as ex:
+                        parts.append(f"[could not read file: {ex}]")
+                case mod.RunTests():
+                    test_output = getattr(node, "test_output", "")
+                    parts.append(f"<test_output>\n{test_output}\n</test_output>")
+                case mod.Create():
+                    parts.append(f"create '{node.path}': file successfully created.")
+                case mod.Update():
+                    parts.append(f"update '{node.path}': file successfully updated.")
+                case mod.Delete():
+                    parts.append(f"delete '{node.path}': file successfully deleted.")
+                case mod.DocEdit():
+                    parts.append(f"doc_edit '{node.doc_name}': document successfully edited.")
+                case mod.SectionEdit():
+                    parts.append(f"section_edit '{node.doc_name}' (section '{node.section_header}'): section successfully edited.")
+
+        for node in res.no_ops:
+            match node:
+                case mod.Show():
+                    parts.append(f"show '{node.path}': file unchanged, no new content provided.")
+
+        if not parts:
             return None
 
-        return "\n\n".join(blocks + test_blocks)
+        return "\n\n".join(parts)
 
     def _collect_resolvers(self, domain: e.Domain | None, prompt: e.Prompt | None) -> list[e.Resolver]:
         if prompt is None:
