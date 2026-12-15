@@ -2626,3 +2626,21 @@ XXI: ERROR-BOUNDED REPLY LOOP
     - Updated render_service.py to format errors and controller.py to propagate the count.
     - Hardened ingestion_service.py against invalid payloads.
     Reflection: Introduces a functional, albeit crude, bounding mechanism. Future revisions will likely replace this strict numerical limit with a more sophisticated and lenient mechanism yet to be decided upon.
+
+XXII: ENFORCEMENT MECHANICS & TRANSACTIONAL GATE
+    Purpose: To prevent the model from making unproductive or contradictory mutations by enforcing a strict outcome taxonomy and validating all tool calls before mutating the workspace.
+    - Introduced a strict three-tier transactional gate evaluating parsed ASTs into Valid, No-op, or Erroneous states.
+    Actions: 
+    - Refactored executor_service.py to dispatch tools by class via tree.get, grouping path-based tools for shared meta-catalogue validation.
+    - Implemented a read_ledger on the Prompt entity to track file fingerprints, automatically downgrading duplicate show requests to no-ops.
+    - Enforced an all-or-nothing rule: if any error or unproductive batch occurs, mutations are denied, the error streak increments, and the workspace remains untouched.
+    Reflection: The executor now acts as an uncompromising gatekeeper where progress is strictly enforced. This rigidity guarantees workspace integrity but shifts the burden of self-correction entirely onto the feedback loop.
+
+XXIII: DETERMINISTIC FEEDBACK & STRUCTURAL ERRORS
+    Purpose: To replace opaque, string-crafted error messages with structural, type-driven feedback, ensuring the harnessed agent receives precise diagnostics for every tool call outcome.
+    - Upgraded the render service to compile deterministic, predictable feedback strings across all tool types, preventing the agent from flying blind on mutations or document edits.
+    Actions:
+    - Introduced structural error classes (PathNotInMetaError, WrongToolCallError) in the parser to carry AST node context downstream as first-class objects.
+    - Rewrote generate_harness_reply in render_service.py using structural pattern matching to deterministically format successes, structural errors, and no-op nudges.
+    - Realigned the executor and render test suites to assert against the new bare-object error schema and strict gate logic.
+    Reflection: By coupling structured backend errors with pattern-matched rendering, the harness provides a completely transparent feedback loop. The agent is never blind to why a batch failed, which justifies the new hard bounding on error streaks.

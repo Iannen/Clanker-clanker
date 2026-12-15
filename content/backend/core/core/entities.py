@@ -92,7 +92,8 @@ class Render(Entity):
 class Prompt(Entity):
     name: str
     render: Render
-    expanded_paths: list[str] = field(default_factory=list)
+    expanded_paths: list[str] = field(default_factory=list) # mfd
+    read_ledger: dict[str, str] = field(default_factory=dict)
 
 @dataclass
 class Domain(Entity):

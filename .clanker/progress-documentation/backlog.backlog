@@ -18,17 +18,17 @@ deactivate
         --prefill-cpu-share 0.2 \
         --reasoning-effort xhigh
 
-❯ ./bin/basalt serve models/Qwen4-35B-A3B-NVFP4.basalt \
-        --alias default \
-        --port 8080 \
-        --max-context 262144 \
-        --kv int8 \
-        --spec 8 \
-        --vram-reserve-mib 128 \
-        --expert-profile-save models/qwen4-nvfp4.prof \
-        --drafter mtp \
-        --vision dynamic \
-        --prefill-cpu-share 0.2
+./bin/basalt serve models/Qwen4-35B-A3B-NVFP4.basalt \
+  --alias default \
+  --port 8080 \
+  --max-context 262144 \
+  --kv int8 \
+  --spec 8 \
+  --vram-reserve-mib 128 \
+  --expert-profile-save models/qwen4-nvfp4.prof \
+  --drafter mtp \
+  --vision dynamic \
+  --prefill-cpu-share 0.2
 
 
 
@@ -94,26 +94,6 @@ Add GET /api/repositories and drop the cwd concept
 - update show tool description to clarify that set is constrained to meta fileset
   - <show> only resolves paths listed as <file_meta> in the rendered prompt; anything else is silently dropped
 II. Refinements
-1. A tool call taxonomy and execution gate govern progress and freshness
-- why: the model's feedback for tool calls is opaque, making it impossible to distinguish between a successful state change, a no-op, and a refusal. Additionally, the error streak counter resets even when the model makes no actual progress (e.g., repeatedly asking for unchanged files). The system requires a strict outcome taxonomy and a transactional execution gate to enforce progress and provide comprehensive feedback.
-- done when: 
-    - the prompt entity maintains a `read_ledger` mapping file paths to content fingerprints to track the `show` tool's freshness.
-    - every parsed tool call evaluates to one of three states:
-        - Valid: progress-making or state-changing.
-        - No-op: correct but makes no progress.
-        - Erroneous: parse failure or business rule violation.
-    - responsibilities are distributed: ingestion parses the request into domain, prompt, parse result, and counter; execution service evaluates taxonomy states, mutates valid actions, and determines if the counter should increment; render service compiles the harness reply or returns None.
-    - execution follows a strict three-tier gate:
-        - any (parse error exists, business rule violations exist, tool calls exist but none valid) -> deny any action, increment counter, issue renderservice compiled harness reply
-        - tool calls exist -> execute, issue renderservice compiled harness reply
-        - no tool calls -> renderservice issues harness reply = None
-    - addendum — the `show` tool specifically maps to the taxonomy as follows:
-        - Valid: path is permitted, file exists, and it is either new to the `read_ledger` or stale (fingerprint differs). Action: full content is presented and the ledger is updated.
-        - No-op: path is permitted, file exists, and it is unchanged (fingerprint matches). Action: a nudge is issued. This also covers deduplication of paths requested multiple times in a single message.
-        - Erroneous: path is not in the permitted meta listing, or the file is missing on disk. Action: the call is refused with a stated reason.
-- scope: focused on the execution gate, the error streak counter logic, the global taxonomy, and the `show` tool's freshness ledger; deferred destructive confirmations remain in item 2.
-- open: preventing the `run_tests` tool from artificially resetting the error streak without making actual progress (staleness validation).
-
 2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
 - why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
 - done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
