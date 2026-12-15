@@ -94,9 +94,11 @@ Add GET /api/repositories and drop the cwd concept
 - update show tool description to clarify that set is constrained to meta fileset
   - <show> only resolves paths listed as <file_meta> in the rendered prompt; anything else is silently dropped
 II. Refinements
+(no items)
+III. Slated for implementation
 1. A tool call taxonomy and execution gate govern progress and freshness
-- why: the model's feedback for tool calls is opaque, making it impossible to distinguish between a successful state change, a no-op, and a refusal. Additionally, the error streak counter resets even when the model makes no actual progress (e.g., repeatedly asking for unchanged files). The system requires a strict outcome taxonomy and a transactional execution gate to enforce progress and provide comprehensive feedback.
-- done when: 
+  - why: the model's feedback for tool calls was opaque, making it impossible to distinguish between a successful state change, a no-op, and a refusal. Additionally, the error streak counter reset even when the model made no actual progress (e.g., repeatedly asking for unchanged files). The system required a strict outcome taxonomy and a transactional execution gate to enforce progress and provide comprehensive feedback.
+  - done when: 
     - the prompt entity maintains a `read_ledger` mapping file paths to content fingerprints to track the `show` tool's freshness.
     - every parsed tool call evaluates to one of three states:
         - Valid: progress-making or state-changing.
@@ -111,8 +113,7 @@ II. Refinements
         - Valid: path is permitted, file exists, and it is either new to the `read_ledger` or stale (fingerprint differs). Action: full content is presented and the ledger is updated.
         - No-op: path is permitted, file exists, and it is unchanged (fingerprint matches). Action: a nudge is issued. This also covers deduplication of paths requested multiple times in a single message.
         - Erroneous: path is not in the permitted meta listing, or the file is missing on disk. Action: the call is refused with a stated reason.
-- scope: focused on the execution gate, the error streak counter logic, the global taxonomy, and the `show` tool's freshness ledger; deferred destructive confirmations remain in item 2.
-III. Slated for implementation
+
 3. Refactor the executor service to dispatch tool calls by class
   Replace the flattened, monolithic `isinstance` evaluation and execution chains with grouped, class-specific dispatching using the parser's built-in extraction method.
 
@@ -128,22 +129,52 @@ III. Slated for implementation
 4. Path-based tool call validation yields structured errors mapped cleanly by the render service
   Replace string-based error crafting for path tools with structured error classes defined in the parser. Group all path-based tool calls for validation, and update the render service to map these structured errors to feedback strings using a clean structural match.
 
-    [ ] 'content/backend/asset_ingestion/assistant_message_parser.py': Define structured error classes
+    [x] 'content/backend/asset_ingestion/assistant_message_parser.py': Define structured error classes
       - Introduce two error classes alongside `UnclosedTagError`: `PathNotInMetaError(node)` and `WrongToolCallError(node)`.
       - These classes should store the offending tool call node in a `node` attribute.
 
-    [ ] 'content/backend/executor/executor_service.py': Group and dispatch path tool calls
+    [x] 'content/backend/executor/executor_service.py': Group and dispatch path tool calls
       - Extract all path-based tool calls into a single grouped list (e.g., `path_tcs = [*tree.get(mod.Create), *tree.get(mod.Show), *tree.get(mod.Update), *tree.get(mod.Delete)]`).
       - Create a dedicated `handle_path_tcs` method to process this list, looping over it to check validity and appending results to `valids`, `no_ops`, or `errs`.
       - Apply the meta catalogue constraint to *all* path-based tool calls (not just `show`).
       - Populate `errs` with `PathNotInMetaError(node)` if a path is not in the catalogue, or `WrongToolCallError(node)` if the operation is invalid for the current disk state (e.g., create on existing, update on missing).
       - For parse errors (`tree.errs`), append the error object directly to `errs` rather than casting it to a string.
 
-    [ ] 'content/backend/render_pipeline/render_service.py': Map errors structurally
+    [x] 'content/backend/render_pipeline/render_service.py': Map errors structurally
       - Refactor the loop over `res.errors` in `generate_harness_reply` to use a top-level structural match on the error object itself.
       - For `mod.PathNotInMetaError(node=n)`, render a string referencing the tool class and path.
       - For `mod.WrongToolCallError(node=n)`, use a nested match on the node's type (e.g., `mod.Create()`, `mod.Update()`) to render the specific disk-state reason.
       - Add a fallback `case str() as s:` to append raw strings (which still handles legacy document edit errors and unclosed tags).
+
+5. Centralize validation state within the executor service
+  Refactor the `handle_path_tcs` method to accept shared `valids`, `no_ops`, and `errs` lists from the caller rather than declaring local versions. This ensures the transactional gate in `execute` evaluates all tool call outcomes as a single batch.
+
+    [x] 'content/backend/executor/executor_service.py': Refactor handle_path_tcs signature and state management
+      - Update the `handle_path_tcs` method signature to accept `valids: list`, `no_ops: list`, and `errs: list` as parameters.
+      - Remove the local declarations of `valids`, `no_ops`, and `errs` from within the method body.
+      - Update the `execute` method to instantiate `valids`, `no_ops`, and `errs` before calling `handle_path_tcs`.
+      - Pass these instantiated lists into the `handle_path_tcs` call.
+      - Ensure the transactional gate (`if errs:`) correctly evaluates the shared `errs` list populated by the method.
+
+6. Fix transactional gate evaluation order for document edits
+  The transactional gate and `has_valids` check in `execute` are evaluating before document edits are appended to `valids`. This causes standalone document edits to fail validation and never execute.
+
+    [x] 'content/backend/executor/executor_service.py': Reorder state appending
+      - Remove the two `for` loops that append successful `doc_edits` and `section_edits` to `valids` from their current position at the end of the method.
+      - Move them immediately after `errs.extend(document_edit_errors)`.
+      - This ensures `has_valids = bool(valids)` accurately reflects successful document edits before the gate evaluates whether to return early.
+
+7. Align test suites with new error schema and catalogue constraint
+  The executor and render service implementations were refactored (items 3–6) to use bare error objects, plain strings, and a universal meta-catalogue constraint. The test suites were written against the old tuple-shaped errors and the show-only catalogue check. This item updates both test files to match.
+
+    [x] 'content/test/ingestion/executor_service_tests.py': Update error assertions and fixture setup
+      - Replace all `result.errors[0][1]` tuple indexing with type-aware assertions. For structured errors, use `isinstance(result.errors[0], WrongToolCallError)` or match on the error type. For plain strings, assert on `result.errors[0]` directly (no `[1]` index).
+      - Switch mutation/preflight tests that use `_entities_no_docs()` to `_entities_with_meta_files([...])` with the relevant paths, so the meta-catalogue check passes and disk-state errors (create on existing, update on missing, etc.) are exercised correctly.
+      - Fix document edit assertions (e.g., `test_name_only_edit_reports_whole_document_target_error`, `test_ambiguous_section_target_errors`, `test_no_domain_prompt_errors`) to index `result.errors[0]` directly instead of `result.errors[0][1]`.
+
+    [x] 'content/test/render/render_service_tests.py': Update error fixtures to bare objects
+      - Rewrite `test_errors_formatted_correctly` to pass bare objects (e.g., `_parser.PathNotInMetaError(_parser.Show(path="src/foo.py"))`) and plain strings instead of `(node, "reason")` tuples, matching the structural match in the render service.
+      - Verify expected output strings match the render service's current formatting.
 IIII. Implemented
 3. A transactional tool call execution gate and result formatting
   To enforce the tool call taxonomy (Valid, No-op, Erroneous), restructure the executor to validate all calls before any disk mutations, implement a freshness ledger for the `show` tool, and rewrite the render service to deterministically format results.

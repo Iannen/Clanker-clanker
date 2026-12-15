@@ -149,8 +149,8 @@ class TestExecutorPreFlight(unittest.TestCase):
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
         self.assertEqual(len(result.errors), 1)
-        self.assertIn("create", result.errors[0][1])
-        self.assertIn(path, result.errors[0][1])
+        self.assertIn("create", str(result.errors[0]))
+        self.assertIn(path, str(result.errors[0]))
 
     def test_reject_create_on_existing_path(self):
         tokenized = "<PUD>/src/calculator.py"
@@ -158,12 +158,12 @@ class TestExecutorPreFlight(unittest.TestCase):
 
         raw = _envelope(Create(["```python\ndef new(): pass\n```"], path="src/calculator.py"))
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files(["src/calculator.py"])
         result, err_count = service.execute(domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
-        self.assertIn("path already exists", result.errors[0][1])
+        self.assertIsInstance(result.errors[0], _parser.WrongToolCallError)
         self.assertEqual(result.valids, [])
 
     def test_failed_preflight_reports_no_expansions(self):
@@ -191,30 +191,30 @@ class TestExecutorPreFlight(unittest.TestCase):
 
         raw = _envelope(Update(["```python\ndef ghost(): pass\n```"], path="src/ghost.py"))
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files(["src/ghost.py"])
         result, err_count = service.execute(domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
-        self.assertEqual(result.errors[0][1], "path does not exist")
+        self.assertIsInstance(result.errors[0], _parser.WrongToolCallError)
 
     def test_reject_delete_on_missing_path(self):
         _, service = _service()
 
         raw = _envelope(Delete(path="src/phantom.py"))
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files(["src/phantom.py"])
         result, err_count = service.execute(domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
-        self.assertEqual(result.errors[0][1], "path does not exist")
+        self.assertIsInstance(result.errors[0], _parser.WrongToolCallError)
 
     def test_error_count_increments_on_validation_errors(self):
         _, service = _service()
         raw = _envelope(Create(["x = 1"], path="src/foo.py"), Update(["y = 2"], path="src/missing.py"))
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files(["src/foo.py", "src/missing.py"])
 
         result, err_count = service.execute(domain, prompt, tree, 0)
         self.assertEqual(err_count, 1)
@@ -227,7 +227,7 @@ class TestExecutorPreFlight(unittest.TestCase):
         _, service = _service({"<PUD>/src/foo.py": "old"})
         raw = _envelope(Update(["new"], path="src/foo.py"))
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files(["src/foo.py"])
 
         result, err_count = service.execute(domain, prompt, tree, 2)
         self.assertEqual(err_count, 2)
@@ -244,7 +244,7 @@ class TestExecutorMutations(unittest.TestCase):
 
         raw = _envelope("Some prose ", Create(["x = 1"], path="src/foo.py"))
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files(["src/foo.py"])
         result, err_count = service.execute(domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
@@ -258,7 +258,7 @@ class TestExecutorMutations(unittest.TestCase):
 
         raw = _envelope(Update(["new"], path="src/foo.py"))
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files(["src/foo.py"])
         result, err_count = service.execute(domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
@@ -270,7 +270,7 @@ class TestExecutorMutations(unittest.TestCase):
 
         raw = _envelope("Some prose ", Delete(path="src/foo.py"))
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files(["src/foo.py"])
         result, err_count = service.execute(domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
@@ -289,7 +289,9 @@ class TestExecutorMutations(unittest.TestCase):
         # need to_add for delete
         service.files._contents["<PUD>/src/to_remove.py"] = "bye"
         tree = ParseResult.from_text(raw)
-        domain, prompt = _entities_no_docs()
+        domain, prompt = _entities_with_meta_files([
+            "src/brand_new.py", "src/existing.py", "src/to_remove.py"
+        ])
         result, err_count = service.execute(domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
@@ -324,7 +326,7 @@ class TestExecutorShowExpansion(unittest.TestCase):
 
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.errors), 1)
-        self.assertIn("path not in permitted meta set", result.errors[0][1])
+        self.assertIsInstance(result.errors[0], _parser.PathNotInMetaError)
         self.assertEqual(len(result.valids), 0)
 
     def test_duplicate_show_only_added_once(self):
@@ -440,8 +442,8 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
         self.assertEqual(len(result.errors), 1)
-        self.assertIn("no whole-document target", result.errors[0][1])
-        self.assertIn("declares a truncation spec", result.errors[0][1])
+        self.assertIn("no whole-document target", result.errors[0])
+        self.assertIn("declares a truncation spec", result.errors[0])
 
     def test_ambiguous_section_target_errors(self):
         files, service = _service({BACKLOG_PATH: "content"})
@@ -459,7 +461,7 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
         self.assertEqual(len(result.errors), 1)
-        self.assertIn("ambiguous", result.errors[0][1])
+        self.assertIn("ambiguous", result.errors[0])
 
     def test_section_not_declared_errors(self):
         files, service = _service({BACKLOG_PATH: "content"})
@@ -473,7 +475,7 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
         self.assertEqual(len(result.errors), 1)
-        self.assertIn("section", result.errors[0][1])
+        self.assertIn("section", result.errors[0])
 
     def test_two_disjoint_section_edits_to_one_file_apply(self):
         content = "A\nm1\nx\nm1\nB\nm2\ny\nm2\nC"
@@ -514,7 +516,7 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
         self.assertTrue(len(result.errors) >= 1)
-        self.assertIn("overlap", "\n".join([e[1] for e in result.errors]))
+        self.assertIn("overlap", "\n".join([str(err) for err in result.errors]))
         self.assertEqual(files._writes, [])
 
     def test_no_domain_prompt_errors(self):
@@ -528,4 +530,4 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
         self.assertEqual(len(result.errors), 1)
-        self.assertIn("no domain/prompt context", result.errors[0][1])
+        self.assertIn("no domain/prompt context", result.errors[0])

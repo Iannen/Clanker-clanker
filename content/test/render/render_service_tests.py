@@ -69,17 +69,23 @@ class TestGenerateHarnessReply(unittest.TestCase):
 
     def test_errors_formatted_correctly(self):
         show_node = _parser.Show(path="src/foo.py")
-        doc_node = _parser.DocEdit(["content"], doc_name="my_doc")
+        create_node = _parser.Create(["c"], path="src/bar.py")
         res = d.CallResult(
             errors=[
-                (show_node, "Error one"),
-                (doc_node, "Error two")
+                _parser.PathNotInMetaError(show_node),
+                _parser.WrongToolCallError(create_node),
+                "plain string error"
             ]
         )
         reply = self.service.generate_harness_reply(res)
 
         self.assertIsNotNone(reply)
-        self.assertEqual(reply, "show 'src/foo.py': Error one\n\ndoc_edit 'my_doc': Error two")
+        expected = (
+            "show 'src/foo.py': path not in permitted meta set\n\n"
+            "create 'src/bar.py': path already exists (create target)\n\n"
+            "plain string error"
+        )
+        self.assertEqual(reply, expected)
 
     def test_expanded_paths_formatted_correctly(self):
         service = _service({"<PUD>/src/foo.py": "x = 1"})

@@ -47,16 +47,29 @@ class PromptServiceImpl(d.PromptService):
     def generate_harness_reply(self, res: d.CallResult) -> str | None:
         parts: list[str] = []
 
-        for node, reason in res.errors:
-            tool_class = "unknown"
-            target = "unknown"
-            if node is not None:
-                tool_class = _to_snake_case(type(node).__name__)
-                if hasattr(node, "path"):
-                    target = getattr(node, "path")
-                elif hasattr(node, "doc_name"):
-                    target = getattr(node, "doc_name")
-            parts.append(f"{tool_class} '{target}': {reason}")
+        for err in res.errors:
+            match err:
+                case mod.PathNotInMetaError(node=n):
+                    tool_class = _to_snake_case(type(n).__name__)
+                    parts.append(f"{tool_class} '{n.path}': path not in permitted meta set")
+                case mod.WrongToolCallError(node=n):
+                    tool_class = _to_snake_case(type(n).__name__)
+                    match n:
+                        case mod.Create():
+                            reason = "path already exists (create target)"
+                        case mod.Update():
+                            reason = "path does not exist"
+                        case mod.Delete():
+                            reason = "path does not exist"
+                        case mod.Show():
+                            reason = "missing on disk"
+                        case _:
+                            reason = "invalid operation"
+                    parts.append(f"{tool_class} '{n.path}': {reason}")
+                case mod.UnclosedTagError() as err:
+                    parts.append(str(err))
+                case str() as s:
+                    parts.append(s)
 
         for node in res.valids:
             match node:

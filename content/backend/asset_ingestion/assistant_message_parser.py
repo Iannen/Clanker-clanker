@@ -17,6 +17,14 @@ class UnclosedTagError:
     def __str__(self):
         return f"Unclosed {self.open_tag} at position {self.pos}"
 
+class PathNotInMetaError:
+    def __init__(self, node):
+        self.node = node
+
+class WrongToolCallError:
+    def __init__(self, node):
+        self.node = node
+
 class Parser:
     transitions = ()
     root = False

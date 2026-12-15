@@ -116,87 +116,70 @@ class ExecutorServiceImpl(d.ExecutorService):
             )
         return None, sectioned[0]
 
+    def handle_path_tcs(self, path_tcs: list[Any], catalogue: set[str], ledger: dict[str, str], valids: list[Any], no_ops: list[Any], errs: list[Any]) -> None:
+        mod = import_module("backend.asset_ingestion.assistant_message_parser")
+        seen_shows: set[str] = set()
+
+        for node in path_tcs:
+            path = node.path.strip()
+            if path not in catalogue:
+                errs.append(mod.PathNotInMetaError(node))
+                continue
+
+            tokenized = self._prefix_path(path)
+            fp = self._get_fingerprint(tokenized)
+
+            match node:
+                case mod.Create():
+                    if fp is not None:
+                        errs.append(mod.WrongToolCallError(node))
+                    else:
+                        valids.append(node)
+                case mod.Update():
+                    if fp is None:
+                        errs.append(mod.WrongToolCallError(node))
+                    else:
+                        valids.append(node)
+                case mod.Delete():
+                    if fp is None:
+                        errs.append(mod.WrongToolCallError(node))
+                    else:
+                        valids.append(node)
+                case mod.Show():
+                    if fp is None:
+                        errs.append(mod.WrongToolCallError(node))
+                    elif ledger.get(path) == fp:
+                        no_ops.append(node)
+                    elif path in seen_shows:
+                        no_ops.append(node)
+                    else:
+                        seen_shows.add(path)
+                        valids.append(node)
+
     def execute(self, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any, error_count: int) -> tuple[d.CallResult, int]:
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         
-        shows = tree.get(mod.Show)
-        creates = tree.get(mod.Create)
-        updates = tree.get(mod.Update)
-        deletes = tree.get(mod.Delete)
+        path_tcs = [*tree.get(mod.Create), *tree.get(mod.Show), *tree.get(mod.Update), *tree.get(mod.Delete)]
         doc_edits = tree.get(mod.DocEdit)
         section_edits = tree.get(mod.SectionEdit)
         run_tests = tree.get(mod.RunTests)
 
-        valid_shows: list[Any] = []
-        valid_creates: list[Any] = []
-        valid_updates: list[Any] = []
-        valid_deletes: list[Any] = []
-        valid_doc_edits: list[Any] = []
-        valid_section_edits: list[Any] = []
-        valid_run_tests: list[Any] = []
-        
+        valids: list[Any] = []
         no_ops: list[Any] = []
-        errs: list[tuple[Any, str]] = []
+        errs: list[Any] = []
 
         for err in tree.errs:
-            errs.append((None, str(err)))
+            errs.append(err)
 
         catalogue = self._meta_catalogue(domain, prompt)
         ledger = prompt.read_ledger if prompt is not None else {}
         
-        seen_shows: set[str] = set()
+        self.handle_path_tcs(path_tcs, catalogue, ledger, valids, no_ops, errs)
 
-        for node in shows:
-            path = node.path.strip()
-            if path not in catalogue:
-                errs.append((node, "path not in permitted meta set"))
-                continue
-            
-            tokenized = self._prefix_path(path)
-            fp = self._get_fingerprint(tokenized)
-            if fp is None:
-                errs.append((node, "missing on disk"))
-                continue
-                
-            if ledger.get(path) == fp:
-                no_ops.append(node)
-                continue
-                
-            if path in seen_shows:
-                no_ops.append(node)
-                continue
-                
-            seen_shows.add(path)
-            valid_shows.append(node)
-            
-        for node in creates:
-            path = node.path.strip()
-            tokenized = self._prefix_path(path)
-            if self._get_fingerprint(tokenized) is not None:
-                errs.append((node, "path already exists (create target)"))
-            else:
-                valid_creates.append(node)
-                
-        for node in updates:
-            path = node.path.strip()
-            tokenized = self._prefix_path(path)
-            if self._get_fingerprint(tokenized) is None:
-                errs.append((node, "path does not exist"))
-            else:
-                valid_updates.append(node)
-                
-        for node in deletes:
-            path = node.path.strip()
-            tokenized = self._prefix_path(path)
-            if self._get_fingerprint(tokenized) is None:
-                errs.append((node, "path does not exist"))
-            else:
-                valid_deletes.append(node)
-                
-        for node in run_tests:
-            valid_run_tests.append(node)
+        valids.extend(run_tests)
 
-        document_edit_errors: list[tuple[Any, str]] = []
+        document_edit_errors: list[str] = []
+        errored_nodes: set[int] = set()
         raws: dict[str, str] = {}
         groups: dict[str, list[tuple[Any, str, str, tuple[int, int]]]] = {}
 
@@ -205,12 +188,14 @@ class ExecutorServiceImpl(d.ExecutorService):
             name = node.doc_name.strip()
             err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
             if err is not None:
-                document_edit_errors.append((node, err))
+                document_edit_errors.append(err)
+                errored_nodes.add(id(node))
                 continue
             try:
                 raw = self.files.get_file_contents(file_obj.path)
             except Exception as ex:
-                document_edit_errors.append((node, f"cannot read file: {ex}"))
+                document_edit_errors.append(f"cannot read file: {ex}")
+                errored_nodes.add(id(node))
                 continue
             raws[file_obj.path] = raw
 
@@ -220,7 +205,8 @@ class ExecutorServiceImpl(d.ExecutorService):
                 try:
                     region = self.shaper.section_offsets(raw, file_obj.truncation_spec)
                 except SectionGeometryError as ex:
-                    document_edit_errors.append((node, str(ex)))
+                    document_edit_errors.append(str(ex))
+                    errored_nodes.add(id(node))
                     continue
 
             groups.setdefault(file_obj.path, []).append((node, name, tool_name, region))
@@ -232,18 +218,18 @@ class ExecutorServiceImpl(d.ExecutorService):
                     node_b, name_b, tool_b, region_b = edits[j]
                     if self._regions_intersect(region_a, region_b):
                         document_edit_errors.append(
-                            (node_b, 
-                             f"overlaps with {tool_a} '{name_a}' on '{path}': edits to one document must not touch the same region")
+                            f"overlaps with {tool_a} '{name_a}' on '{path}': edits to one document must not touch the same region"
                         )
+                        errored_nodes.add(id(node_b))
                         
-        errored_nodes = set(map(id, [e[0] for e in document_edit_errors]))
+        errs.extend(document_edit_errors)
+
         for node in doc_edits:
             if id(node) not in errored_nodes:
-                valid_doc_edits.append(node)
+                valids.append(node)
         for node in section_edits:
             if id(node) not in errored_nodes:
-                valid_section_edits.append(node)
-        errs.extend(document_edit_errors)
+                valids.append(node)
 
         if errs:
             return d.CallResult(
@@ -252,8 +238,8 @@ class ExecutorServiceImpl(d.ExecutorService):
                 no_ops=[],
             ), error_count + 1
 
-        has_nodes = bool(shows or creates or updates or deletes or doc_edits or section_edits or run_tests)
-        has_valids = bool(valid_shows or valid_creates or valid_updates or valid_deletes or valid_doc_edits or valid_section_edits or valid_run_tests)
+        has_nodes = bool(path_tcs or doc_edits or section_edits or run_tests)
+        has_valids = bool(valids)
 
         if has_nodes and not has_valids:
             return d.CallResult(
@@ -270,60 +256,58 @@ class ExecutorServiceImpl(d.ExecutorService):
         for node in run_tests:
             node.test_cmd = test_cmd
 
-        for node in valid_creates:
-            path = node.path.strip()
-            content = node.to_persist()
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.write_file(tokenized, content)
-            except Exception as ex:
-                raise RuntimeError(f"Write failed for {path}: {ex}") from ex
-                
-        for node in valid_updates:
-            path = node.path.strip()
-            content = node.to_persist()
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.write_file(tokenized, content)
-            except Exception as ex:
-                raise RuntimeError(f"Update failed for {path}: {ex}") from ex
-                
-        for node in valid_deletes:
-            path = node.path.strip()
-            tokenized = self._prefix_path(path)
-            try:
-                self.files.delete_file(tokenized)
-            except Exception as ex:
-                raise RuntimeError(f"Delete failed for {path}: {ex}") from ex
-                
-        for node in valid_shows:
-            path = node.path.strip()
-            tokenized = self._prefix_path(path)
-            fp = self._get_fingerprint(tokenized)
-            if prompt is not None:
-                prompt.read_ledger[path] = fp
-
-        for node in valid_run_tests:
-            if not node.test_cmd:
-                node.executed = True
-                node.test_output = "No test command configured."
-                continue
-            
-            try:
-                process = subprocess.run(
-                    node.test_cmd,
-                    shell=True,
-                    capture_output=True,
-                    text=True
-                )
-                output = process.stdout
-                if process.stderr:
-                    output += ("\n" if output else "") + process.stderr
-                node.test_output = output
-            except Exception as ex:
-                node.test_output = f"Failed to run tests: {ex}"
-            
-            node.executed = True
+        for node in valids:
+            match node:
+                case mod.Create():
+                    path = node.path.strip()
+                    content = node.to_persist()
+                    tokenized = self._prefix_path(path)
+                    try:
+                        self.files.write_file(tokenized, content)
+                    except Exception as ex:
+                        raise RuntimeError(f"Write failed for {path}: {ex}") from ex
+                case mod.Update():
+                    path = node.path.strip()
+                    content = node.to_persist()
+                    tokenized = self._prefix_path(path)
+                    try:
+                        self.files.write_file(tokenized, content)
+                    except Exception as ex:
+                        raise RuntimeError(f"Update failed for {path}: {ex}") from ex
+                case mod.Delete():
+                    path = node.path.strip()
+                    tokenized = self._prefix_path(path)
+                    try:
+                        self.files.delete_file(tokenized)
+                    except Exception as ex:
+                        raise RuntimeError(f"Delete failed for {path}: {ex}") from ex
+                case mod.Show():
+                    path = node.path.strip()
+                    tokenized = self._prefix_path(path)
+                    fp = self._get_fingerprint(tokenized)
+                    if prompt is not None:
+                        prompt.read_ledger[path] = fp
+                case mod.RunTests():
+                    if not node.test_cmd:
+                        node.executed = True
+                        node.test_output = "No test command configured."
+                        continue
+                    
+                    try:
+                        process = subprocess.run(
+                            node.test_cmd,
+                            shell=True,
+                            capture_output=True,
+                            text=True
+                        )
+                        output = process.stdout
+                        if process.stderr:
+                            output += ("\n" if output else "") + process.stderr
+                        node.test_output = output
+                    except Exception as ex:
+                        node.test_output = f"Failed to run tests: {ex}"
+                    
+                    node.executed = True
 
         groups_exec: dict[str, list[tuple[Any, str, str, tuple[int, int]]]] = {}
         for node, tool_name, section in doc_edit_params:
@@ -356,11 +340,10 @@ class ExecutorServiceImpl(d.ExecutorService):
             except Exception as ex:
                 raise RuntimeError(f"Document edit failed for {path}: {ex}") from ex
 
-        all_valids = valid_shows + valid_creates + valid_updates + valid_deletes + valid_doc_edits + valid_section_edits + valid_run_tests
-
         return d.CallResult(
             errors=[],
-            valids=all_valids,
+            valids=valids,
             no_ops=no_ops,
             run_tests=run_tests
         ), error_count
+        #fingerprint fudger2
