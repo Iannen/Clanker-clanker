@@ -112,31 +112,38 @@ II. Refinements
         - No-op: path is permitted, file exists, and it is unchanged (fingerprint matches). Action: a nudge is issued. This also covers deduplication of paths requested multiple times in a single message.
         - Erroneous: path is not in the permitted meta listing, or the file is missing on disk. Action: the call is refused with a stated reason.
 - scope: focused on the execution gate, the error streak counter logic, the global taxonomy, and the `show` tool's freshness ledger; deferred destructive confirmations remain in item 2.
-- open: preventing the `run_tests` tool from artificially resetting the error streak without making actual progress (staleness validation).
-
-2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
-- why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
-- done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
-- mitigations:
-  - declared count validation
-    - the envelope count is emitted but never compared to what parsed; a mismatch refuses the envelope with a stated reason and no file operation runs
-    - catches calls appearing outside an envelope, which are silently discarded today so the model believes work happened and nothing reports it
-    - does not reduce rejections from quoted prose, and does not catch a quoted envelope that is internally consistent
-  - two-tier execution
-    - classify calls as immediate (read-only, reversible) vs confirmation-gated (irreversible)
-    - withheld operations return a specific summary of proposed actions; the model affirms or rejects before the repo is touched
-    - the gate is only real if the summary names target and operation — a blanket proceed prompt makes confirmation theatre
-    - rides the existing ping-back channel rather than a new round-trip
-  - context-scoped availability
-    - the permitted call set binds to the prompt/mode entity that rendered the message; enforcement moves from which templates happened to be shown to apply-time structure
-    - a call outside the permitted set refuses regardless of being otherwise well formed
-    - shrinks the collision surface per context — a mode that cannot emit removal cannot be talked into a phantom removal
-    - couples the parser to prompt context, which it currently is not
-  - repository collision scan
-    - run the real parser over repository files; report every file which has non-empty parseresult
-- scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
-- open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 III. Slated for implementation
+3. Refactor the executor service to dispatch tool calls by class
+  Replace the flattened, monolithic `isinstance` evaluation and execution chains with grouped, class-specific dispatching using the parser's built-in extraction method.
+
+    [x] 'content/backend/executor/executor_service.py': Refactor node collection, validation, and execution loops
+      - In the `execute` method, remove the recursive `collect` function that builds the flattened `all_nodes` list.
+      - Instead, extract nodes upfront using the parser's built-in method (e.g., `shows = tree.get(mod.Show)`, `creates = tree.get(mod.Create)`, etc.).
+      - Refactor the validation phase to iterate over these grouped lists sequentially. 
+      - **CRITICAL CONSTRAINT:** The transactional gate must remain intact. Validation must accumulate all errors across all tool call types into the `errs` list *before* evaluating if the batch should be denied.
+      - Refactor the execution phase to perform mutations based on the grouped valid lists, removing the `isinstance` checks.
+      - Handle `doc_edit` and `section_edit` by extracting them via `tree.get`, preserving the current path-grouping and overlap detection logic.
+      - **OUT OF SCOPE:** Do not modify error string formatting, deduplication logic, or message shapes.
+
+4. Path-based tool call validation yields structured errors mapped cleanly by the render service
+  Replace string-based error crafting for path tools with structured error classes defined in the parser. Group all path-based tool calls for validation, and update the render service to map these structured errors to feedback strings using a clean structural match.
+
+    [ ] 'content/backend/asset_ingestion/assistant_message_parser.py': Define structured error classes
+      - Introduce two error classes alongside `UnclosedTagError`: `PathNotInMetaError(node)` and `WrongToolCallError(node)`.
+      - These classes should store the offending tool call node in a `node` attribute.
+
+    [ ] 'content/backend/executor/executor_service.py': Group and dispatch path tool calls
+      - Extract all path-based tool calls into a single grouped list (e.g., `path_tcs = [*tree.get(mod.Create), *tree.get(mod.Show), *tree.get(mod.Update), *tree.get(mod.Delete)]`).
+      - Create a dedicated `handle_path_tcs` method to process this list, looping over it to check validity and appending results to `valids`, `no_ops`, or `errs`.
+      - Apply the meta catalogue constraint to *all* path-based tool calls (not just `show`).
+      - Populate `errs` with `PathNotInMetaError(node)` if a path is not in the catalogue, or `WrongToolCallError(node)` if the operation is invalid for the current disk state (e.g., create on existing, update on missing).
+      - For parse errors (`tree.errs`), append the error object directly to `errs` rather than casting it to a string.
+
+    [ ] 'content/backend/render_pipeline/render_service.py': Map errors structurally
+      - Refactor the loop over `res.errors` in `generate_harness_reply` to use a top-level structural match on the error object itself.
+      - For `mod.PathNotInMetaError(node=n)`, render a string referencing the tool class and path.
+      - For `mod.WrongToolCallError(node=n)`, use a nested match on the node's type (e.g., `mod.Create()`, `mod.Update()`) to render the specific disk-state reason.
+      - Add a fallback `case str() as s:` to append raw strings (which still handles legacy document edit errors and unclosed tags).
 IIII. Implemented
 3. A transactional tool call execution gate and result formatting
   To enforce the tool call taxonomy (Valid, No-op, Erroneous), restructure the executor to validate all calls before any disk mutations, implement a freshness ledger for the `show` tool, and rewrite the render service to deterministically format results.
