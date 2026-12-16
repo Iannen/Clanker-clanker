@@ -127,8 +127,8 @@ class ExecutorServiceImpl(d.ExecutorService):
 
         for node in path_tcs:
             path = node.path.strip()
-            if path not in catalogue:
-                errs.append(mod.PathNotInMetaError(node))
+            if not isinstance(node, mod.Create) and path not in catalogue:
+                errs.append(mod.PathNotInMetaError(node)) #@consultant, this should be a toolpatherror class, not pathnotinmetaerror. 
                 continue
 
             tokenized = self._prefix_path(path, repo_name)

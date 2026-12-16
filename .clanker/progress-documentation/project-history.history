@@ -2644,3 +2644,31 @@ XXIII: DETERMINISTIC FEEDBACK & STRUCTURAL ERRORS
     - Rewrote generate_harness_reply in render_service.py using structural pattern matching to deterministically format successes, structural errors, and no-op nudges.
     - Realigned the executor and render test suites to assert against the new bare-object error schema and strict gate logic.
     Reflection: By coupling structured backend errors with pattern-matched rendering, the harness provides a completely transparent feedback loop. The agent is never blind to why a batch failed, which justifies the new hard bounding on error streaks.
+
+XXIV: MULTI-REPOSITORY SCOPING
+    Purpose: To transition the backend from implicit, single-CWD operations to an explicit multi-repository architecture, deprecating the <PUD> token entirely in favor of strict <PROJECTS>/<repo_name> namespace scoping.
+    - The server previously operated on the process working directory, which was opaque, single-repo, and blocked any selection UI or multi-repo workflow.
+    Actions:
+    - Implemented repository discovery via DiskPort and mapped boot results across every workspace directory.
+    - Built the interactive 3-row keyboard selection UI (Projects / Domains / Prompts) and threaded repo_name end-to-end from the frontend through the ingestion service to the executor and render service.
+    - Stripped PathTokens.PUD from the executor, render service, and disk adapter; all I/O now routes through explicit <PROJECTS>/<repo_name> base paths.
+    - Replaced is_cwd_script_dir() with is_target_clanker_path() to enforce strict project boundaries and prevent clankerizing over the Clanker source directory.
+    Reflection: A fundamental architectural shift that eliminates path ambiguity and unlocks multi-repo support. The trade-off is that every operation and payload must now explicitly carry its project context, and shared assets require an explicit <SHARED> prefix to remain global.
+
+XXV: INGEST AS SILENT STATE SYNC
+    Purpose: To treat file ingest responses as silent UI state updates rather than triggering full baseline re-renders, preserving LLM working memory and preventing prompt bloat.
+    - The frontend previously forced a full baseline re-render on every ingest via keyboard-bar.setSelected(), destroying the LLM's contextual continuity across turns.
+    Actions:
+    - Refactored setSelected in keyboard-bar.js to sync selection state only — preview context untouched, no re-request, no baseline reassignment.
+    - Updated the backend process_message to enforce 3-tuple symmetry (repo_name, domain, prompt), making silent sync safe and predictable.
+    - Updated the _request() test helper to inject complete 3-tuples, resolving 4 integration test failures.
+    Reflection: Preserves the LLM's contextual continuity across turns and significantly reduces prompt bloat. The trade-off is strict payload symmetry requirements between frontend and backend — partial context is now rejected.
+
+XXVI: PLANNING TAXONOMY — BLUEPRINTS AND EXECUTION SPECS
+    Purpose: To replace linear item promotion with a two-tier decomposition model separating durable direction from tactical execution.
+    - Previous planning allowed implementation drift by promoting items linearly without distinguishing strategic intent from file-level changes.
+    Actions:
+    - Redefined backlog Section II as persistent Blueprints with why, done when, and open fields — no file paths or implementation details.
+    - Redefined Section III as self-contained execution specs with mandatory context: (<show>) and changes: blocks, forbidding cross-section references.
+    - Rewrote plan-mode instructions to enforce a consultant stance with explicit user consent gates before section_edit.
+    Reflection: Costs drafting overhead but guarantees no spec lands without stated motivation. The Blueprint/Spec separation prevents scope creep during implementation.
