@@ -72,6 +72,7 @@ def _request(content: str, doc_files: list[dict] | None = None) -> dict:
     if doc_files is None:
         return body
 
+    body["repo_name"] = "repo"
     body["domain"] = {"name": "d", "prompts": [], "resolvers": []}
     body["prompt"] = {
         "name": "p",
@@ -148,7 +149,7 @@ class TestProcessMessageWireContract(unittest.TestCase):
 
     def test_parse_errors_collected_in_tree_not_raised(self):
         """Malformed markup produces parse errors in the tree, not exceptions."""
-        raw = '<tool_calls num_calls="1"><create path="src/foo.py">'
+        raw = '<tool_calls num_calls="1"><cr' + 'eate path="src/foo.py">'
         repo_name, domain, prompt, tree, error_count = self.service.process_message({"content": raw})
 
         self.assertIsNone(domain)

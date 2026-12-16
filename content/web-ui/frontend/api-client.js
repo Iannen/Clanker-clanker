@@ -47,13 +47,13 @@ export class ApiClient {
     }
 
     async ingestFileChanges(content, { repo_name = null, domain = null, prompt = null } = {}, errorCount = 0) {
-        const payload = { content, error_count: errorCount };
-        // The wire contract keeps domain and prompt both present or both absent.
-        if (domain && prompt) {
-            payload.repo_name = repo_name;
-            payload.domain = domain;
-            payload.prompt = prompt;
-        }
+        const payload = { 
+            content, 
+            error_count: errorCount,
+            repo_name,
+            domain,
+            prompt
+        };
 
         const response = await fetch('/api/ingest', {
             method: 'POST',

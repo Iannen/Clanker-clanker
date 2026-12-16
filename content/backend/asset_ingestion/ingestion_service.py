@@ -107,12 +107,6 @@ class IngestionServiceImpl(d.IngestionService):
         return self.get_runtime_config(repo_name)
 
     def process_message(self, body: dict) -> tuple[str | None, e.Domain | None, e.Prompt | None, Any, int]:
-        """Wire entry point: owns the flat {content, domain, prompt} contract.
-
-        'content' is required; 'domain' and 'prompt' are supplied together or not
-        at all. Deserialization happens here so nothing above this layer has to
-        know the shape of the entities.
-        """
         if not isinstance(body, dict):
             raise ValueError("Expected a dict")
         if "content" not in body:
@@ -128,8 +122,10 @@ class IngestionServiceImpl(d.IngestionService):
 
         raw_domain = body.get("domain")
         raw_prompt = body.get("prompt")
-        if (raw_domain is None) != (raw_prompt is None):
-            raise ValueError("'domain' and 'prompt' must be supplied together")
+        
+        present = [x is not None for x in (repo_name, raw_domain, raw_prompt)]
+        if any(present) and not all(present):
+            raise ValueError("'repo_name', 'domain', and 'prompt' must be supplied together")
 
         domain: e.Domain | None = None
         prompt: e.Prompt | None = None

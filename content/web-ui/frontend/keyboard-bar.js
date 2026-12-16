@@ -127,38 +127,11 @@ class KeyboardBar extends EzUI {
     async setSelected(data) {
         if (!data) return;
 
-        if (data.repo_name) {
-            this.previewRepo = this.#projects.find(p => p.name === data.repo_name) || null;
-            if (this.previewRepo) {
-                this.previewDomains = [
-                    ...(this.previewRepo.result.shared_domains || []),
-                    ...(this.previewRepo.result.pud_domains || [])
-                ];
-            }
-        } else {
-            this.previewRepo = null;
-            this.previewDomains = null;
-        }
-
-        this.selectedRepo = this.previewRepo;
+        this.selectedRepo = this.#projects.find(p => p.name === data.repo_name) || null;
         this.selectedDomain = data.domain ?? null;
         this.selectedPrompt = data.prompt ?? null;
-        this.selectedRendered = null;
-        
-        this.previewDomain = null;
-        this.previewPrompt = null;
-        this.previewRendered = null;
         
         this.#refreshAllStates();
-
-        if (!this.selectedDomain || !this.selectedPrompt) {
-            this.basemsg = null;
-            return;
-        }
-
-        const response = await apiClient.renderPrompt(this.selectedRepo?.name, this.selectedDomain, this.selectedPrompt);
-        this.selectedRendered = response;
-        this.basemsg = { role: 'user', content: response.text };
     }
 
     #selectionLabel(repo, dom, prompt, rendered) {

@@ -36,15 +36,18 @@ I. Scratchpad
 # landing zone
 
 - add test file for stream monitor functionality
-  - verify chunk boundary overlapping logic catches tags split across multiple chunks
-  - verify count-matched tag validation (only halts when opening and closing tags match)
-  - verify ManagedStream proxy behavior (severs connection, yields final chunk, then returns empty bytes)
+  - verify things that may make sense for the system. we sniff for toolcalls. 
+  
+- stream monitor sniff for looping
 
-- mouse scroll dont free scroll lock
-
-- no api copy paste based browser mode must make return.
+- no api copy paste based browser mode must make return to form.
  - perhaps alt+enter working fine is enough?
     - just insert harness reply on next turn but no loop? 
+
+classification pattern:
+  - formalized with class in ingestion
+  - but executor has similar sequence of classification
+  - perhaps make classifier more general, configurable and thus suitable to serve both purposes? live in utils module
 
 - tool ideas
   - 'append to' tool: makes migrations much easier on the reviewer
@@ -76,9 +79,7 @@ Promptable/persisted backlog items
   - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
   - Then files to work on already settled -> get to work implementing
 
-# high value
-
-- the frontend should no longer request a new 'baseline' when it receives ingestion results. this fks llm memory of initial state & causes PP on loc / backlog edits
+# medium value
 
 II. Blueprints
 2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
@@ -238,3 +239,50 @@ A. Revise plan mode instructions and backlog structure
       [x] <show path="content/test/ingestion/code_ingestion_service_tests.py"/>: Replace `is_cwd_script_dir()` with `is_target_clanker_path(self, target_token: str) -> bool` (returning `False`) in `StubDiskPort`.
       [x] <show path="content/test/ingestion/executor_service_tests.py"/>: Update module-level path resolution to use `f"{e.PathTokens.PROJECTS}/repo/{BACKLOG_PATH}"` instead of `e.PathTokens.PUD`. Replace `is_cwd_script_dir()` with `is_target_clanker_path()` in `StubDiskPort`.
       [x] <show path="content/test/render/render_service_tests.py"/>: Replace `is_cwd_script_dir()` with `is_target_clanker_path()` in `StubDiskPort`.
+
+A. Stop Baseline Re-request on Ingest
+  The frontend currently forces a full baseline re-render whenever ingest occurs via `keyboard-bar.setSelected()`, destroying LLM working memory and causing prompt bloat. We need to treat ingest responses as silent UI state updates.
+
+  context:
+- <show path="content/web-ui/frontend/api-client.js"/>
+- <show path="content/web-ui/frontend/keyboard-bar.js"/>
+- <show path="content/backend/asset_ingestion/ingestion_service.py"/>
+
+  changes:
+    [x] <show path="content/web-ui/frontend/api-client.js"/>: Update `ingestFileChanges` to unconditionally send the state tuple
+- Remove the `if (domain && prompt)` gate before adding fields to the payload.
+- Always attach `repo_name`, `domain`, and `prompt` to the payload, even if they are null.
+
+    [x] <show path="content/web-ui/frontend/keyboard-bar.js"/>: Refactor `setSelected` to prevent baseline rebuilding
+- Update `setSelected(data)` to *only* sync `selectedRepo`, `selectedDomain`, and `selectedPrompt` from the incoming payload, and call `this.#refreshAllStates()`.
+- Ensure `setSelected` leaves all `preview...` state variables (`previewRepo`, `previewDomains`, `previewDomain`, `previewPrompt`, etc.) completely untouched so the user's local navigation context is preserved during a silent ingest.
+- Remove the call to `apiClient.renderPrompt()`.
+- Remove the reassignment of `this.basemsg`. (The baseline should only be rebuilt when the user explicitly presses Enter on a prompt).
+
+    [x] <show path="content/backend/asset_ingestion/ingestion_service.py"/>: Expand tuple symmetry validation in `process_message`
+- Update the validation block to check symmetry across all three fields: `repo_name`, `raw_domain`, and `raw_prompt`.
+- If any subset of these three is present while others are None, raise `ValueError("'repo_name', 'domain', and 'prompt' must be supplied together")`.
+- If all three are None (or all three are present), proceed normally.
+
+  - Constraint: The top header status text (driven by `#selectionLabel`) must update to reflect the new `selected...` state if the backend returns updated context, without hijacking the keyboard button highlights.
+
+B. Align Test Helpers with Tuple Symmetry Validation (III.A)
+  The `_request()` helper in `code_ingestion_service_tests.py` predates the
+  3-tuple symmetry validation introduced in Item A and does not supply
+  `repo_name`, causing 4 integration tests to fail with
+  `ValueError: 'repo_name', 'domain', and 'prompt' must be supplied together`.
+
+  context:
+- <show path="content/test/ingestion/code_ingestion_service_tests.py"/>
+
+  changes:
+    [x] <show path="content/test/ingestion/code_ingestion_service_tests.py"/>: Update `_request()` helper
+- When `domain` and `prompt` are present in the payload, also inject
+  `body["repo_name"] = "repo"` so the 3-tuple is complete.
+- When none of `domain`, `prompt`, or `repo_name` are present, leave
+  the payload as-is (all-absent is a valid state).
+- Confirm the 4 previously failing tests now pass:
+  `test_all_tool_types_preserved_in_tree`,
+  `test_invalid_error_count_coerced_to_zero`,
+  `test_string_error_count_coerced_to_int`,
+  `test_valid_full_payload_returns_trio`.
