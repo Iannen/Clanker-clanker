@@ -25,7 +25,10 @@ class ExecutorServiceImpl(d.ExecutorService):
 
     def _get_config(self, config: StrEnum, repo_name: str) -> e.Config | d.Missing | d.Malformed:
         try:
-            val = config.value.replace(e.PathTokens.PUD, f"{e.PathTokens.PROJECTS}/{repo_name}", 1)
+            val = config.value
+            if not val.startswith(e.PathTokens.SHARED) and not val.startswith(e.PathTokens.PROJECTS):
+                val = f"{e.PathTokens.PROJECTS}/{repo_name}/{val}"
+
             raw_content = self.files.get_file_contents(val)
             return e.Config(config.name, val, self.cfg_ingestor.get_as_dict(raw_content))
         except d.NoSuchFile: return d.Missing(config.name, val)
@@ -50,9 +53,7 @@ class ExecutorServiceImpl(d.ExecutorService):
     @staticmethod
     def _prefix_path(path: str, repo_name: str) -> str:
         projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
-        if path.startswith(e.PathTokens.PUD):
-            return path.replace(e.PathTokens.PUD, projects_base, 1)
-        if path.startswith(e.PathTokens.SHARED):
+        if path.startswith(e.PathTokens.SHARED) or path.startswith(e.PathTokens.PROJECTS):
             return path
         return f"{projects_base}/{path}"
 
@@ -189,8 +190,6 @@ class ExecutorServiceImpl(d.ExecutorService):
 
         doc_edit_params = [(n, "doc_edit", None) for n in doc_edits] + [(n, "section_edit", n.section_header.strip()) for n in section_edits]
         
-        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
-
         for node, tool_name, section in doc_edit_params:
             name = node.doc_name.strip()
             err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
@@ -198,7 +197,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 document_edit_errors.append(err)
                 errored_nodes.add(id(node))
                 continue
-            target_path = file_obj.path.replace(e.PathTokens.PUD, projects_base, 1)
+            target_path = self._prefix_path(file_obj.path, repo_name)
             try:
                 raw = self.files.get_file_contents(target_path)
             except Exception as ex:
@@ -324,7 +323,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 
             name = node.doc_name.strip()
             err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
-            target_path = file_obj.path.replace(e.PathTokens.PUD, projects_base, 1)
+            target_path = self._prefix_path(file_obj.path, repo_name)
             raw = raws[target_path]
             
             if file_obj.truncation_spec is None:

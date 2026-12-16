@@ -62,8 +62,12 @@ class ClankController:
         return (200, "application/json", {dirname: asdict(boot_res) for dirname, boot_res in result.items()})
 
     @POST("/api/clankerize")
-    def clankerize(self, body: dict, path: str) -> tuple[int, str, dict]:
-        result = self.ingestion.initialize_workspace()
+    def clankerize(self, body: dict, path: str) -> tuple[int, str, dict | str]:
+        repo_name = body.get("repo_name")
+        if not repo_name:
+            return (400, "text/plain", "Missing 'repo_name'")
+            
+        result = self.ingestion.initialize_workspace(repo_name)
         return (200, "application/json", asdict(result))
 
     @POST("/api/render-prompt")

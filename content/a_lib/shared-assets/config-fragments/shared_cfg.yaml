@@ -14,8 +14,8 @@ prompts:
     render:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
-              {name: backlog.backlog, from_line: 'I. Scratchpad', up_to: 'II. Refinements', section: I. Scratchpad},
-              {name: backlog.backlog, from_line: 'II. Refinements', up_to: 'III. Slated for implementation', section: II. Refinements},
+              {name: backlog.backlog, from_line: 'I. Scratchpad', up_to: 'II. Blueprints', section: I. Scratchpad},
+              {name: backlog.backlog, from_line: 'II. Blueprints', up_to: 'III. Slated for implementation', section: II. Blueprints},
               {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation},
               section_edit.output-template]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [plan-mode.mode_instruction]}

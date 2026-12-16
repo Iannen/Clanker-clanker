@@ -26,7 +26,7 @@ class DiskPort(ABC):
     def delete_file(self, tokenized_path: str) -> None: ...  # raises: InvalidPathToken, NoSuchFile, FileAccessError
 
     @abstractmethod
-    def is_cwd_script_dir(self) -> bool: ...
+    def is_target_clanker_path(self, target_token: str) -> bool: ...
 
     @abstractmethod
     def get_file_paths(

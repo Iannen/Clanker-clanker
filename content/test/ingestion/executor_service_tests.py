@@ -17,7 +17,7 @@ SectionEdit = _parser.SectionEdit
 ToolCalls = _parser.ToolCalls
 
 BACKLOG_PATH = e.PudAssets.Documentation.BACKLOG
-RESOLVED_BACKLOG_PATH = BACKLOG_PATH.replace(e.PathTokens.PUD, f"{e.PathTokens.PROJECTS}/repo")
+RESOLVED_BACKLOG_PATH = f"{e.PathTokens.PROJECTS}/repo/{BACKLOG_PATH}"
 BACKLOG_NAME = BACKLOG_PATH.rsplit("/", 1)[-1]
 
 
@@ -48,7 +48,7 @@ class StubDiskPort(d.DiskPort):
     def delete_file(self, tokenized_path: str) -> None:
         self._contents.pop(tokenized_path, None)
 
-    def is_cwd_script_dir(self) -> bool:
+    def is_target_clanker_path(self, target_token: str) -> bool:
         return False
 
     def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:

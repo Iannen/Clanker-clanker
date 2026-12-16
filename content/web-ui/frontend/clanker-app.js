@@ -84,6 +84,7 @@ class ClankerApp extends EzUI {
             this.toast.show(e.detail);
         } },
         { target: 'self', event: 'engage-scroll-lock', handler: () => {
+            console.log("sle")
             this.messagesBox.scrollLock = true;
         } },
         { target: 'messagesBox', event: 'focus-input', handler: () => {

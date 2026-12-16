@@ -33,28 +33,26 @@ class IngestionServiceImpl(d.IngestionService):
         except IsADirectoryError: return e.Filereq(filereq.name, filereq.value, "")
         except d.NoSuchFile: return d.Missing(filereq.name, filereq.value)
 
-    def get_runtime_config(self, base_token: str = e.PathTokens.PUD) -> d.BootResult:
+    def get_runtime_config(self, repo_name: str) -> d.BootResult:
         ec = ErrorCollector()
         clank_classifier = ItemClassifier(ec)
         pud_classifier = ItemClassifier(ec)
+        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
 
         for req in [*e.ClankerAssets.templates, *e.ClankerAssets.layouts]: clank_classifier.classify(self._get_file_req(req))
         
         for req in [*e.PudAssets.Directories, *e.PudAssets.Files, *e.PudAssets.Documentation]: 
-            if base_token != e.PathTokens.PUD:
-                path = req.value.replace(e.PathTokens.PUD, base_token)
-                try: 
-                    content = self.files.get_file_contents(path)
-                    r = e.Filereq(req.name, path, content)
-                except IsADirectoryError: r = e.Filereq(req.name, path, "")
-                except d.NoSuchFile: r = d.Missing(req.name, path)
-                pud_classifier.classify(r)
-            else:
-                pud_classifier.classify(self._get_file_req(req))
+            path = f"{projects_base}/{req.value}"
+            try: 
+                content = self.files.get_file_contents(path)
+                r = e.Filereq(req.name, path, content)
+            except IsADirectoryError: r = e.Filereq(req.name, path, "")
+            except d.NoSuchFile: r = d.Missing(req.name, path)
+            pud_classifier.classify(r)
 
         def get_cfg(config, is_pud):
-            if is_pud and base_token != e.PathTokens.PUD:
-                path = config.value.replace(e.PathTokens.PUD, base_token)
+            if is_pud:
+                path = f"{projects_base}/{config.value}"
                 try:
                     raw_content = self.files.get_file_contents(path)
                     return e.Config(config.name, path, self.cfg_ingestor.get_as_dict(raw_content))
@@ -63,8 +61,8 @@ class IngestionServiceImpl(d.IngestionService):
             return self._get_config(config)
             
         def get_asset_pack(token, roots, is_pud):
-            if is_pud and base_token != e.PathTokens.PUD:
-                try: return e.AssetPack(base_token, self.files.get_dir_manifest(base_token, roots))
+            if is_pud:
+                try: return e.AssetPack(projects_base, self.files.get_dir_manifest(projects_base, roots))
                 except d.NoSuchFile: return d.Missing(token, roots)
             return self._get_asset_pack(token, roots)
 
@@ -74,8 +72,8 @@ class IngestionServiceImpl(d.IngestionService):
             clank_classifier.classify(get_cfg(e.ClankerAssets.Configs.sys_cfg, False)),
             clank_classifier.classify(self._get_asset_pack(e.PathTokens.SHARED, ["content/a_lib"])),
             pud_classifier.classify(get_cfg(e.PudAssets.Configs.configuration_file, True)),
-            pud_classifier.classify(get_asset_pack(e.PathTokens.PUD, [".clanker"], True)),
-            pud_classifier.classify(get_asset_pack(e.PathTokens.PUD, None, True)),
+            pud_classifier.classify(get_asset_pack(e.PathTokens.PROJECTS, [".clanker"], True)),
+            pud_classifier.classify(get_asset_pack(e.PathTokens.PROJECTS, None, True)),
         )
         clank_classifier.complain()
         pud_result = pud_classifier.evaluate()
@@ -93,19 +91,20 @@ class IngestionServiceImpl(d.IngestionService):
         dirs = self.files.get_project_directories()
         res = {}
         for dirname in dirs:
-            base_token = f"{e.PathTokens.PROJECTS}/{dirname}"
-            res[dirname] = self.get_runtime_config(base_token)
+            res[dirname] = self.get_runtime_config(dirname)
         return res
 
-    def initialize_workspace(self) -> d.BootResult:
-        if self.files.is_cwd_script_dir():
+    def initialize_workspace(self, repo_name: str) -> d.BootResult:
+        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
+        if self.files.is_target_clanker_path(projects_base):
             raise e.CorruptClanker("Clanker repository initialized is beyond scope of app.")
+            
         for dir_path in e.RepoContract.DIRS_TO_CREATE:
-            self.files.create_dir(dir_path)
+            self.files.create_dir(f"{projects_base}/{dir_path}")
 
         for from_path, to_path in e.RepoContract.MAPPINGS:
-            self.files.copy_file(from_path=from_path, to_path=to_path)
-        return self.get_runtime_config()
+            self.files.copy_file(from_path=from_path, to_path=f"{projects_base}/{to_path}")
+        return self.get_runtime_config(repo_name)
 
     def process_message(self, body: dict) -> tuple[str | None, e.Domain | None, e.Prompt | None, Any, int]:
         """Wire entry point: owns the flat {content, domain, prompt} contract.

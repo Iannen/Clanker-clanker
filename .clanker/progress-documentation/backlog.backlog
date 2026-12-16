@@ -42,21 +42,19 @@ I. Scratchpad
 
 - mouse scroll dont free scroll lock
 
+- no api copy paste based browser mode must make return.
+ - perhaps alt+enter working fine is enough?
+    - just insert harness reply on next turn but no loop? 
+
 - tool ideas
   - 'append to' tool: makes migrations much easier on the reviewer
-  - tool to pull fresh state of backlog sections: right now they are provided one-time
+  - show doc / doc_section tool
+  - grep tool 
+  - git tool
 
-- add grep tool:
-  - `<grep_tool cmd="short grep example"/>`
-  - restrict output, return warning if too large
-  - constrain on meta files only
-
-- git related tool calls
-- give implement prompt access to test tool
-
-- Executor service, to handle tool calls
-  - we have this. it should absorb ingestion functionality with regards to effectuating tc's
-  - ingestion becomes responsible for converting domain and prompt json to entities, assitantmsg to parseresult
+- tool description compilation in renderservice
+  - gather an inject in one location, file extension to detect them, and differentiate envelopment tc decription (tool_calls), which holds intro prose, from other tool calls
+  - the compilation becomes 'eval the outer tool_calls envelopment into existence (only has intro prose)'. then for each other tool call, append the children to the envelopment
 
 - documents (like the backlog sections) might be given a static meta-tag representation with `<show>` tool call functionality so they can be lazily loaded instead of pre-delivered
 
@@ -79,7 +77,10 @@ Promptable/persisted backlog items
   - Then files to work on already settled -> get to work implementing
 
 # high value
-II. Refinements
+
+- the frontend should no longer request a new 'baseline' when it receives ingestion results. this fks llm memory of initial state & causes PP on loc / backlog edits
+
+II. Blueprints
 2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
 - why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
 - done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
@@ -112,9 +113,28 @@ II. Refinements
 - why: the server currently operates on the working directory of the process, requiring the operator to start it from the correct repo directory; this is opaque, error-prone, and makes multi-repo workflows impossible without restarting the server
 - done when: the server starts without scanning anything; a dedicated endpoint discovers repos by scanning the server's parent directory and returns a list of options; the frontend kb bar offers repo selection (clearing domain/prompt selection on change); the selected repo is tracked as frontend state and used to scope all subsequent operations
 - scope: in: repo discovery endpoint (defaulting to parent dir), frontend selection flow in kb bar, backend request scoping to the selected repo; out: repo management (creating/deleting repos), system config overrides for discovery paths
+
+5. Implement the six-tier context compaction strategy
+- why: as agent sessions grow long, raw conversation history exceeds context windows. Standard truncation loses critical macro goals or active working set state. A deterministic, tiered memory architecture is required to maintain functional context across multi-turn sessions without blowing up token limits.
+- where: prompt rendering / context assembly pipeline
+
+```
+1. **`<system_instructions>` (Static)**
+   * Role definition, behavioral rules, and tool schemas; immutable for the entire session.
+2. **`<repo_map>` (Slow-Mutating)**
+   * Repository structure with deterministic metadata (LOC, symbols), accumulating 1-line descriptions of tucked files across compactions.
+3. **`<active_files>` (Hot Working Set)**
+   * Full verbatim disk contents of files triaged as `keeper` for immediate upcoming work; re-evaluated on every compaction.
+4. **`<historical_summary>` (Macro Memory)**
+   * Long-horizon synthesis merging `prev_historical_summary` + `prev_recent_summary`, retaining overarching goals, settled decisions, and completed milestones.
+5. **`<recent_summary>` (Tactical Memory)**
+   * High-resolution summary of the ~60% compacted turn slice, capturing recent changes, dead-ends, current state, and next steps.
+6. **`<conversation_tail>` (Fresh Window)**
+   * Newest ~40% of turns kept verbatim, with bulky tool outputs replaced by lightweight `<system_note>` pointers to `<active_files>` or `<repo_map>`.
+```
+- open: Most things. this is just introductory
 III. Slated for implementation
 IIII. Implemented
-
 4. Repository selection at boot (Phase 1: Discovery & Mapping)
   - why: The server currently operates on the process working directory, which is opaque and prevents multi-repo workflows. To support a future selection UI, the backend must first be able to identify and provide a boot result for every potential repository in the workspace.
   - preamble: This phase introduces repository discovery and multi-repo boot mapping. It does not yet alter the downstream `render-prompt` or `ingest` endpoints, nor does it add the selection UI.
@@ -180,3 +200,41 @@ IIII. Implemented
       - Add `get_project_directories() -> list[str]` to `StubDiskPort`.
       - Update all `service.generate_harness_reply(...)` calls to pass `repo_name` as the first argument.
       - Align mock dictionary keys to match the resolved `<PROJECTS>/<repo_name>` path structure.
+
+A. Revise plan mode instructions and backlog structure
+  Replaced linear item promotion (I -> II -> III) with persistent Section II Blueprints that spawn standalone Section III execution specs.
+  context:
+- <show path="content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction"/>
+- <show path="content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template"/>
+- <show path="content/a_lib/shared-assets/prompt-fragments/output-instructions/section_edit.output-template"/>
+  changes:
+    [x] <show path="content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/plan-mode.mode_instruction"/>: Redefine backlog sections and planning workflow
+- Set Section I (Scratchpad) as unitemized raw capture feeding Section II or III directly.
+- Redefine Section II as persistent Blueprints (`n.`) with `why`, optional `where`, `done when`, `open`, and optional fenced examples—no file paths or implementation details.
+- Redefine Section III (Slated for implementation) as self-contained lettered specs (`<letter>. <header> [(II.<n>)]`) with explicit `context:` (`<show>`), `changes:`, and optional fenced reference code, forbidding cross-section references.
+- Establish planning consultant stance, targeted `<show>` inspection, conversational fenced draft previews, and explicit user consent before `<section_edit>`.
+    [x] <show path="backlog.backlog"/>: Align Section II header to `II. Blueprints`
+- Rename `II. Refinements` to `II. Blueprints` to match the updated plan-mode schema.
+
+  [x] A. Deprecate PathTokens.PUD and replace with explicit project scoping (II.4)
+    Strips the `cwd`-dependent `<PUD>` path token entirely. Projects are now strictly scoped under `<PROJECTS>/<repo_name>`, and static entity paths are made relative. The clankerize API is updated to require a project name.
+    
+    context:
+- <show path="content/backend/core/core/entities.py"/>
+  changes:
+    [x] <show path="content/backend/core/core/entities.py"/>: Remove `PUD = "<PUD>"` from `PathTokens`. Make all `PudAssets` and `PROG_DOCS` paths relative by stripping the `PathTokens.PUD + ` prefix.
+    [x] <show path="content/backend/adapters/disk_adapter.py"/>: Remove `self.pud_path = Path.cwd()`. Remove `<PUD>` handling from `_resolve_tokenized_path`, `get_file_paths`, and `get_dir_manifest`. Replace `is_cwd_script_dir()` with `is_target_clanker_path(target_token: str) -> bool`. Update `delete_file` empty directory cleanup to dynamically resolve the project root if the path starts with `<PROJECTS>`.
+    [x] <show path="content/backend/core/engine_deps/ports.py"/>: Remove `is_cwd_script_dir()` from the `DiskPort` interface and add `is_target_clanker_path()`.
+    [x] <show path="content/backend/asset_ingestion/ingestion_service.py"/>: Change `initialize_workspace()` and `get_runtime_config()` to accept a `repo_name` argument. Prepend `PROJECTS/<repo_name>` to relative paths when interacting with the disk port. Use `is_target_clanker_path()` to deny clankerizing over the Clanker source directory. Update `get_projects_boot_map` to pass `dirname` to `get_runtime_config`.
+    [x] <show path="content/backend/executor/executor_service.py"/>: Remove `<PUD>` replacement logic in `_prefix_path`, `_get_config`, and document edit targets. Instead, prepend the project base if a path doesn't start with `<SHARED>` or `<PROJECTS>`.
+    [x] <show path="content/backend/render_pipeline/render_service.py"/>: Remove `<PUD>` replacement in `_res_multi_doc`. Prepend the project base for relative paths.
+    [x] <show path="content/backend/controller.py"/>: Update `/api/clankerize` to require `repo_name` in the request body, returning a 400 error if missing, and pass it to `initialize_workspace`.
+    [x] <show path="content/web-ui/frontend/api-client.js"/>: Declare `clankerize(repo_name)` in the `ApiClient` class to POST to `/api/clankerize`.
+
+  [x] B. Realignment of integration tests for project scoping
+    Follow-up to III.A. Updates integration tests to align with the deprecation of `PathTokens.PUD` and the removal of `is_cwd_script_dir`.
+    
+    changes:
+      [x] <show path="content/test/ingestion/code_ingestion_service_tests.py"/>: Replace `is_cwd_script_dir()` with `is_target_clanker_path(self, target_token: str) -> bool` (returning `False`) in `StubDiskPort`.
+      [x] <show path="content/test/ingestion/executor_service_tests.py"/>: Update module-level path resolution to use `f"{e.PathTokens.PROJECTS}/repo/{BACKLOG_PATH}"` instead of `e.PathTokens.PUD`. Replace `is_cwd_script_dir()` with `is_target_clanker_path()` in `StubDiskPort`.
+      [x] <show path="content/test/render/render_service_tests.py"/>: Replace `is_cwd_script_dir()` with `is_target_clanker_path()` in `StubDiskPort`.

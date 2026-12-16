@@ -28,6 +28,15 @@ export class ApiClient {
         return response.json();
     }
 
+    async clankerize(repo_name) {
+        return this.#post('/api/clankerize', {
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ repo_name })
+        }, 'clankerize');
+    }
+
     async renderPrompt(repo_name, domain, prompt) {
         return this.#post('/api/render-prompt', {
             headers: {

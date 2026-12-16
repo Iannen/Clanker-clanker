@@ -34,7 +34,7 @@ class StubDiskPort(d.DiskPort):
     def delete_file(self, tokenized_path: str) -> None:
         pass
 
-    def is_cwd_script_dir(self) -> bool:
+    def is_target_clanker_path(self, target_token: str) -> bool:
         return False
 
     def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
