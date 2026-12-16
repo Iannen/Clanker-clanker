@@ -84,6 +84,7 @@ class ClankerApp extends EzUI {
             this.toast.show(e.detail);
         } },
         { target: 'self', event: 'engage-scroll-lock', handler: () => {
+            console.log("sle")
             this.messagesBox.scrollLock = true;
         } },
         { target: 'messagesBox', event: 'focus-input', handler: () => {
@@ -107,17 +108,9 @@ class ClankerApp extends EzUI {
     async setup() {
         this.inputBox.disabled = true;
         try {
-            const boot = await apiClient.boot();
-
-            if (boot.type === 'terminate') {
-                const crits = boot.report?.critical_complaints?.length || 0;
-                this.toast.show('❌ Boot failed: ' + crits + ' critical complaint(s)');
-            } else if (boot.type === 'clankerize') {
-                this.toast.show('⚠️ Workspace needs clankerization');
-            } else {
-                this.keyboardBar.setDomains(boot.shared_domains, boot.pud_domains);
-                this.messagesBox.welcomeText = "Bootstrap completed successfully";
-            }
+            const bootMap = await apiClient.boot();
+            this.keyboardBar.setProjects(bootMap);
+            this.messagesBox.welcomeText = "Bootstrap completed successfully";
         } catch (error) {
             this.toast.show('❌ ' + (error.message || 'Boot failed'));
         }

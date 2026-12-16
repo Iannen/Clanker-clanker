@@ -38,7 +38,7 @@ class StubDiskPort(d.DiskPort):
     def delete_file(self, tokenized_path: str) -> None:
         pass
 
-    def is_cwd_script_dir(self) -> bool:
+    def is_target_clanker_path(self, target_token: str) -> bool:
         return False
 
     def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
@@ -46,6 +46,9 @@ class StubDiskPort(d.DiskPort):
 
     def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
         return set()
+
+    def get_project_directories(self) -> list[str]:
+        return []
 
 
 class StubConfigParserPort(d.ConfigParserPort):
@@ -69,6 +72,7 @@ def _request(content: str, doc_files: list[dict] | None = None) -> dict:
     if doc_files is None:
         return body
 
+    body["repo_name"] = "repo"
     body["domain"] = {"name": "d", "prompts": [], "resolvers": []}
     body["prompt"] = {
         "name": "p",
@@ -124,7 +128,7 @@ class TestProcessMessageWireContract(unittest.TestCase):
 
     def test_content_alone_returns_trio_with_none_entities(self):
         raw = _envelope(Create(["```python\nx = 1\n```"], path="src/brand_new.py"))
-        domain, prompt, tree, error_count = self.service.process_message({"content": raw})
+        repo_name, domain, prompt, tree, error_count = self.service.process_message({"content": raw})
 
         self.assertIsNone(domain)
         self.assertIsNone(prompt)
@@ -134,7 +138,7 @@ class TestProcessMessageWireContract(unittest.TestCase):
         self.assertEqual(creates[0].path, "src/brand_new.py")
 
     def test_empty_content_returns_empty_tree(self):
-        domain, prompt, tree, error_count = self.service.process_message({"content": ""})
+        repo_name, domain, prompt, tree, error_count = self.service.process_message({"content": ""})
 
         self.assertIsNone(domain)
         self.assertIsNone(prompt)
@@ -145,8 +149,8 @@ class TestProcessMessageWireContract(unittest.TestCase):
 
     def test_parse_errors_collected_in_tree_not_raised(self):
         """Malformed markup produces parse errors in the tree, not exceptions."""
-        raw = '<tool_calls num_calls="1"><create path="src/foo.py">'
-        domain, prompt, tree, error_count = self.service.process_message({"content": raw})
+        raw = '<tool_calls num_calls="1"><cr' + 'eate path="src/foo.py">'
+        repo_name, domain, prompt, tree, error_count = self.service.process_message({"content": raw})
 
         self.assertIsNone(domain)
         self.assertIsNone(prompt)
@@ -160,7 +164,7 @@ class TestProcessMessageWireContract(unittest.TestCase):
             Create(["```python\nx = 1\n```"], path="src/foo.py"),
             Show(path="bar.py"),
         )
-        domain, prompt, tree, error_count = self.service.process_message(_request(raw, []))
+        repo_name, domain, prompt, tree, error_count = self.service.process_message(_request(raw, []))
 
         self.assertIsNotNone(domain)
         self.assertIsNotNone(prompt)
@@ -182,7 +186,7 @@ class TestProcessMessageWireContract(unittest.TestCase):
             Delete(path="c.py"),
             Show(path="d.py"),
         )
-        domain, prompt, tree, error_count = self.service.process_message(_request(raw, []))
+        repo_name, domain, prompt, tree, error_count = self.service.process_message(_request(raw, []))
 
         self.assertEqual(error_count, 0)
         self.assertEqual(len(tree.get(Create)), 1)
@@ -196,12 +200,12 @@ class TestProcessMessageWireContract(unittest.TestCase):
         raw = _envelope(Create(["x = 1"], path="a.py"))
         req = _request(raw, [])
         req["error_count"] = "not-an-integer"
-        domain, prompt, tree, error_count = self.service.process_message(req)
+        repo_name, domain, prompt, tree, error_count = self.service.process_message(req)
         self.assertEqual(error_count, 0)
 
     def test_string_error_count_coerced_to_int(self):
         raw = _envelope(Create(["x = 1"], path="a.py"))
         req = _request(raw, [])
         req["error_count"] = "2"
-        domain, prompt, tree, error_count = self.service.process_message(req)
+        repo_name, domain, prompt, tree, error_count = self.service.process_message(req)
         self.assertEqual(error_count, 2)

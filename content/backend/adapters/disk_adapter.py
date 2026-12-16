@@ -6,16 +6,16 @@ from backend.core import PathTokens
 class LinuxDiskAdapter(DiskPort):
     def __init__(self) -> None:
         self.clanker_path = Path(os.path.realpath(__file__)).parent.parent.parent.parent
-        self.pud_path = Path.cwd()
+        self.project_dir = Path(os.path.realpath(__file__)).parent.parent.parent.parent.parent
 
     def _resolve_tokenized_path(self, tokenized_path: str) -> Path:
         str_path = str(tokenized_path)
-        if str_path.startswith(PathTokens.PUD):
-            rel_path = str_path[len(PathTokens.PUD):].lstrip("/")
-            return self.pud_path / rel_path
-        elif str_path.startswith(PathTokens.SHARED):
+        if str_path.startswith(PathTokens.SHARED):
             rel_path = str_path[len(PathTokens.SHARED):].lstrip("/")
             return self.clanker_path / rel_path
+        elif str_path.startswith(PathTokens.PROJECTS):
+            rel_path = str_path[len(PathTokens.PROJECTS):].lstrip("/")
+            return self.project_dir / rel_path
         raise InvalidPathToken from ValueError(f"Path does not start with a recognized BasePathToken: {tokenized_path}")
 
     def _read_path_as_string(self, target_path: Path) -> str:
@@ -69,7 +69,11 @@ class LinuxDiskAdapter(DiskPort):
         except (PermissionError, OSError) as ex:
             raise FileAccessError from ex
 
-        base = self.pud_path if target_path.is_relative_to(self.pud_path) else self.clanker_path
+        if tokenized_path.startswith(PathTokens.PROJECTS):
+            base = self.project_dir
+        else:
+            base = self.clanker_path
+
         parent = target_path.parent
         while parent != base and parent.is_relative_to(base):
             if not any(parent.iterdir()):
@@ -78,8 +82,12 @@ class LinuxDiskAdapter(DiskPort):
             else:
                 break
 
-    def is_cwd_script_dir(self) -> bool:
-        return self.pud_path.resolve() == self.clanker_path.resolve()
+    def is_target_clanker_path(self, target_token: str) -> bool:
+        try:
+            target_path = self._resolve_tokenized_path(target_token)
+            return target_path.resolve() == self.clanker_path.resolve()
+        except InvalidPathToken:
+            return False
 
     def get_file_paths(
         self,
@@ -87,10 +95,10 @@ class LinuxDiskAdapter(DiskPort):
         rel_roots: list[str],
         missing_ok: bool = False
     ) -> set[str]:
-        if basepath_token == PathTokens.PUD:
-            base_dir = self.pud_path
-        elif basepath_token == PathTokens.SHARED:
+        if basepath_token == PathTokens.SHARED:
             base_dir = self.clanker_path
+        elif basepath_token.startswith(PathTokens.PROJECTS):
+            base_dir = self._resolve_tokenized_path(basepath_token)
         else:
             raise InvalidPathToken from ValueError(f"Unrecognized basepath token: {basepath_token}")
 
@@ -119,10 +127,10 @@ class LinuxDiskAdapter(DiskPort):
         basepath_token: str,
         rel_roots: list[str] | None = None
     ) -> set[str]:
-        if basepath_token == PathTokens.PUD:
-            base_dir = self.pud_path
-        elif basepath_token == PathTokens.SHARED:
+        if basepath_token == PathTokens.SHARED:
             base_dir = self.clanker_path
+        elif basepath_token.startswith(PathTokens.PROJECTS):
+            base_dir = self._resolve_tokenized_path(basepath_token)
         else:
             raise InvalidPathToken from ValueError(f"Unrecognized basepath token: {basepath_token}")
 
@@ -150,3 +158,11 @@ class LinuxDiskAdapter(DiskPort):
         except (PermissionError, UnicodeDecodeError) as ex:
             raise FileAccessError from ex
         return resolved_files
+
+    def get_project_directories(self) -> list[str]:
+        if not self.project_dir.exists():
+            return []
+        try:
+            return [d.name for d in self.project_dir.iterdir() if d.is_dir()]
+        except OSError as ex:
+            raise FileAccessError from ex

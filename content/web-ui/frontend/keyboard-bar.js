@@ -1,11 +1,11 @@
 import { EzUI, register } from './ez-ui.js';
 import { apiClient } from './api-client.js';
 
-const sharedDomKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
-const pudDomKeys = ['q', 'w', 'e', 'r'];
+const projectKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+const domainKeys = ['q', 'w', 'e', 'r', 't', 'y'];
 const promptKeys = ['a', 's', 'd', 'f'];
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']);
-const boundKeys = new Set([...sharedDomKeys, ...pudDomKeys, ...promptKeys, 'Enter']);
+const boundKeys = new Set([...projectKeys, ...domainKeys, ...promptKeys, 'Enter']);
 
 const BTN_BASE = 'kb-btn inline-flex items-center justify-center min-w-9 min-h-9 px-2 py-1 rounded-md border text-xs font-mono cursor-pointer transition-colors gap-1';
 const BTN_STATES = {
@@ -42,12 +42,12 @@ const html = `
 
         <div id="kb-zone2-wrap" data-link="class:zone2Classes">
             <div id="kb-zone2" class="flex flex-col flex-1 min-h-0">
-                ${buildRow('Shared-Dom', sharedDomKeys)}
-                ${buildRow('Pud-Dom', pudDomKeys)}
+                ${buildRow('Projects', projectKeys)}
+                ${buildRow('Domains', domainKeys)}
                 ${buildRow('Prompt', promptKeys)}
 
                 <div id="kb-preview-label" class="text-sm font-mono text-[#d1d5db] mb-2 border-l-2 border-[#6ee7b7] pl-2 select-none" data-link="textContent:previewLabel">— → —</div>
-                <div id="rendered" class="mt-1 font-mono text-sm flex-1 min-h-0 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-link="textContent:rendered">No prompt rendered yet — select a domain and prompt key</div>
+                <div id="rendered" class="mt-1 font-mono text-sm flex-1 min-h-0 overflow-y-auto bg-[#030712] border border-[#1f2937] rounded p-2 whitespace-pre-wrap text-[#9ca3af]" data-link="textContent:rendered">No prompt rendered yet — select a project, domain, and prompt key</div>
             </div>
         </div>
     </div>
@@ -56,13 +56,14 @@ const html = `
 class KeyboardBar extends EzUI {
     html = html;
     className = 'contents';
-    //className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4';
-    //className = 'w-full bg-[#111827] overflow-hidden flex flex-col p-4 flex-1 min-h-0';
 
     props = {
+        selectedRepo: null,
         selectedDomain: null,
         selectedPrompt: null,
         selectedRendered: null,
+        previewRepo: null,
+        previewDomains: null,
         previewDomain: null,
         previewPrompt: null,
         previewRendered: null,
@@ -73,11 +74,12 @@ class KeyboardBar extends EzUI {
         wrap: '#kb-wrap',
     };
     focus() { this.wrap.focus(); }
+    
     bindings = {
         glyph: () => this.collapsed ? '▸' : '▾',
-        headerStatus: () => this.#selectionLabel(this.selectedDomain, this.selectedPrompt, this.selectedRendered),
-        previewLabel: () => this.#selectionLabel(this.previewDomain, this.previewPrompt, this.previewRendered),
-        rendered: () => this.previewRendered?.text ?? 'No prompt rendered yet — select a domain and prompt key',
+        headerStatus: () => this.#selectionLabel(this.selectedRepo, this.selectedDomain, this.selectedPrompt, this.selectedRendered),
+        previewLabel: () => this.#selectionLabel(this.previewRepo, this.previewDomain, this.previewPrompt, this.previewRendered),
+        rendered: () => this.previewRendered?.text ?? 'No prompt rendered yet — select a project, domain, and prompt key',
         wrapClasses: () => this.collapsed
             ? 'w-full bg-[#111827] overflow-hidden flex flex-col p-4'
             : 'w-full bg-[#111827] overflow-hidden flex flex-col p-4 flex-1 min-h-0',
@@ -93,18 +95,28 @@ class KeyboardBar extends EzUI {
     ];
 
     #busy = false;
-    #sharedDomains = [];
-    #pudDomains = [];
+    #projects = [];
     basemsg = null;
 
-    getSelected() { return { domain: this.selectedDomain, prompt: this.selectedPrompt }; }
+    getSelected() { 
+        return { 
+            repo_name: this.selectedRepo?.name, 
+            domain: this.selectedDomain, 
+            prompt: this.selectedPrompt 
+        }; 
+    }
 
-    setDomains(shared, pud) {
-        this.#sharedDomains = shared || [];
-        this.#pudDomains = pud || [];
+    setProjects(bootMap) {
+        this.#projects = Object.entries(bootMap || {}).map(([name, result]) => ({
+            name,
+            result
+        }));
+        this.selectedRepo = null;
         this.selectedDomain = null;
         this.selectedPrompt = null;
         this.selectedRendered = null;
+        this.previewRepo = null;
+        this.previewDomains = null;
         this.previewDomain = null;
         this.previewPrompt = null;
         this.previewRendered = null;
@@ -115,29 +127,19 @@ class KeyboardBar extends EzUI {
     async setSelected(data) {
         if (!data) return;
 
+        this.selectedRepo = this.#projects.find(p => p.name === data.repo_name) || null;
         this.selectedDomain = data.domain ?? null;
         this.selectedPrompt = data.prompt ?? null;
-        this.selectedRendered = null;
-        this.previewDomain = null;
-        this.previewPrompt = null;
-        this.previewRendered = null;
+        
         this.#refreshAllStates();
-
-        if (!this.selectedDomain || !this.selectedPrompt) {
-            this.basemsg = null;
-            return;
-        }
-
-        const response = await apiClient.renderPrompt(this.selectedDomain, this.selectedPrompt);
-        this.selectedRendered = response;
-        this.basemsg = { role: 'user', content: response.text };
     }
 
-    #selectionLabel(dom, prompt, rendered) {
-        if (!dom && !prompt) return 'Nothing selected';
-        if (!prompt) return `Domain: ${dom.name}, no prompt selected`;
-        if (!rendered) return `Domain: ${dom.name}, Prompt: ${prompt.name} (rendering...)`;
-        return `Domain: ${dom.name}, Prompt: ${prompt.name} (${rendered.lines} lines, ${rendered.chars} chars)`;
+    #selectionLabel(repo, dom, prompt, rendered) {
+        if (!repo && !dom && !prompt) return 'Nothing selected';
+        if (!dom) return `Repo: ${repo.name}, no domain selected`;
+        if (!prompt) return `Repo: ${repo.name}, Domain: ${dom.name}, no prompt selected`;
+        if (!rendered) return `Repo: ${repo.name}, Domain: ${dom.name}, Prompt: ${prompt.name} (rendering...)`;
+        return `Repo: ${repo.name}, Domain: ${dom.name}, Prompt: ${prompt.name} (${rendered.lines} lines, ${rendered.chars} chars)`;
     }
 
     #setBtn(btn, state, label) {
@@ -149,8 +151,8 @@ class KeyboardBar extends EzUI {
 
     #refreshAllStates() {
         const rows = [
-            [sharedDomKeys, this.#sharedDomains, this.previewDomain],
-            [pudDomKeys, this.#pudDomains, this.previewDomain],
+            [projectKeys, this.#projects, this.previewRepo],
+            [domainKeys, this.previewDomains, this.previewDomain],
             [promptKeys, this.previewDomain?.prompts, this.previewPrompt],
         ];
         for (const [keys, items, active] of rows) {
@@ -193,9 +195,10 @@ class KeyboardBar extends EzUI {
         if (!boundKeys.has(event.key)) return;
 
         if (event.key === 'Enter') {
-            if (!this.previewRendered) return;
+            if (!this.previewRepo || !this.previewDomain || !this.previewPrompt || !this.previewRendered) return;
             event.stopPropagation();
             event.preventDefault();
+            this.selectedRepo = this.previewRepo;
             this.selectedDomain = this.previewDomain;
             this.selectedPrompt = this.previewPrompt;
             this.selectedRendered = this.previewRendered;
@@ -215,18 +218,32 @@ class KeyboardBar extends EzUI {
     }
 
     #dispatchKey(key) {
-        if (sharedDomKeys.includes(key) || pudDomKeys.includes(key)) {
+        if (projectKeys.includes(key)) {
+            this.#onProjectKey(key);
+        } else if (domainKeys.includes(key)) {
             this.#onDomainKey(key);
         } else if (promptKeys.includes(key)) {
             this.#onPromptKey(key);
         }
     }
 
+    #onProjectKey(key) {
+        const repo = this.#projects[projectKeys.indexOf(key)];
+        if (!repo) return;
+
+        this.previewRepo = repo;
+        this.previewDomains = [
+            ...(repo.result.shared_domains || []),
+            ...(repo.result.pud_domains || [])
+        ];
+        this.previewDomain = null;
+        this.previewPrompt = null;
+        this.previewRendered = null;
+        this.#refreshAllStates();
+    }
+
     #onDomainKey(key) {
-        const isShared = sharedDomKeys.includes(key);
-        const domains = isShared ? this.#sharedDomains : this.#pudDomains;
-        const keys = isShared ? sharedDomKeys : pudDomKeys;
-        const domain = domains[keys.indexOf(key)];
+        const domain = this.previewDomains[domainKeys.indexOf(key)];
         if (!domain) return;
 
         this.previewDomain = domain;
@@ -236,13 +253,13 @@ class KeyboardBar extends EzUI {
     }
 
     async #onPromptKey(key) {
-        if (this.#busy || !this.previewDomain) return;
+        if (this.#busy || !this.previewRepo || !this.previewDomain) return;
         const prompt = this.previewDomain.prompts?.[promptKeys.indexOf(key)];
         if (!prompt) return;
 
         this.#busy = true;
         try {
-            const response = await apiClient.renderPrompt(this.previewDomain, prompt);
+            const response = await apiClient.renderPrompt(this.previewRepo.name, this.previewDomain, prompt);
             this.previewPrompt = prompt;
             this.previewRendered = response;
             this.#refreshAllStates();

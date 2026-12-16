@@ -28,22 +28,32 @@ export class ApiClient {
         return response.json();
     }
 
-    async renderPrompt(domain, prompt) {
+    async clankerize(repo_name) {
+        return this.#post('/api/clankerize', {
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ repo_name })
+        }, 'clankerize');
+    }
+
+    async renderPrompt(repo_name, domain, prompt) {
         return this.#post('/api/render-prompt', {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ domain, prompt })
+            body: JSON.stringify({ repo_name, domain, prompt })
         }, 'render');
     }
 
-    async ingestFileChanges(content, { domain = null, prompt = null } = {}, errorCount = 0) {
-        const payload = { content, error_count: errorCount };
-        // The wire contract keeps domain and prompt both present or both absent.
-        if (domain && prompt) {
-            payload.domain = domain;
-            payload.prompt = prompt;
-        }
+    async ingestFileChanges(content, { repo_name = null, domain = null, prompt = null } = {}, errorCount = 0) {
+        const payload = { 
+            content, 
+            error_count: errorCount,
+            repo_name,
+            domain,
+            prompt
+        };
 
         const response = await fetch('/api/ingest', {
             method: 'POST',

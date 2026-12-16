@@ -34,7 +34,7 @@ class StubDiskPort(d.DiskPort):
     def delete_file(self, tokenized_path: str) -> None:
         pass
 
-    def is_cwd_script_dir(self) -> bool:
+    def is_target_clanker_path(self, target_token: str) -> bool:
         return False
 
     def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
@@ -42,6 +42,9 @@ class StubDiskPort(d.DiskPort):
 
     def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
         return set()
+
+    def get_project_directories(self) -> list[str]:
+        return []
 
 
 def _service(contents: dict[str, str] | None = None) -> PromptServiceImpl:
@@ -64,7 +67,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
 
     def test_empty_result_returns_none(self):
         res = d.CallResult()
-        reply = self.service.generate_harness_reply(res)
+        reply = self.service.generate_harness_reply("repo", res)
         self.assertIsNone(reply)
 
     def test_errors_formatted_correctly(self):
@@ -77,7 +80,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
                 "plain string error"
             ]
         )
-        reply = self.service.generate_harness_reply(res)
+        reply = self.service.generate_harness_reply("repo", res)
 
         self.assertIsNotNone(reply)
         expected = (
@@ -88,12 +91,12 @@ class TestGenerateHarnessReply(unittest.TestCase):
         self.assertEqual(reply, expected)
 
     def test_expanded_paths_formatted_correctly(self):
-        service = _service({"<PUD>/src/foo.py": "x = 1"})
+        service = _service({"<PROJECTS>/repo/src/foo.py": "x = 1"})
 
         res = d.CallResult(
             valids=[_parser.Show(path="src/foo.py")]
         )
-        reply = service.generate_harness_reply(res)
+        reply = service.generate_harness_reply("repo", res)
 
         self.assertIsNotNone(reply)
         self.assertIn('<file path="src/foo.py">', reply)
@@ -104,7 +107,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
         res = d.CallResult(
             valids=[_mock_run_tests("Tests passed.")]
         )
-        reply = self.service.generate_harness_reply(res)
+        reply = self.service.generate_harness_reply("repo", res)
 
         self.assertIsNotNone(reply)
         self.assertIn("<test_output>", reply)
@@ -112,7 +115,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
         self.assertIn("</test_output>", reply)
 
     def test_expanded_and_tests_combined(self):
-        service = _service({"<PUD>/src/foo.py": "x = 1"})
+        service = _service({"<PROJECTS>/repo/src/foo.py": "x = 1"})
 
         res = d.CallResult(
             valids=[
@@ -120,7 +123,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
                 _mock_run_tests("All good")
             ]
         )
-        reply = service.generate_harness_reply(res)
+        reply = service.generate_harness_reply("repo", res)
 
         self.assertIsNotNone(reply)
         self.assertIn('<file path="src/foo.py">', reply)
@@ -138,15 +141,15 @@ class TestGenerateHarnessReply(unittest.TestCase):
         res = d.CallResult(
             valids=[_parser.Show(path="src/missing.py")]
         )
-        reply = service.generate_harness_reply(res)
+        reply = service.generate_harness_reply("repo", res)
 
         self.assertIsNotNone(reply)
         self.assertIn("[could not read file:", reply)
 
     def test_multiple_expanded_paths_all_formatted(self):
         service = _service({
-            "<PUD>/a.py": "aaa",
-            "<PUD>/b.py": "bbb",
+            "<PROJECTS>/repo/a.py": "aaa",
+            "<PROJECTS>/repo/b.py": "bbb",
         })
 
         res = d.CallResult(
@@ -155,7 +158,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
                 _parser.Show(path="b.py")
             ]
         )
-        reply = service.generate_harness_reply(res)
+        reply = service.generate_harness_reply("repo", res)
 
         self.assertIsNotNone(reply)
         self.assertIn('<file path="a.py">', reply)
@@ -170,7 +173,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
                 _mock_run_tests("second")
             ]
         )
-        reply = self.service.generate_harness_reply(res)
+        reply = self.service.generate_harness_reply("repo", res)
 
         self.assertIsNotNone(reply)
         self.assertIn("first", reply)
@@ -181,7 +184,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
         res = d.CallResult(
             no_ops=[_parser.Show(path="src/foo.py")]
         )
-        reply = self.service.generate_harness_reply(res)
+        reply = self.service.generate_harness_reply("repo", res)
         self.assertIsNotNone(reply)
         self.assertEqual(reply, "show 'src/foo.py': file unchanged, no new content provided.")
 
@@ -195,7 +198,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
                 _parser.SectionEdit(["se"], doc_name="doc", section_header="sec"),
             ]
         )
-        reply = self.service.generate_harness_reply(res)
+        reply = self.service.generate_harness_reply("repo", res)
         expected = (
             "create 'c.py': file successfully created.\n\n"
             "update 'u.py': file successfully updated.\n\n"

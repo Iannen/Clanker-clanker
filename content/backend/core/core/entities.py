@@ -130,14 +130,14 @@ class Delims:
     SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
 
 class PathTokens:
-    PUD = "<PUD>"
     SHARED = "<SHARED>"
+    PROJECTS = "<PROJECTS>"
 
 SHR_CFG_FRAGS = PathTokens.SHARED + "/content/a_lib/shared-assets/config-fragments/"
 SHR_TEMPL = PathTokens.SHARED + "/content/a_lib/templates/"
 SHR_DOC_TEMPL = SHR_TEMPL + "documentation/"
 SHR_LAYOUTS = PathTokens.SHARED + "/content/a_lib/shared-assets/layouts/"
-PROG_DOCS = PathTokens.PUD + "/.clanker/progress-documentation/"
+PROG_DOCS = ".clanker/progress-documentation/"
 
 class ClankerAssets:
     class Configs(StrEnum):
@@ -161,13 +161,13 @@ class ClankerAssets:
 
 class PudAssets:
     class Configs(StrEnum):
-        configuration_file = PathTokens.PUD + "/.clanker/pud_config.yaml"
+        configuration_file = ".clanker/pud_config.yaml"
 
     class Directories(StrEnum):
-        CONTENTS = PathTokens.PUD + "/content"
+        CONTENTS = "content"
 
     class Files(StrEnum):
-        README = PathTokens.PUD + "/README.md"
+        README = "README.md"
 
     class Documentation(StrEnum):
         ARCHITECTURE = PROG_DOCS + "architecture.cdoc"

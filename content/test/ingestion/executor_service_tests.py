@@ -17,6 +17,7 @@ SectionEdit = _parser.SectionEdit
 ToolCalls = _parser.ToolCalls
 
 BACKLOG_PATH = e.PudAssets.Documentation.BACKLOG
+RESOLVED_BACKLOG_PATH = f"{e.PathTokens.PROJECTS}/repo/{BACKLOG_PATH}"
 BACKLOG_NAME = BACKLOG_PATH.rsplit("/", 1)[-1]
 
 
@@ -47,7 +48,7 @@ class StubDiskPort(d.DiskPort):
     def delete_file(self, tokenized_path: str) -> None:
         self._contents.pop(tokenized_path, None)
 
-    def is_cwd_script_dir(self) -> bool:
+    def is_target_clanker_path(self, target_token: str) -> bool:
         return False
 
     def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
@@ -55,6 +56,9 @@ class StubDiskPort(d.DiskPort):
 
     def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
         return set()
+
+    def get_project_directories(self) -> list[str]:
+        return []
 
 
 class StubConfigParserPort(d.ConfigParserPort):
@@ -144,7 +148,7 @@ class TestExecutorPreFlight(unittest.TestCase):
         domain, prompt = _entities_no_docs()
 
         _, service = _service()
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
@@ -153,13 +157,13 @@ class TestExecutorPreFlight(unittest.TestCase):
         self.assertIn(path, str(result.errors[0]))
 
     def test_reject_create_on_existing_path(self):
-        tokenized = "<PUD>/src/calculator.py"
+        tokenized = "<PROJECTS>/repo/src/calculator.py"
         _, service = _service({tokenized: "existing-content"})
 
         raw = _envelope(Create(["```python\ndef new(): pass\n```"], path="src/calculator.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/calculator.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
@@ -167,7 +171,7 @@ class TestExecutorPreFlight(unittest.TestCase):
         self.assertEqual(result.valids, [])
 
     def test_failed_preflight_reports_no_expansions(self):
-        tokenized = "<PUD>/src/calculator.py"
+        tokenized = "<PROJECTS>/repo/src/calculator.py"
         _, service = _service({tokenized: "existing-content"})
 
         raw = _envelope(
@@ -176,7 +180,7 @@ class TestExecutorPreFlight(unittest.TestCase):
         )
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/calculator.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self.assertEqual(
@@ -192,7 +196,7 @@ class TestExecutorPreFlight(unittest.TestCase):
         raw = _envelope(Update(["```python\ndef ghost(): pass\n```"], path="src/ghost.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/ghost.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
@@ -204,7 +208,7 @@ class TestExecutorPreFlight(unittest.TestCase):
         raw = _envelope(Delete(path="src/phantom.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/phantom.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
@@ -216,20 +220,20 @@ class TestExecutorPreFlight(unittest.TestCase):
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/foo.py", "src/missing.py"])
 
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
         self.assertEqual(err_count, 1)
         self.assertTrue(len(result.errors) > 0)
 
-        result, err_count = service.execute(domain, prompt, tree, 1)
+        result, err_count = service.execute("repo", domain, prompt, tree, 1)
         self.assertEqual(err_count, 2)
 
     def test_error_count_resets_on_success(self):
-        _, service = _service({"<PUD>/src/foo.py": "old"})
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "old"})
         raw = _envelope(Update(["new"], path="src/foo.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/foo.py"])
 
-        result, err_count = service.execute(domain, prompt, tree, 2)
+        result, err_count = service.execute("repo", domain, prompt, tree, 2)
         self.assertEqual(err_count, 2)
         self.assertEqual(len(result.errors), 0)
 
@@ -245,7 +249,7 @@ class TestExecutorMutations(unittest.TestCase):
         raw = _envelope("Some prose ", Create(["x = 1"], path="src/foo.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/foo.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
@@ -254,24 +258,24 @@ class TestExecutorMutations(unittest.TestCase):
         self.assertEqual(result.no_ops, [])
 
     def test_update_surfaces(self):
-        _, service = _service({"<PUD>/src/foo.py": "old"})
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "old"})
 
         raw = _envelope(Update(["new"], path="src/foo.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/foo.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
         self.assertIsInstance(result.valids[0], Update)
 
     def test_delete_surfaces(self):
-        _, service = _service({"<PUD>/src/foo.py": "existing"})
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "existing"})
 
         raw = _envelope("Some prose ", Delete(path="src/foo.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/foo.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
@@ -279,7 +283,7 @@ class TestExecutorMutations(unittest.TestCase):
         self.assertEqual(result.errors, [])
 
     def test_multiple_mixed_mutations(self):
-        _, service = _service({"<PUD>/src/existing.py": "old"})
+        _, service = _service({"<PROJECTS>/repo/src/existing.py": "old"})
 
         raw = _envelope(
             Create(["new = 1"], path="src/brand_new.py"),
@@ -287,12 +291,12 @@ class TestExecutorMutations(unittest.TestCase):
             Delete(path="src/to_remove.py"),
         )
         # need to_add for delete
-        service.files._contents["<PUD>/src/to_remove.py"] = "bye"
+        service.files._contents["<PROJECTS>/repo/src/to_remove.py"] = "bye"
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files([
             "src/brand_new.py", "src/existing.py", "src/to_remove.py"
         ])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 3)
@@ -304,12 +308,12 @@ class TestExecutorMutations(unittest.TestCase):
 class TestExecutorShowExpansion(unittest.TestCase):
 
     def test_show_in_catalogue_added_to_valids(self):
-        _, service = _service({"<PUD>/src/foo.py": "some content"})
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "some content"})
 
         raw = _envelope("Some prose ", Show(path="src/foo.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/foo.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
@@ -317,12 +321,12 @@ class TestExecutorShowExpansion(unittest.TestCase):
         self.assertIn("src/foo.py", prompt.read_ledger)
 
     def test_show_not_in_catalogue_errors(self):
-        _, service = _service({"<PUD>/src/foo.py": "content"})
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "content"})
 
         raw = _envelope(Show(path="src/unknown.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["src/foo.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.errors), 1)
@@ -330,12 +334,12 @@ class TestExecutorShowExpansion(unittest.TestCase):
         self.assertEqual(len(result.valids), 0)
 
     def test_duplicate_show_only_added_once(self):
-        _, service = _service({"<PUD>/a.py": "aaa"})
+        _, service = _service({"<PROJECTS>/repo/a.py": "aaa"})
 
         raw = _envelope(Show(path="a.py"), Show(path="a.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["a.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
@@ -344,25 +348,25 @@ class TestExecutorShowExpansion(unittest.TestCase):
         self.assertIsInstance(result.no_ops[0], Show)
 
     def test_show_in_ledger_is_no_op(self):
-        _, service = _service({"<PUD>/a.py": "aaa"})
+        _, service = _service({"<PROJECTS>/repo/a.py": "aaa"})
         domain, prompt = _entities_with_meta_files(["a.py"])
-        prompt.read_ledger["a.py"] = service._get_fingerprint("<PUD>/a.py")
+        prompt.read_ledger["a.py"] = service._get_fingerprint("<PROJECTS>/repo/a.py")
 
         raw = _envelope(Show(path="a.py"))
         tree = ParseResult.from_text(raw)
 
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
         self.assertEqual(len(result.no_ops), 1)
 
     def test_multiple_shows_all_added(self):
-        _, service = _service({"<PUD>/a.py": "aaa", "<PUD>/b.py": "bbb"})
+        _, service = _service({"<PROJECTS>/repo/a.py": "aaa", "<PROJECTS>/repo/b.py": "bbb"})
         raw = _envelope(Show(path="a.py"), Show(path="b.py"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files(["a.py", "b.py"])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 2)
@@ -374,70 +378,70 @@ class TestExecutorShowExpansion(unittest.TestCase):
 class TestExecutorDocumentEdit(unittest.TestCase):
 
     def test_happy_path_section_edit(self):
-        files, service = _service({BACKLOG_PATH: "line1\nmarker\nold\nmarker\nend"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "line1\nmarker\nold\nmarker\nend"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
 
         raw = _envelope(SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="excerpt"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
         self.assertIsInstance(result.valids[0], SectionEdit)
         self.assertEqual(result.errors, [])
-        self.assertEqual(files._contents[BACKLOG_PATH], "line1\nmarker\nnew content\nmarker\nend")
+        self.assertEqual(files._contents[RESOLVED_BACKLOG_PATH], "line1\nmarker\nnew content\nmarker\nend")
 
     def test_discarded_tail_lines_preserved_in_head(self):
-        files, service = _service({BACKLOG_PATH: "a\nb\nc\nd"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "a\nb\nc\nd"})
         spec = e.TruncationSpec(tail_lines=2, from_line=None, up_to=None, section="tail")
 
         raw = _envelope(SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="tail"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
         self.assertIsInstance(result.valids[0], SectionEdit)
-        self.assertEqual(files._contents[BACKLOG_PATH], "a\nb\nnew content\n")
+        self.assertEqual(files._contents[RESOLVED_BACKLOG_PATH], "a\nb\nnew content\n")
 
     def test_empty_newcontent_allowed(self):
-        files, service = _service({BACKLOG_PATH: "line1\nmarker\nold\nmarker\nend"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "line1\nmarker\nold\nmarker\nend"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^marker", up_to=r"^marker", section="excerpt")
 
         raw = _envelope(SectionEdit([], doc_name=BACKLOG_NAME, section_header="excerpt"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
         self.assertIsInstance(result.valids[0], SectionEdit)
-        self.assertEqual(files._contents[BACKLOG_PATH], "line1\nmarker\nmarker\nend")
+        self.assertEqual(files._contents[RESOLVED_BACKLOG_PATH], "line1\nmarker\nmarker\nend")
 
     def test_no_truncation_spec_replaces_whole_file(self):
-        files, service = _service({BACKLOG_PATH: "line1\nline2\nline3"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "line1\nline2\nline3"})
 
         raw = _envelope(DocEdit(["new content"], doc_name=BACKLOG_NAME))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH)])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(len(result.valids), 1)
         self.assertIsInstance(result.valids[0], DocEdit)
         self.assertEqual(result.errors, [])
-        self.assertEqual(files._contents[BACKLOG_PATH], "new content\n")
+        self.assertEqual(files._contents[RESOLVED_BACKLOG_PATH], "new content\n")
 
     def test_name_only_edit_reports_whole_document_target_error(self):
-        files, service = _service({BACKLOG_PATH: "content"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "content"})
         spec = e.TruncationSpec(tail_lines=None, from_line=None, up_to=None, section="excerpt")
 
         raw = _envelope(DocEdit(["new content"], doc_name=BACKLOG_NAME))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
@@ -446,7 +450,7 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertIn("declares a truncation spec", result.errors[0])
 
     def test_ambiguous_section_target_errors(self):
-        files, service = _service({BACKLOG_PATH: "content"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "content"})
         spec_a = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="dup")
         spec_b = e.TruncationSpec(tail_lines=None, from_line=r"^c", up_to=r"^d", section="dup")
 
@@ -456,7 +460,7 @@ class TestExecutorDocumentEdit(unittest.TestCase):
             _make_file(BACKLOG_PATH, spec_a),
             _make_file(BACKLOG_PATH, spec_b),
         ])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
@@ -464,13 +468,13 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertIn("ambiguous", result.errors[0])
 
     def test_section_not_declared_errors(self):
-        files, service = _service({BACKLOG_PATH: "content"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "content"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^a", up_to=r"^b", section="history tail")
 
         raw = _envelope(SectionEdit(["new content"], doc_name=BACKLOG_NAME, section_header="other"))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
@@ -479,7 +483,7 @@ class TestExecutorDocumentEdit(unittest.TestCase):
 
     def test_two_disjoint_section_edits_to_one_file_apply(self):
         content = "A\nm1\nx\nm1\nB\nm2\ny\nm2\nC"
-        files, service = _service({BACKLOG_PATH: content})
+        files, service = _service({RESOLVED_BACKLOG_PATH: content})
         spec_one = e.TruncationSpec(tail_lines=None, from_line=r"^m1", up_to=r"^m1", section="one")
         spec_two = e.TruncationSpec(tail_lines=None, from_line=r"^m2", up_to=r"^m2", section="two")
 
@@ -492,17 +496,17 @@ class TestExecutorDocumentEdit(unittest.TestCase):
             _make_file(BACKLOG_PATH, spec_one),
             _make_file(BACKLOG_PATH, spec_two),
         ])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 0)
         self.assertEqual(result.errors, [])
         self.assertEqual(len(result.valids), 2)
         self.assertIsInstance(result.valids[0], SectionEdit)
         self.assertIsInstance(result.valids[1], SectionEdit)
-        self.assertEqual(files._contents[BACKLOG_PATH], "A\nm1\nX\nm1\nB\nm2\nY\nm2\nC")
+        self.assertEqual(files._contents[RESOLVED_BACKLOG_PATH], "A\nm1\nX\nm1\nB\nm2\nY\nm2\nC")
 
     def test_same_section_twice_rejected_as_overlap(self):
-        files, service = _service({BACKLOG_PATH: "A\nm\nx\nm\nC"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "A\nm\nx\nm\nC"})
         spec = e.TruncationSpec(tail_lines=None, from_line=r"^m", up_to=r"^m", section="excerpt")
 
         raw = _envelope(
@@ -511,7 +515,7 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         )
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_docs([_make_file(BACKLOG_PATH, spec)])
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)
@@ -520,12 +524,12 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertEqual(files._writes, [])
 
     def test_no_domain_prompt_errors(self):
-        files, service = _service({BACKLOG_PATH: "content"})
+        files, service = _service({RESOLVED_BACKLOG_PATH: "content"})
 
         raw = _envelope(DocEdit(["new content"], doc_name=BACKLOG_NAME))
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_no_docs()
-        result, err_count = service.execute(domain, prompt, tree, 0)
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
 
         self.assertEqual(err_count, 1)
         self.assertEqual(len(result.valids), 0)

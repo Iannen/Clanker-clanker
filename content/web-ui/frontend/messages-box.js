@@ -94,7 +94,7 @@ class MessagesBox extends EzUI {
         { target: 'self', event: 'keydown', handler: this.#handleKeydown },
         { target: 'self', event: 'focusout', handler: this.#handleFocusout },
         { target: 'self', event: 'focusin', handler: () => { this.scrollLock = false; } },
-        { target: 'self', event: 'wheel', handler: () => { this.scrollLock = false; } },
+        { target: 'wrapper', event: 'wheel', handler: () => { this.scrollLock = false; } },
         { target: 'self', event: 'message-updated', handler: () => this.schedulePatch() },
     ];
 
