@@ -94,6 +94,7 @@ II. Blueprints
 `<conversation_tail>` (Fresh Window)
     - Newest ~40% of turns kept verbatim, with bulky tool outputs replaced by lightweight `<system_note>` pointers to `<active_files>` or `<repo_map>`.
 ```
+- aside: basemsg moves from kb bar to inputbox. Today the rendered prompt is held as `basemsg` on keyboard-bar and copied from there via Ctrl+Enter; manual paste mode puts the input box in the role of the message originator, so the base prompt belongs there.
 - open: Most things. this is just introductory
 
 6. Unified item classification utility shared by ingestion and executor
@@ -102,4 +103,108 @@ II. Blueprints
 - done when: a single Classifier utility exists in a shared location; both ingestion's boot-time partitioning and executor's tool-call triage route through it; ItemClassifier is removed or reduced to a thin wrapper; adding a new tool type requires registering a rule rather than adding a match branch in executor_service
 - open: rule-matching strategy — functional (per-item callable decides bucket) vs predicate-pipeline (ordered rules, first-match-wins); functional handles the executor's stateful checks (file existence, catalogue membership, read ledger) more naturally; pipeline is more declarative and inspectable; this choice determines whether both flows can share one interface or need two
 III. Slated for implementation
+A. Manual paste mode — frontend toggle that replaces the model call with human transport
+    Preamble: Add a boolean manual mode where the frontend never calls the model and the human shuttles text between Clanker and a free web AI, restoring the app's original copy/paste TUI flow.
+    context:
+- content/web-ui/frontend/clanker-app.js — owns #handleGlobalKeydown (Ctrl+I toggles kb bar,
+  Ctrl+Enter copies selected msg, Alt+Enter ingests selected msg) and #generateResponse.
+  #generateResponse builds fullHistory = [...(base ? [base] : []), ...messagesBox.getHistory()],
+  streams into a new assistant-message, then ingests and loops while data.harness_reply is set,
+  breaking at error_count >= 3. It inserts the harness reply as a collapsed user-message
+  (open = false). #ingestSelected calls apiClient.ingestFileChanges(msg.content,
+  keyboardBar.getSelected(), 0) then keyboardBar.setSelected(data) and DISCARDS
+  data.harness_reply — a successful Alt+Enter currently produces no feedback at all.
+- content/web-ui/frontend/input-box.js — textarea plus Send button in a `flex gap-3` row;
+  #dispatchSubmit reads the textarea, clears it, dispatches engage-scroll-lock and submit.
+  Holds no messages.
+- content/web-ui/frontend/messages-box.js — #messages is the transcript. addMessages(userMsg,
+  assistantMsg) is PAIR-ONLY and assigns counter = base / base + 1, which feeds the
+  "Copied message #${counter + 1}" label in clanker-app. getHistory() derives role from
+  tagName: ASSISTANT-MESSAGE → 'assistant', otherwise 'user'.
+- content/web-ui/frontend/assistant-message.js — #timer = setInterval(1000) self-terminates
+  only when !isConnected or #phase !== 'waitingForData'. onContent(text) sets #phase =
+  'content' and appends. #phase is private.
+- content/web-ui/frontend/keyboard-bar.js — holds basemsg = {role:'user', content:
+  previewRendered.text} on Enter; Ctrl+Enter copies basemsg.content.
+- content/backend/render_pipeline/render_service.py — generate_harness_reply returns None only
+  when parts is empty, i.e. no errors, valids or no_ops. None means exactly "zero tool calls
+  parsed".
+- The toggle is not a provider: it is orthogonal to the GPU-box mode buttons in
+  sidepanel-left.js (desktop / llama_cpp / strata) and disables nothing.
+- Backend is unchanged: /api/ingest already accepts raw content and returns harness_reply.
+    changes:
+      [x] content/web-ui/frontend/input-box.js: add a checkbox to the right of the Send button
+          in the existing flex row, carrying the manual-mode state. Dispatch a CustomEvent with
+          the checked state on change, matching the idiom of submit / focus-message /
+          engage-scroll-lock.
+      [x] content/web-ui/frontend/clanker-app.js: handle that event by setting a plain instance
+          field for manual mode (nothing renders off it, so no props promotion needed). In
+          #generateResponse, when manual mode is on, return without calling
+          apiClient.streamChatCompletion, without ingesting, and without the harness-reply loop.
+          Role tracks authorship, not entry point: the input box is the model-reply channel in
+          manual mode, so build an assistant-message and feed the submitted text in via
+          onContent(text).
+      [x] content/web-ui/frontend/clanker-app.js: in #ingestSelected, after
+          keyboardBar.setSelected(data), insert data.harness_reply as a message when truthy,
+          and toast "No tool calls in message" when None. Keep the existing "No message
+          selected" and failure toasts. Keep passing errorCount 0.
+ - harness_reply is harness-authored, so it stays a user-message with open = false,
+        matching the existing normal-mode insertion. Do not apply the assistant-message rule
+        here.
+      [x] content/web-ui/frontend/messages-box.js: add a single-message append path alongside
+          addMessages. Assign counter = this.#messages.length evaluated before append, set
+          welcomeHidden = true, make the appended message selected, and call schedulePatch()
+          so numbering stays contiguous with the pair path and the "Copied message #N" label
+          does not drift.
+      [x] Pasted model replies are appended as assistant-message, which makes getHistory()
+          report role 'assistant' with no extra plumbing. Terminate via onContent(text) so
+          #phase leaves 'waitingForData' and the 1s interval self-clears. The stats footer will
+          show running-state strings and an accruing server_latency on a finished message;
+          accepted as cosmetic.
+ - onContent(text) is load-bearing, not cosmetic: assistant-message.js is constructed with
+        #phase = 'waitingForData' and a 1s setInterval that clears only once #phase advances.
+        Assigning .content directly (the user-message idiom) leaves the interval spinning
+        indefinitely on a live element.
+      [x] The toggle may be flipped mid-session with no reset, reordering, or role repair. The
+          transcript continues as-is. basemsg is prepended at request time and never stored in
+          the transcript, so the recorded turns already alternate correctly when normal mode
+          resumes.
+      [x] No autocopy. The harness reply appears in the transcript and the user copies it with
+          Ctrl+Enter. Autocopy-plus-toast is deferred.
+      [x] Ctrl+Enter in keyboard-bar (copies basemsg) and Ctrl+Enter in clanker-app (copies the
+          selected message) are untouched by this mode.
+    Closing notes:
+- Orthogonal: the parser scan in assistant_message_parser.py is not fence-aware, so a doc
+  fragment containing the rules block `<tool_calls num_calls="N">` fails the close-tag value
+  match and yields UnclosedTagError; execute then discards every valid call in the message.
+  Manual mode makes that error cost two human copies, but does not cause it.
+
+G. Automated manual-mode turn: Enter ingests, appends the pair, copies the reply [(III.A)]
+    changes:
+      [ ] content/web-ui/frontend/clanker-app.js:
+        - rename '#generateResponse' to '#handleViaApi'
+          - implements mostly same logic as current #generateResponse, but does not check 'manual mode'. does not disable/enable inputbox
+          - catch: assistantMsg.appendError(error.message), then rethrow — no toast here
+          - retain msg ordering in 'this.messagesBox.addMessages(userMsg, assistantMsg)'
+        - new method '#handleViaUserTransport'
+          - dispatches inputbox content to ingest
+          - instantiate assistantMsg (assistant message class), add prompt via onContent
+          - instantiate harnessReply (user message class) from ingestresult.harness_reply(synthetic 'no harness reply' of harness_reply was null)
+          - copy harness reply to user clipboard, toast to inform user
+          - add msgs to msgs box via 'this.messagesBox.addMessages(assistantMsg, harnessReply)'
+        - input box submit handler:
+          - disable inputbox
+          - branch on manualMode and try await e.detail dispatched to either '#handleViaApi' or '#handleViaUserTransport' given this.manualMode — the await is required for the rethrow to be caught
+          - catch: toast the failure, wording branch-agnostic
+          - finally enable inputbox
+        - #ingestSelected
+          - no longer adds harness reply as msg to msg box.
+          - only does toast
+      [ ] content/web-ui/frontend/messages-box.js:
+        - refactor addMessages
+          - accepts args (first, second)
+          - absorbs logic of #addMessage and performs it in-body per msg
+          - second winds up the selected msg
+        - #addMessage -> delete
+        - addMessage -> delete
 IIII. Implemented

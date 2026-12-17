@@ -24,6 +24,8 @@ class ClankerApp extends EzUI {
     html = html;
     className = className;
 
+    manualMode = false;
+
     refs = {
         inputBox: 'input-box',
         messagesBox: 'messages-box',
@@ -67,6 +69,9 @@ class ClankerApp extends EzUI {
 
     listeners = [
         { target: 'inputBox', event: 'submit', handler: (e) => { this.#generateResponse(e.detail); } },
+        { target: 'inputBox', event: 'manual-mode-change', handler: (e) => {
+            this.manualMode = Boolean(e.detail);
+        } },
         { target: 'keyboardBar', event: 'prompt-selected', handler: () => {
             this.keyboardBar.collapsed = true;
             this.messagesBox.hidden = false;
@@ -159,12 +164,33 @@ class ClankerApp extends EzUI {
         try {
             const data = await this.#ingestContent(msg.content, this.keyboardBar.getSelected(), 0);
             await this.keyboardBar.setSelected(data);
+
+            if (data?.harness_reply) {
+                const harnessMsg = document.createElement('user-message');
+                harnessMsg.content = data.harness_reply;
+                harnessMsg.open = false;
+                this.messagesBox.addMessage(harnessMsg);
+            } else {
+                this.toast.show('No tool calls in message');
+            }
         } catch (error) {
             this.toast.show('❌ ' + (error.message || 'Ingest failed'));
         }
     }
 
+    #appendManualReply(text) {
+        const assistantMsg = document.createElement('assistant-message');
+        this.messagesBox.addMessage(assistantMsg);
+        assistantMsg.sentChars = 0;
+        assistantMsg.onContent(text);
+    }
+
     async #generateResponse(prompt) {
+        if (this.manualMode) {
+            this.#appendManualReply(prompt);
+            return;
+        }
+
         let userMsg = document.createElement('user-message');
         userMsg.content = prompt;
         let assistantMsg;

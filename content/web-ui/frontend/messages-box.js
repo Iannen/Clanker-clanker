@@ -157,6 +157,20 @@ class MessagesBox extends EzUI {
         this.schedulePatch();
     }
 
+    addMessage(message) {
+        const base = this.#messages.length;
+        message.counter = base;
+
+        this.welcomeHidden = true;
+        this.#addMessage(message);
+
+        if (this.#selectedMsg) this.#selectedMsg.setSelected(false);
+        this.#selectedMsg = message;
+        message.setSelected(true);
+
+        this.schedulePatch();
+    }
+
     scrollToBottom() { this.wrapper.scrollTop = this.wrapper.scrollHeight; }
 
     getHistory() {
