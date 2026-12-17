@@ -3,10 +3,6 @@ I. Scratchpad
 
 - stream monitor sniff for looping in reason / content. 
 
-- no api copy paste based browser mode must make return to form.
- - perhaps alt+enter working fine is enough?
-    - just insert harness reply on next turn but no loop? 
-
 - tool ideas
   - 'append to' tool: makes migrations much easier on the reviewer
   - show doc / doc_section tool
@@ -15,30 +11,30 @@ I. Scratchpad
   - implement tool & review tools: lets planner engage the other flows on my behalf
 
 - tool description compilation in renderservice
-  - gather an inject in one location, file extension to detect them, and differentiate envelopment tc decription (tool_calls), which holds intro prose, from other tool calls
+  - gather and inject in one location, file extension to detect them, and differentiate envelopment tc decription (tool_calls), which holds intro prose, from other tool calls
   - the compilation becomes 'eval the outer tool_calls envelopment into existence (only has intro prose)'. then for each other tool call, append the children to the envelopment
 
 - documents (like the backlog sections) might be given a static meta-tag representation with `<show>` tool call functionality so they can be lazily loaded instead of pre-delivered
 
-- modernize keyboard-bar DOM manipulation
-  - `#refreshAllStates()` manually toggles CSS classes instead of using `boundProps`
-  - migrate to reactive state for consistency across frontend components
+- manual mode ~32k browser/UI input ceiling
+  - add char counts to `<file_meta>` and guide `<show>` batching under a safe budget below 32k, with harness validation/partial handoff in manual mode (deliver what fits, report deferred items for next turn)
+  - hard ceiling remains any single file exceeding the per-turn handoff limit (needs chunked/partial reads or file splitting)
 
 # low value
 
 Provider model:
-  - Reframe "inference agents" as providers; find the right provider model for the system
-  - Public (copy/paste GUI): user pastes prompts into Gemini-like UIs and copies replies back; no API, free tier
-  - For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
-  - GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
+- Reframe "inference agents" as providers; find the right provider model for the system
+- Public (copy/paste GUI): user pastes prompts into Gemini-like UIs and copies replies back; no API, free tier
+- For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
+- GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
 
 # medium value
 
 create tool must add the new file to meta catalogue
 
 Promptable/persisted backlog items
-  - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
-  - Then files to work on already settled -> get to work implementing
+- Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
+- Then files to work on already settled -> get to work implementing
 
 # high value
 II. Blueprints
@@ -103,6 +99,7 @@ II. Blueprints
 - done when: a single Classifier utility exists in a shared location; both ingestion's boot-time partitioning and executor's tool-call triage route through it; ItemClassifier is removed or reduced to a thin wrapper; adding a new tool type requires registering a rule rather than adding a match branch in executor_service
 - open: rule-matching strategy — functional (per-item callable decides bucket) vs predicate-pipeline (ordered rules, first-match-wins); functional handles the executor's stateful checks (file existence, catalogue membership, read ledger) more naturally; pipeline is more declarative and inspectable; this choice determines whether both flows can share one interface or need two
 III. Slated for implementation
+IIII. Implemented
 A. Manual paste mode — frontend toggle that replaces the model call with human transport
     Preamble: Add a boolean manual mode where the frontend never calls the model and the human shuttles text between Clanker and a free web AI, restoring the app's original copy/paste TUI flow.
     context:
@@ -156,6 +153,10 @@ A. Manual paste mode — frontend toggle that replaces the model call with human
           welcomeHidden = true, make the appended message selected, and call schedulePatch()
           so numbering stays contiguous with the pair path and the "Copied message #N" label
           does not drift.
+ - Superseded by G, not implemented as written: G added the harnessReply second element, so
+        manual turns append through addMessages(assistantMsg, harnessReply) and no single-message
+        path is needed. counter / welcomeHidden / schedulePatch handling lives in addMessages
+        alone. The "if (!message) continue" guard is vestigial and retained.
       [x] Pasted model replies are appended as assistant-message, which makes getHistory()
           report role 'assistant' with no extra plumbing. Terminate via onContent(text) so
           #phase leaves 'waitingForData' and the 1s interval self-clears. The stats footer will
@@ -167,8 +168,11 @@ A. Manual paste mode — frontend toggle that replaces the model call with human
         indefinitely on a live element.
       [x] The toggle may be flipped mid-session with no reset, reordering, or role repair. The
           transcript continues as-is. basemsg is prepended at request time and never stored in
-          the transcript, so the recorded turns already alternate correctly when normal mode
-          resumes.
+          the transcript.
+ - Correction: the recorded turns do NOT strictly alternate when normal mode resumes. A manual
+        turn appends (assistant, user) with no leading user message, because the human's prompt
+        is never recorded in manual mode. Most chat APIs tolerate the run of same-role messages;
+        accepted rather than repaired.
       [x] No autocopy. The harness reply appears in the transcript and the user copies it with
           Ctrl+Enter. Autocopy-plus-toast is deferred.
       [x] Ctrl+Enter in keyboard-bar (copies basemsg) and Ctrl+Enter in clanker-app (copies the
@@ -179,9 +183,9 @@ A. Manual paste mode — frontend toggle that replaces the model call with human
   match and yields UnclosedTagError; execute then discards every valid call in the message.
   Manual mode makes that error cost two human copies, but does not cause it.
 
-G. Automated manual-mode turn: Enter ingests, appends the pair, copies the reply [(III.A)]
+G. Automated manual-mode turn: Enter ingests, appends the pair, copies the reply
     changes:
-      [ ] content/web-ui/frontend/clanker-app.js:
+      [x] content/web-ui/frontend/clanker-app.js:
         - rename '#generateResponse' to '#handleViaApi'
           - implements mostly same logic as current #generateResponse, but does not check 'manual mode'. does not disable/enable inputbox
           - catch: assistantMsg.appendError(error.message), then rethrow — no toast here
@@ -200,11 +204,10 @@ G. Automated manual-mode turn: Enter ingests, appends the pair, copies the reply
         - #ingestSelected
           - no longer adds harness reply as msg to msg box.
           - only does toast
-      [ ] content/web-ui/frontend/messages-box.js:
+      [x] content/web-ui/frontend/messages-box.js:
         - refactor addMessages
           - accepts args (first, second)
           - absorbs logic of #addMessage and performs it in-body per msg
           - second winds up the selected msg
         - #addMessage -> delete
         - addMessage -> delete
-IIII. Implemented

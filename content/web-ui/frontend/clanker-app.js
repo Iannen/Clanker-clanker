@@ -68,7 +68,21 @@ class ClankerApp extends EzUI {
     };
 
     listeners = [
-        { target: 'inputBox', event: 'submit', handler: (e) => { this.#generateResponse(e.detail); } },
+        { target: 'inputBox', event: 'submit', handler: async (e) => {
+            const prompt = e.detail;
+            this.inputBox.disabled = true;
+            try {
+                if (this.manualMode) {
+                    await this.#handleViaUserTransport(prompt);
+                } else {
+                    await this.#handleViaApi(prompt);
+                }
+            } catch (error) {
+                this.toast.show('❌ ' + (error.message || 'Turn failed'));
+            } finally {
+                this.inputBox.disabled = false;
+            }
+        } },
         { target: 'inputBox', event: 'manual-mode-change', handler: (e) => {
             this.manualMode = Boolean(e.detail);
         } },
@@ -89,7 +103,6 @@ class ClankerApp extends EzUI {
             this.toast.show(e.detail);
         } },
         { target: 'self', event: 'engage-scroll-lock', handler: () => {
-            console.log("sle")
             this.messagesBox.scrollLock = true;
         } },
         { target: 'messagesBox', event: 'focus-input', handler: () => {
@@ -165,12 +178,7 @@ class ClankerApp extends EzUI {
             const data = await this.#ingestContent(msg.content, this.keyboardBar.getSelected(), 0);
             await this.keyboardBar.setSelected(data);
 
-            if (data?.harness_reply) {
-                const harnessMsg = document.createElement('user-message');
-                harnessMsg.content = data.harness_reply;
-                harnessMsg.open = false;
-                this.messagesBox.addMessage(harnessMsg);
-            } else {
+            if (!data?.harness_reply) {
                 this.toast.show('No tool calls in message');
             }
         } catch (error) {
@@ -178,19 +186,29 @@ class ClankerApp extends EzUI {
         }
     }
 
-    #appendManualReply(text) {
+    async #handleViaUserTransport(prompt) {
         const assistantMsg = document.createElement('assistant-message');
-        this.messagesBox.addMessage(assistantMsg);
+        const harnessReply = document.createElement('user-message');
+        this.messagesBox.addMessages(assistantMsg, harnessReply);
+
         assistantMsg.sentChars = 0;
-        assistantMsg.onContent(text);
+        assistantMsg.onContent(prompt);
+        harnessReply.open = false;
+        harnessReply.content = 'no harness reply';
+
+        const data = await this.#ingestContent(prompt, this.keyboardBar.getSelected(), 0);
+        if (data?.harness_reply) harnessReply.content = data.harness_reply;
+
+        try {
+            await navigator.clipboard.writeText(harnessReply.content);
+            this.toast.show('📋 Harness reply copied to clipboard!');
+        } catch (error) {
+            this.toast.show('❌ Failed to copy harness reply to clipboard');
+        }
     }
 
-    async #generateResponse(prompt) {
-        if (this.manualMode) {
-            this.#appendManualReply(prompt);
-            return;
-        }
 
+    async #handleViaApi(prompt) {
         let userMsg = document.createElement('user-message');
         userMsg.content = prompt;
         let assistantMsg;
@@ -200,7 +218,6 @@ class ClankerApp extends EzUI {
                 assistantMsg = document.createElement('assistant-message');
 
                 this.messagesBox.addMessages(userMsg, assistantMsg);
-                this.inputBox.disabled = true;
                 const base = this.keyboardBar.basemsg;
                 const fullHistory = [...(base ? [base] : []), ...this.messagesBox.getHistory()];
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
@@ -227,10 +244,8 @@ class ClankerApp extends EzUI {
                 userMsg.open = false;
             }
         } catch (error) {
-            this.toast.show('❌ ' + (error.message || 'Request failed'));
-            assistantMsg.appendError(error.message);
-        } finally {
-            this.inputBox.disabled = false;
+            assistantMsg?.appendError(error.message);
+            throw error;
         }
     }
 }

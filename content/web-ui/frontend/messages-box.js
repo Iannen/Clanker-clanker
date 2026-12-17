@@ -33,7 +33,7 @@ class MessagesBox extends EzUI {
 
     drawCallbacks = [
         () => {
-            if (this.scrollLock) {
+            if (this.scrollLock) { //@Consultant: could this be a binding, setting scrolltop to scrollheight?
                 this.wrapper.scrollTop = this.wrapper.scrollHeight;
             }
         }
@@ -140,33 +140,23 @@ class MessagesBox extends EzUI {
         return true;
     }
 
-    addMessages(userMsg, assistantMsg) {
+    addMessages(first, second) {
         this.welcomeHidden = true;
 
-        const base = this.#messages.length;
-        userMsg.counter = base;
-        assistantMsg.counter = base + 1;
+        if (this.#selectedMsg) {
+            this.#selectedMsg.setSelected(false);
+            this.#selectedMsg = null;
+        }
 
-        this.#addMessage(userMsg);
-        this.#addMessage(assistantMsg);
+        for (const message of [first, second]) {
+            if (!message) continue;
+            message.counter = this.#messages.length;
+            this.wrapper.appendChild(message);
+            this.#messages.push(message);
+            this.#selectedMsg = message;
+        }
 
-        if (this.#selectedMsg) this.#selectedMsg.setSelected(false);
-        this.#selectedMsg = assistantMsg;
-        assistantMsg.setSelected(true);
-
-        this.schedulePatch();
-    }
-
-    addMessage(message) {
-        const base = this.#messages.length;
-        message.counter = base;
-
-        this.welcomeHidden = true;
-        this.#addMessage(message);
-
-        if (this.#selectedMsg) this.#selectedMsg.setSelected(false);
-        this.#selectedMsg = message;
-        message.setSelected(true);
+        if (this.#selectedMsg) this.#selectedMsg.setSelected(true);
 
         this.schedulePatch();
     }
@@ -177,11 +167,6 @@ class MessagesBox extends EzUI {
         return this.#messages
             .filter(message => !(message.tagName === 'ASSISTANT-MESSAGE' && message.content === ''))
             .map(message => ({ role: message.tagName === 'ASSISTANT-MESSAGE' ? 'assistant' : 'user', content: message.content }));
-    }
-
-    #addMessage(message) {
-        this.wrapper.appendChild(message);
-        this.#messages.push(message);
     }
 }
 
