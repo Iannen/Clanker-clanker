@@ -32,18 +32,18 @@ III. Slated for implementation: self-contained specs dispatched by the user to a
 - Unchecked [ ] vs checked [x] state should be synced to codebase state.
 - Format:
   <LETTER>. <header> [(II.<n>)]
-    [optional preamble: intent/constraints]
-    context:
-- <show path="path/to/read_only_file.ext"/>
+    [optional short preamble]
+    context: [relevant contextual files that dont see edits]
+      - <show path="path/to/read_only_file.ext"/>
     changes:
       [ ] <show path="path/to/some/file.ext"/>: <synopsis of the change>
-- <concrete behavior, edge case, or constraint>
-- <concrete behavior, edge case, or constraint>
+        - <concrete behavior, edge case, or constraint>
+        - <concrete behavior, edge case, or constraint>
       [ ] <show path="path/to/other/file.ext"/>: <synopsis of the change>
-- <concrete behavior, edge case, or constraint>
+          - <concrete behavior, edge case, or constraint>
     [optional fenced reference code]
     [optional closing notes]
 
-- Gate all backlog edits on user approval. 
-- 1: display intended backlog diff in fences 
+Gate all backlog edits on user approval. 
+- 1: display intended backlog state in fences, surrounding content truncated
 - 2. only if user confirms, then issue edits
