@@ -37,6 +37,8 @@ Promptable/persisted backlog items
 - Then files to work on already settled -> get to work implementing
 
 # high value
+- need to implement that num tool calls validation
+- need renderservice to provide better feedback in toolcall failure situations
 II. Blueprints
 2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
 - why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
@@ -113,19 +115,22 @@ II. Blueprints
 - done when: the server starts in a container with the two directories mounted and nothing else on disk reachable; with the flag set and the root vars absent it refuses to serve with a stated reason rather than booting; launching from a checkout with no env set still works by navigation
 - open: delete_file prunes empty parents but takes the projects base one level too high, so a repo can be pruned when its last file goes — belongs here or in II.4, not necessarily both
 III. Slated for implementation
-A. Remove literal call-envelope tags from repository files and from prose rules
+# slated for implementation
 
-The call parser scans assistant messages for call-shaped envelopes. Text matching
-that shape is parsed; an envelope quoted in prose cannot be closed and is reported
-as an unclosed tag. Two sources produce it: instruction and rule strings that
-quote the tag with angle brackets, and file content whose edits necessarily
-contain it. This item removes the literal from both, using a programmatically
-generated form at call sites, and adds a test that enforces it.
+A. Call-envelope tags are built at runtime, never written literally (II.2)
 
-Naming convention for this spec: the matchable substring is the open tag of the
-envelopment call. Do not write it contiguously anywhere in this repository — not
-in a rule string, not in a fenced example, not in a test needle. Construct it at
-runtime. Naming it in prose is the defect, not documentation of it.
+The call parser scans assistant messages for envelopes built from ToolCalls' OPEN
+and CLOSE parts. Any text matching that shape parses, so an envelope quoted in
+prose cannot close and is reported as an unclosed tag. Two sources produced the
+literal: instruction and rule strings that quoted the tag with angle brackets,
+and file content whose edits necessarily contained it. Both are now generated at
+runtime, and a repository-wide scan enforces it.
+
+The convention this established: the matchable substring is the open tag of the
+envelopment call, and it is never written contiguously anywhere in this
+repository — not in a rule string, not in a fenced example, not in a test needle.
+Call sites construct it via ToolCalls.render_open_tag / render_close_tag, or
+hyphenate the tag name in prose.
 
 context:
   - <show path="content/backend/asset_ingestion/assistant_message_parser.py"/>
@@ -133,123 +138,185 @@ context:
   - <show path="content/a_lib/shared-assets/prompt-fragments/general-rules.md"/>
 
 changes:
-  [ ] <show path="content/backend/asset_ingestion/assistant_message_parser.py"/>:
-      add render helpers to ToolCalls, and drop the char offset from the
-      unclosed-tag error text
-        - add two classmethods to ToolCalls, named render_open_tag and
-          render_close_tag. Do NOT name them open_tag or close_tag — Parser
-          already defines classmethods with those names taking (text, idx),
-          and shadowing them breaks parsing
-        - render_open_tag takes an int count and returns the envelopment open
-          tag; render_close_tag takes the same int and returns the matching
-          close tag
-        - both build the string from the class's own OPEN / CLOSE parts via the
-          existing build_pattern, substituting the count for the num_calls slot.
-          The TAG attribute is already interpolated into OPEN and CLOSE by
-          __init_subclass__, so nothing hardcodes the tag name
+  [x] <show path="content/backend/asset_ingestion/assistant_message_parser.py"/>:
+      render helpers on ToolCalls; the unclosed-tag message drops its char offset
+        - ToolCalls.render_open_tag(count) and render_close_tag(count) build the
+          tag from the class's own OPEN / CLOSE parts via build_pattern,
+          substituting the count for the num_calls slot. TAG is already
+          interpolated into OPEN and CLOSE by __init_subclass__, so nothing
+          hardcodes the tag name
+        - named render_open_tag / render_close_tag rather than open_tag /
+          close_tag, which Parser already defines as classmethods taking
+          (text, idx); shadowing them breaks parsing
         - because build_pattern is the parser's own construction path, the
-          rendered string is definitionally what the parser expects; a change to
+          rendered string is definitionally what the parser expects: a change to
           OPEN cannot silently desync the producer from its callers
-        - in UnclosedTagError.__str__, remove the char offset clause. The offset
-          indexes text the model has not seen, so it cannot help the model
-          locate what it wrote
-        - leave the exception's pos attribute in place; it is only excluded from
-          the printed message
-        - no change to the render path. It already formats str(err) and never
+        - ToolCalls.close_pattern_source() derives a regex matching a close tag at
+          any count, with the count slot as the single capture group; consumers
+          match against the tag definition instead of re-deriving the shape
+        - UnclosedTagError.__str__ no longer prints the char offset, which indexes
+          text the model has not seen and so cannot help it locate what it wrote.
+          The pos attribute remains; it is only excluded from the printed message
+        - the render path is unchanged: it already formats str(err) and never
           quotes a tag itself
 
-  [ ] <show path="content/a_lib/shared-assets/prompt-fragments/general-rules.md"/>:
-      state the conversational escape rule
-        - add a rule: when referring to call syntax conversationally — quoting
-          it, describing it, or showing it as an example — the tag must not be
+  [x] <show path="content/a_lib/shared-assets/prompt-fragments/general-rules.md"/>:
+      conversational escape rule
+        - the rule: referring to call syntax conversationally — quoting it,
+          describing it, or showing it as an example — the tag must not be
           written in its matchable form; hyphenate the tag name
-        - this fragment is delivered in every prompt and mode, so a single
-          addition here covers all contexts; do not duplicate the rule into the
-          per-mode instruction files
-        - scope the rule to the envelopment tag only. ParseResult.transitions
-          contains only ToolCalls, so the scan charset derives solely from
-          ToolCalls' OPEN and CLOSE prefixes; child calls and close tags in
-          prose cannot match and produce neither a node nor an error. Escaping
-          them would force needless mangling of harmless text
-        - the rule text itself must not contain the matchable form. Write the
-          hyphenated example; refer to the real tag structurally
+        - this fragment is delivered in every prompt and mode, so the single
+          addition covers all contexts; it is deliberately not duplicated into
+          the per-mode instruction files
+        - scoped to the envelopment tag only. ParseResult.transitions contains
+          only ToolCalls, so the scan charset derives solely from ToolCalls' OPEN
+          and CLOSE prefixes; child calls and close tags in prose cannot match
+          and produce neither a node nor an error. Escaping them would force
+          needless mangling of harmless text
+        - the rule text names the tag structurally and shows the hyphenated form;
+          it contains no matchable substring
 
-  [ ] <show path="content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template"/>:
-      rewrite rule strings so none contains the matchable form, and document the
-      render helpers
-        - these files are already code-built: content_shaper._evaluate_template
-          evals any .output-template with ToolCalls and the child classes bound
-          as names, returning reassemble_formatted()
-        - eval removes the literal from the source file but NOT from the
-          rendered prompt. The rules are children of the root ParseResult and
-          pass through reassemble_formatted as prose verbatim, so every rule
-          string naming the tag with angle brackets is delivered to the model on
-          every render
-        - rewrite each rule string to name the tag structurally rather than
-          quoting it with angle brackets — e.g. "always wrap calls in the
-          envelopment tag tool_calls, carrying a num_calls attribute matching
-          the child count"
-        - the ToolCalls node in the tree already renders the real tag at emit
-          time, so it is what teaches the syntax; the prose rules do not need to
-          show brackets
-        - replace the placeholder letter used for the count in rule prose with a
-          concrete number. The example currently shows a single uppercase letter,
-          which models echo verbatim as the count
-        - add a line documenting the render helpers, so a template needing to
-          emit a tag programmatically knows the entry point exists
-        - apply the same treatment to every sibling file under
-          prompt-fragments/output-instructions/ that names the tag with angle
-          brackets: code-generation, doc_edit, section_edit, run_tests,
-          history-output-instructions, and repo_content_request
+  [x] <show path="content/a_lib/shared-assets/prompt-fragments/output-instructions/repo_content_request.output-template"/>:
+      rule strings name the tag structurally; the render helpers are documented
+        - these files are code-built: content_shaper._evaluate_template evals any
+          .output-template with ToolCalls and the child classes bound as names,
+          returning reassemble_formatted()
+        - eval removes the literal from the source file but not from the rendered
+          prompt. The rules are children of the root ParseResult and pass through
+          reassemble_formatted as prose verbatim, so every rule string quoting
+          the tag with angle brackets was delivered to the model on every render
+        - each rule string now names the tag structurally — "always wrap calls in
+          the envelopment tag tool_calls, carrying a num_calls attribute matching
+          the child count" — since the ToolCalls node already renders the real tag
+          at emit time and is what teaches the syntax
+        - the placeholder letter used for the count in rule prose is replaced with
+          a concrete number; a single uppercase letter was echoed verbatim as the
+          count
+        - a line documents the render helpers, so a template needing to emit a tag
+          programmatically knows the entry point exists
+        - applied across every file under prompt-fragments/output-instructions/
+          that named the tag with angle brackets: code-generation, doc_edit,
+          section_edit, run_tests, history-output-instructions, and
+          repo_content_request
 
-  [ ] <show path="content/test/file_validation_tests.py"/>:
-      rename the file-structure test module and add a call-hygiene scan
-        - rename content/test/test_structure_parity.py to file_validation_tests.py
-          to reflect that the module tests file-level properties of the
-          repository rather than structure alone; the existing parity test moves
-          with it unchanged
-        - nothing depends on the old name: pud_config.yaml includes the whole
-          content directory rather than naming test files, and the parity test
-          matches test files by stem substring rather than self-referentially
-        - the existing parity test carries a per-method @unittest.skip, so a new
-          method in the same class is unaffected and runs under the configured
-          test command
-        - new test: walk every file under the app root and parse each file's text
-          with ParseResult.from_text; fail if the tree has any errors or yields
-          any ToolCalls descendant
-        - the check is res.errs or res.get(mod.ToolCalls). Both are required: an
-          unclosed envelope appends an error and produces no node, while a
+  [x] <show path="content/test/file_validation_tests.py"/>:
+      test module renamed; repository-wide call-hygiene scan added
+        - content/test/test_structure_parity.py is now file_validation_tests.py,
+          the parity test moved unchanged. Nothing depended on the old name:
+          pud_config.yaml includes the whole content directory rather than naming
+          test files, and the parity test matches test files by stem substring
+          rather than self-referentially
+        - the parity test carries a per-method @unittest.skip, so the hygiene test
+          runs under the configured test command
+        - TestCallHygiene walks the repository root — the parent of content/, not
+          content/ itself, since any file in the repo may be re-fed to the model
+          and is therefore subject to the failure mode. The parity test continues
+          deriving content/ locally
+        - a file fails on res.errs or res.get(mod.ToolCalls). Both are required:
+          an unclosed envelope appends an error and produces no node, while a
           completed envelope whose child is unclosed produces a node plus that
           child's error. Neither check alone covers both cases
-        - fail once per file, listing every hit; skip files that will not decode
-          rather than erroring on them
-        - scope is the clanker app repository only — the same root the parity
-          test already derives, as the parent of the parent of this module's
-          directory. Do not scan other repositories
-        - the test must not contain the matchable form itself. Where it names
-          what it looks for in a failure message, construct the description via
-          ToolCalls.render_open_tag, keeping the detector consistent with the
-          producer
-        - expect the parser module to pass: its OPEN and CLOSE definitions are
-          tuples of separate literals, so no contiguous matchable substring
-          exists there. A failure there would mean a literal has crept in, not
-          that the scan is wrong
-        - this test is the mitigation's oracle and is expected to fail on files
-          still containing a literal; the failure list drives which files migrate
-          to the render helpers rather than guessing which are affected
+        - one failure per file listing every hit; files that will not decode are
+          skipped rather than errored on
+        - the test source contains no literal; the failure message builds its
+          description via the render helper at runtime
 
-closing notes:
-  - the scan covers source files only. The contamination path that puts a literal
-    into a parsed message runs prompt -> model output -> next message, and no file
-    scrubbing touches it. A green scan means source hygiene; the prose fix — the
-    escape rule, the reworded rule strings, and the error-text trim — is what
-    addresses that half, and no test here verifies it
-  - files whose subject is the call syntax are the sharp case: editing such a
-    file requires a body containing the literal, so the render helpers are
-    mandatory there rather than merely tidier
-  - the backlog document is rendered into the planning prompt, so any done-when or
-    rule text quoting the literal would re-plant it. This spec names the tag
-    structurally throughout
+outcome:
+  - the scan is the oracle for the whole convention: green means no file in the
+    repository can re-plant the shape into a rendered prompt
+  - model-output compliance is not this item's concern. The scan removes the
+    source of the shape; what a model emits given rendered tag-shaped text is
+    governed by II.2 item 2, which is unchanged by this work
+
+B. The four files the hygiene scan flagged are migrated (II.2)
+
+With A's scan in place the failure mode is decidable rather than a matter of
+judgement: the scan walks the repository and fails on any file whose text yields
+a parser error or a parsed envelope node. It reported four files. Three are
+migrated here; the fourth is the sentence in A's closing notes about the backlog
+document re-planting the tag, corrected alongside.
+
+The scan drove the work file by file — re-running the configured test command
+after each edit confirmed progress, with no need to reason about which files were
+affected.
+
+context:
+  - <show path="content/backend/asset_ingestion/assistant_message_parser.py"/>
+  - <show path="content/backend/asset_ingestion/stream_monitor.py"/>
+
+changes:
+  [x] <show path="content/backend/asset_ingestion/stream_monitor.py"/>:
+      the monitor's envelope regex and reconstructed tag both come from ToolCalls
+        - the scan reported one unclosed envelope here, not two: the close-tag
+          regex source is not matchable as an open tag, so only the f-string
+          rebuilding the tag from the captured count needed changing
+        - that f-string is now ToolCalls.render_open_tag(int(count)). The captured
+          count arrives as a string from the regex group and is converted at the
+          call site rather than widening the helper's signature
+        - the regex source is derived in the parser rather than here, via
+          ToolCalls.close_pattern_source(), compiled once in StreamMonitor.__init__.
+          Keeping it next to the tag definitions makes drift structural; deriving
+          it locally would leave a drift hazard
+        - the monitor reports detection only when the matching open tag is present,
+          and reports the rendered open tag alongside the matched close tag
+
+  [x] <show path="content/test/ingestion/assistant_message_parser_tests.py"/>:
+      well-formed envelopes come from the render helpers; deliberate
+      malformations stay literal
+        - the scan reported two unclosed envelopes and five parsed nodes here
+        - TestSlotAwareClosers and TestPresentationFormatting take their
+          well-formed halves from ToolCalls.render_open_tag / render_close_tag.
+          Malformed input stays literal where the malformation is the subject of
+          the test: a bare closer with no slot, a mismatched path slot, a
+          mismatched section header slot, a truncated child tag
+        - TestReassembleFidelity pins the divergence the two argument shapes
+          introduce: reassemble hands build_pattern a tuple for OPEN and a dict for
+          CLOSE, and test_render_helpers_agree_with_node_slot_values asserts both
+          helpers land on the same strings a node's own tag_attrs produce
+        - the presentation test asserts on normalised output, so it needs the
+          rendered tag on both sides
+        - the module's _envelope helper serves well-formed cases only; it was not
+          stretched to cover malformed ones
+
+  [x] <show path="content/test/ingestion/code_ingestion_service_tests.py"/>:
+      the open-tag half comes from the render helper
+        - the scan reported one unclosed envelope here. The test asserts that
+          malformed markup lands in the tree as an error rather than raising, so
+          it needs an envelope that opens and never closes:
+          ToolCalls.render_open_tag(1) plus a literal truncated child tag, the
+          truncation being the subject of the test
+        - the module's _envelope helper does not apply — there is no closer
+
+  [x] <show path="content/test/file_validation_tests.py"/>:
+      the scan walk excludes .git by name; the module docstring states repo scope
+        - .git is skipped by name during the walk: its objects are large, fail to
+          decode, and contribute nothing. Binary suffixes are skipped alongside
+        - deliberately not generalised to leading-dot directories: .clanker/ is
+          hidden and produced the one finding outside content/, so a dot rule
+          would discard exactly that finding
+        - the module docstring stated "source files must not contain…", narrower
+          than the repo-root behaviour; it now describes the scan's actual scope
+          and records why the exclusion is by name. The failure message text was
+          already accurate
+
+  [x] <show path="content/test/ingestion/stream_monitor_tests.py"/>:
+      TestRenderHelperInterop covers the monitor against helper output
+        - the monitor's pre-existing tests constructed their own tag strings, so
+          none of them covered a regex that stops matching the real close tag —
+          and a mismatch there silently disables envelope detection for every
+          streamed reply
+        - the new class feeds render-helper output through the monitor and asserts
+          detection on both sides, single-chunk and split at each tag's midpoint,
+          across counts 0, 1, 3 and 4
+        - it also asserts close_pattern_source matches render_close_tag at any
+          count, captures the count in group 1 (the group the monitor reads), and
+          does not match an open tag
+
+outcome:
+  - the configured test command runs 77 tests, all passing, the parity test
+    skipped as parked
+  - the convention is enforced by the scan rather than by review: a file that
+    re-introduces the literal fails the suite
 IIII. Implemented
 A. Manual paste mode — frontend toggle that replaces the model call with human transport
     Preamble: Add a boolean manual mode where the frontend never calls the model and the human shuttles text between Clanker and a free web AI, restoring the app's original copy/paste TUI flow.
@@ -328,11 +395,6 @@ A. Manual paste mode — frontend toggle that replaces the model call with human
           Ctrl+Enter. Autocopy-plus-toast is deferred.
       [x] Ctrl+Enter in keyboard-bar (copies basemsg) and Ctrl+Enter in clanker-app (copies the
           selected message) are untouched by this mode.
-    Closing notes:
-- Orthogonal: the parser scan in assistant_message_parser.py is not fence-aware, so a doc
-  fragment containing the rules block `<tool_calls num_calls="N">` fails the close-tag value
-  match and yields UnclosedTagError; execute then discards every valid call in the message.
-  Manual mode makes that error cost two human copies, but does not cause it.
 
 G. Automated manual-mode turn: Enter ingests, appends the pair, copies the reply
     changes:

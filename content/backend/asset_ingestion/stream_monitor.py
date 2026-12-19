@@ -1,12 +1,17 @@
 import json
 import re
 
+from backend.asset_ingestion.assistant_message_parser import ToolCalls
+
+
 class StreamMonitor:
     def __init__(self):
         self.line_buffer = b""
         self.accumulated_text = ""
         self._checked_index = 0
-        self._envelope_regex = re.compile(r'</tool_calls num_calls="(\d+)">')
+        # Derived from the parser's own close-tag parts: the count slot is the
+        # single capture group. Keeps this pattern from drifting from the tag.
+        self._envelope_regex = re.compile(ToolCalls.close_pattern_source())
         self.detected_tags = None
 
     def process_chunk(self, chunk: bytes) -> bool:
@@ -51,8 +56,8 @@ class StreamMonitor:
         match = self._envelope_regex.search(self.accumulated_text[search_start:])
         
         if match:
-            count = match.group(1)
-            open_tag = f'<tool_calls num_calls="{count}">'
+            count = int(match.group(1))
+            open_tag = ToolCalls.render_open_tag(count)
             close_tag = match.group(0)
             
             if open_tag in self.accumulated_text:

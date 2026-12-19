@@ -149,7 +149,10 @@ class TestProcessMessageWireContract(unittest.TestCase):
 
     def test_parse_errors_collected_in_tree_not_raised(self):
         """Malformed markup produces parse errors in the tree, not exceptions."""
-        raw = '<tool_calls num_calls="1"><cr' + 'eate path="src/foo.py">'
+        # The envelope opens and never closes — there is no closer to render, so
+        # only the opening half goes through the helper. The truncated child tag
+        # stays literal: the truncation is the subject of the test.
+        raw = ToolCalls.render_open_tag(1) + '<create path="src/foo.py">'
         repo_name, domain, prompt, tree, error_count = self.service.process_message({"content": raw})
 
         self.assertIsNone(domain)

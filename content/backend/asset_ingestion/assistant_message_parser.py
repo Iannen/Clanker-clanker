@@ -15,15 +15,18 @@ class UnclosedTagError:
         self.pos = pos
 
     def __str__(self):
-        return f"Unclosed {self.open_tag} at position {self.pos}"
+        return f"Unclosed {self.open_tag}"
+
 
 class PathNotInMetaError:
     def __init__(self, node):
         self.node = node
 
+
 class WrongToolCallError:
     def __init__(self, node):
         self.node = node
+
 
 class Parser:
     transitions = ()
@@ -442,6 +445,44 @@ class ToolCalls(Parser):
     CLOSE = ('</{TAG} num_calls="', '$num_calls', '">')
     transitions = [Create, Update, Delete, Show, DocEdit, SectionEdit, RunTests]
     num_calls = "$num_calls"
+
+    @classmethod
+    def render_open_tag(cls, count: int) -> str:
+        """Build the envelopment open tag for `count` children.
+
+        Uses the class's own OPEN parts via build_pattern, so the rendered string
+        is definitionally what the parser expects. Call sites that must emit this
+        tag inside a body (or name it in prose without writing it) go through here
+        rather than hardcoding the shape.
+        """
+        return cls.build_pattern("OPEN", (str(count),))
+
+    @classmethod
+    def render_close_tag(cls, count: int) -> str:
+        """Build the envelopment close tag matching render_open_tag(count)."""
+        return cls.build_pattern("CLOSE", {"$num_calls": str(count)})
+
+    @classmethod
+    def close_pattern_source(cls) -> str:
+        """Regex source matching a close tag with any numeric child count.
+
+        Derived from the class's own CLOSE parts, so a change to the tag shape
+        cannot leave a consumer's matching pattern behind. The count slot becomes
+        the single capture group, which must be group 1.
+        """
+        parts = getattr(cls, "CLOSE", None)
+        if not parts:
+            return ""
+        if isinstance(parts, str):
+            return re.escape(parts)
+
+        out: list[str] = []
+        for part in parts:
+            if isinstance(part, str) and part.startswith("$"):
+                out.append(r"(\d+)")
+            elif isinstance(part, str):
+                out.append(re.escape(part))
+        return "".join(out)
 
 
 class ParseResult(Parser):

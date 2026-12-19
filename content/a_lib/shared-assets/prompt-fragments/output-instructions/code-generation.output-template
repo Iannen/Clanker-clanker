@@ -1,9 +1,9 @@
 ParseResult([
     "rules:",
-    "1. Full replacement rule: `<update>` and `<create>` must hold complete file contents—never a diff or snippet.",
-    "2. Tag selection rule: use `<update>` for existing files, `<create>` for new files, and `<delete path=\"...\"/>` (self-closing) to remove files.",
-    "3. Envelopment rule: always wrap calls in `<tool_calls num_calls=\"N\">` matching the child count.",
-    "4. Closing tag rule: repeat all opening attributes on `</update ...>`, `</create ...>`, and `</tool_calls num_calls=\"N\">`.",
+    "1. Full replacement rule: update and create must hold complete file contents — never a diff or snippet.",
+    "2. Tag selection rule: use update for existing files, create for new files, and delete (self-closing, with a path attribute) to remove files.",
+    "3. Envelopment rule: always wrap calls in the envelopment tag tool_calls, carrying a num_calls attribute matching the child count.",
+    "4. Closing tag rule: repeat all opening attributes on the matching close tag of every call, including the envelopment close tag.",
     ToolCalls([
         Update(["#complete contents for existing file"], path="existing_file.py"),
         Create(["#complete contents for new file"], path="new_file.py"),
