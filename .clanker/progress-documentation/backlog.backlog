@@ -114,8 +114,315 @@ II. Blueprints
   - the asset pack manifest roots and the clanker-shared-assets include in shared_cfg.yaml both speak paths relative to their base, so both shift with the rebase
 - done when: the server starts in a container with the two directories mounted and nothing else on disk reachable; with the flag set and the root vars absent it refuses to serve with a stated reason rather than booting; launching from a checkout with no env set still works by navigation
 - open: delete_file prunes empty parents but takes the projects base one level too high, so a repo can be pruned when its last file goes — belongs here or in II.4, not necessarily both
+
 III. Slated for implementation
-# slated for implementation
+C. Container first run: injected roots, environment reads, image and compose (II.7)
+
+Clanker derives both of its filesystem roots from the adapter's own source location,
+hardcodes a loopback bind host, and has no image or run configuration. Consequences: a
+container cannot be reached from the host, because the published port targets the
+container's eth0 while the server only answers on its lo; and a container that does build
+lists the container root's directories as candidate projects, since the derived projects
+root is /.
+
+This item makes the roots injectable, reads the projects root and bind host from the
+environment, and adds the two files needed to build and run the image. It introduces no
+deployment-mode flag, so the projects root falls back to derivation when its variable is
+absent — a misconfigured container falls back silently rather than refusing. Closing that
+is out of scope here and recorded under open.
+
+context:
+  - <show path="content/backend/core/engine_deps/ports.py"/>
+  - <show path="content/backend/core/core/entities.py"/>
+  - <show path="content/test/ingestion/executor_service_tests.py"/>
+
+changes:
+  [x] <show path="content/backend/adapters/disk_adapter.py"/>: accept both roots as
+      constructor arguments
+        - __init__ takes the asset root and the projects root as Path arguments; the five
+          .parent derivations from __file__ are deleted
+        - attribute names are unchanged. clanker_path is really the asset root and is
+          misleading, but renaming it belongs with the later 'shared' -> 'a_lib' rename,
+          not here
+        - is_target_clanker_path and delete_file's prune boundary keep using the roots as
+          before; this item changes no resolution or error behaviour
+
+  [x] <show path="content/clank-server.py"/>: supply the roots and read the environment
+        - _resolve_projects_root() returns CLANKER_PROJECTS_ROOT when set, resolved with
+          Path.resolve() so a relative or symlinked mount compares equal to itself, and
+          otherwise the parent of the code root
+        - the code root is Path(__file__).resolve().parent, not a bare .parent, so a
+          symlinked checkout resolves the same way the adapter's realpath did
+        - BIND_HOST and PORT read from the environment, defaulting to 127.0.0.1 and 8787.
+          The defaults keep host-side behaviour identical
+        - ClankServer takes the bind host in place of the hardcoded tuple, and its startup
+          line prints the host it bound
+        - GPU_BOX_URL stays a module constant. It is not a path and its absence does not
+          make the app unusable, so it is deliberately excluded from this env pass
+
+  [x] <show path="content/Dockerfile"/>: image definition
+        - python:3.12-slim base. StrEnum in backend/stdlib.py sets the floor at 3.11
+        - PYTHONPATH=/app, because clank-server.py imports backend.* directly
+        - build context is content/, so COPY . . lands clanker-server.py, backend/, web-ui/,
+          and a_lib/ at /app, matching the constants that traverse content/a_lib/...
+        - ruamel.yaml is the only third-party import; installed inline rather than via a
+          requirements file for now
+
+  [x] compose.yaml at the repository root: build and run configuration
+        - repo root, not content/: a compose file inside the build context would be
+          COPY'd into the image, and its ./content path assumes root-level location
+        - volume is ${HOME}/Projects:/repos. Compose interpolates $VAR reliably; ~ in a
+          short-syntax volume path is version-dependent
+        - the container path is a fixed /repos, since ~ inside the container is the
+          container's own home
+        - host port published as 127.0.0.1:8787:8787 while the container binds 0.0.0.0.
+          The container-side wide bind is what lets the publish reach the server; the
+          host-side loopback pin keeps it off the LAN
+        - no version: key; compose v2 does not want it
+
+outcome:
+  - the container serves on the host's loopback port, and /api/boot lists the mounted
+    projects directory rather than the container root's
+  - each mounted project reports its true state: one carrying a .clanker/pud_config.yaml
+    as START, the other as CLANKERIZE
+  - host-side behaviour is unchanged: with no environment set, the roots and bind host
+    take their previous values
+  - the adapter has no test coverage of its own, so verification is the suite staying
+    green plus the boot endpoint returning the mounted directory. A tempdir-based test
+    asserting that <SHARED> and <PROJECTS> land in their respective roots is worth
+    adding and is not included above
+
+open:
+  - the 'shared' -> 'a_lib' rename is deferred, including whether the <SHARED> token
+    value itself is renamed. It blocks nothing here
+
+D. Test command executes in the selected repository's root
+
+ExecutorServiceImpl's RunTests branch calls subprocess.run with no cwd=, so the test
+command inherits the server process's working directory. That directory is unrelated to
+the repository selected in the UI: it is wherever the process was launched, which
+host-side is the launch directory and container-side is /app/content, the Dockerfile's
+WORKDIR.
+
+Every file operation is correctly scoped — each is built by _prefix_path into
+"<PROJECTS>/<repo_name>" — and the test command is read from the selected repository's
+own config, so only the directory it runs in is wrong. The repository's own command
+demonstrates the assumption being broken, since every path in it is repo-root-relative:
+
+    PYTHONPATH=content python3 -B -m unittest discover -s content/test -t content/test -p '*.py' -v
+
+The failure is loud in the container and quiet on the host. Container-side, neither
+content/test nor the inline PYTHONPATH=content resolves, since that assignment replaces
+the image's PYTHONPATH rather than appending to it, so discovery fails before any test
+imports. Host-side, launching from the repository directory makes cwd coincidentally
+equal to the selected root, so the suite passes — until a different repository is
+selected, at which point the selected repository's suite is believed to have run while
+the launch directory's suite actually did.
+
+context:
+  - <show path=".clanker/pud_config.yaml"/>
+
+changes:
+  [ ] <show path="content/backend/core/engine_deps/ports.py"/>: declare the resolution method
+        - DiskPort gains `get_project_root(self, repo_name: str) -> str`
+        - declared as @abstractmethod, matching the convention used by every other method
+          in this file
+        - returns str, not Path: pathlib stays inside the adapter as it is today, and the
+          port's other read methods already return str
+        - documents `raises: NoSuchFile, FileAccessError` in the trailing comment, matching
+          how the neighbouring methods document themselves
+
+  [ ] <show path="content/backend/adapters/disk_adapter.py"/>: implement it
+        - builds on the existing get_project_directories(); when repo_name is not a member,
+          raise NoSuchFile
+        - get_project_directories() returns [] when the projects root is absent, so a
+          missing root surfaces as the same NoSuchFile rather than a distinct failure
+        - on membership, returns str(self.project_dir / repo_name)
+        - the joined value is a name the adapter enumerated moments earlier, and
+          get_project_directories() derives those from Path.name, which strips all parent
+          components. The returned path therefore cannot contain a separator or escape the
+          projects root by construction — no resolve(), no containment check, and no
+          symlink-dependent normalisation
+        - this is a positive allowlist rather than a rejection of "..", "/", and absolute
+          forms. The valid set is the same set get_projects_boot_map offers to the UI, so
+          the guard and the selectable set cannot drift apart
+        - verify before relying on it: Path.iterdir() must not yield "." and "..". CPython
+          documents that os.listdir filters them; this method's safety depends on the same
+          holding for iterdir(). If it does not, ".." enters the allowlist and the guard
+          permits exactly the escape it was written to refuse
+        - does not touch _resolve_tokenized_path, which every file operation still uses;
+          see open
+
+  [ ] <show path="content/backend/executor/executor_service.py"/>: scope the test run
+        - add a module-level constant, e.g. TEST_TIMEOUT_SECONDS = 10
+        - in the RunTests case of the write loop, add a guard before the subprocess call,
+          shaped like the existing "No test command configured." guard: when repo_name is
+          falsy, set executed=True, set test_output to a stated reason that no repository
+          was selected, and continue
+        - repo_name arrives from the request body, typed str but able to be None:
+          process_message only enforces that repo_name, domain, and prompt arrive together,
+          and a body carrying content alone satisfies that check while leaving repo_name
+          None. The guard exists for a legible message rather than for correctness, since
+          get_project_root would refuse None as a non-member regardless
+        - the guard is a skip, not a refusal: the file operations for the same round still
+          apply and error_count is untouched, because the all-or-nothing gate has already
+          been passed by the time the write loop runs
+        - pass cwd=self.files.get_project_root(repo_name) to subprocess.run
+        - pass timeout=TEST_TIMEOUT_SECONDS alongside it
+        - add `except subprocess.TimeoutExpired` before the existing `except Exception`.
+          Ordering matters: TimeoutExpired subclasses SubprocessError and therefore
+          Exception, so a generic handler placed first would swallow it
+        - the timeout handler sets test_output to a stated message naming the timeout and
+          does not report partial output. On POSIX, subprocess.run discards captured output
+          on timeout — the exception carries no stdout or stderr — so there is nothing to
+          report
+        - neither handler uses continue, so flow still reaches the existing
+          node.executed = True at the end of the case
+        - when the resolved root does not exist, or get_project_root raises, the existing
+          broad `except Exception` reports it; no new branch is added for those
+
+  [ ] <show path="content/test/ingestion/executor_service_tests.py"/>: satisfy the
+      contract only
+        - StubDiskPort must gain get_project_root, returning any fixed string such as
+          "/repos/repo". The class is instantiated for every test in this file, so an
+          unimplemented abstract method makes the entire suite fail at construction
+        - no RunTests coverage is added and none is expected; the body need not reflect
+          any real directory
+
+outcome:
+  - the test command starts in the selected repository's root, so its repo-root-relative
+    paths resolve against that repository rather than the server's launch directory
+  - selecting one repository and running tests no longer executes another repository's
+    suite
+  - in the container case the suite can be discovered and imported at all
+  - a hanging suite is killed after the timeout instead of pinning a server thread and
+    leaving the HTTP request unanswered indefinitely
+  - file operation scoping is unchanged; only the subprocess cwd is introduced
+  - host-side behaviour is unchanged for the common case of launching from the repository
+    directory, since that directory already equals the selected root
+
+open:
+  - _resolve_tokenized_path remains permissive, so "<PROJECTS>/../foo.py" still resolves
+    outside the projects root for every file operation. get_project_root validates itself
+    and only itself; nothing here claims otherwise. The place that would cover all of it
+    is _resolve_tokenized_path, which is a change to every file operation and belongs in
+    its own item
+  - shell=True means the killed process is /bin/sh, not the test runner. Its children may
+    be orphaned and continue past the timeout. Killing the process group via
+    start_new_session would address it and is out of scope here
+  - 10 seconds is a placeholder chosen for not being zero, not a measured value. It applies
+    per RunTests node, so a message carrying N such nodes can take N times that long
+  - apply_command is declared in the config template and in the repository's own config and
+    is read nowhere in the executor. It has the same shape as this item and the same gap
+  - RunTests has no test coverage, so the cwd change ships unverified
+IIII. Implemented
+A. Manual paste mode — frontend toggle that replaces the model call with human transport
+    Preamble: Add a boolean manual mode where the frontend never calls the model and the human shuttles text between Clanker and a free web AI, restoring the app's original copy/paste TUI flow.
+    context:
+- content/web-ui/frontend/clanker-app.js — owns #handleGlobalKeydown (Ctrl+I toggles kb bar,
+  Ctrl+Enter copies selected msg, Alt+Enter ingests selected msg) and #generateResponse.
+  #generateResponse builds fullHistory = [...(base ? [base] : []), ...messagesBox.getHistory()],
+  streams into a new assistant-message, then ingests and loops while data.harness_reply is set,
+  breaking at error_count >= 3. It inserts the harness reply as a collapsed user-message
+  (open = false). #ingestSelected calls apiClient.ingestFileChanges(msg.content,
+  keyboardBar.getSelected(), 0) then keyboardBar.setSelected(data) and DISCARDS
+  data.harness_reply — a successful Alt+Enter currently produces no feedback at all.
+- content/web-ui/frontend/input-box.js — textarea plus Send button in a `flex gap-3` row;
+  #dispatchSubmit reads the textarea, clears it, dispatches engage-scroll-lock and submit.
+  Holds no messages.
+- content/web-ui/frontend/messages-box.js — #messages is the transcript. addMessages(userMsg,
+  assistantMsg) is PAIR-ONLY and assigns counter = base / base + 1, which feeds the
+  "Copied message #${counter + 1}" label in clanker-app. getHistory() derives role from
+  tagName: ASSISTANT-MESSAGE → 'assistant', otherwise 'user'.
+- content/web-ui/frontend/assistant-message.js — #timer = setInterval(1000) self-terminates
+  only when !isConnected or #phase !== 'waitingForData'. onContent(text) sets #phase =
+  'content' and appends. #phase is private.
+- content/web-ui/frontend/keyboard-bar.js — holds basemsg = {role:'user', content:
+  previewRendered.text} on Enter; Ctrl+Enter copies basemsg.content.
+- content/backend/render_pipeline/render_service.py — generate_harness_reply returns None only
+  when parts is empty, i.e. no errors, valids or no_ops. None means exactly "zero tool calls
+  parsed".
+- The toggle is not a provider: it is orthogonal to the GPU-box mode buttons in
+  sidepanel-left.js (desktop / llama_cpp / strata) and disables nothing.
+- Backend is unchanged: /api/ingest already accepts raw content and returns harness_reply.
+    changes:
+      [x] content/web-ui/frontend/input-box.js: add a checkbox to the right of the Send button
+          in the existing flex row, carrying the manual-mode state. Dispatch a CustomEvent with
+          the checked state on change, matching the idiom of submit / focus-message /
+          engage-scroll-lock.
+      [x] content/web-ui/frontend/clanker-app.js: handle that event by setting a plain instance
+          field for manual mode (nothing renders off it, so no props promotion needed). In
+          #generateResponse, when manual mode is on, return without calling
+          apiClient.streamChatCompletion, without ingesting, and without the harness-reply loop.
+          Role tracks authorship, not entry point: the input box is the model-reply channel in
+          manual mode, so build an assistant-message and feed the submitted text in via
+          onContent(text).
+      [x] content/web-ui/frontend/clanker-app.js: in #ingestSelected, after
+          keyboardBar.setSelected(data), insert data.harness_reply as a message when truthy,
+          and toast "No tool calls in message" when None. Keep the existing "No message
+          selected" and failure toasts. Keep passing errorCount 0.
+ - harness_reply is harness-authored, so it stays a user-message with open = false,
+        matching the existing normal-mode insertion. Do not apply the assistant-message rule
+        here.
+      [x] content/web-ui/frontend/messages-box.js: add a single-message append path alongside
+          addMessages. Assign counter = this.#messages.length evaluated before append, set
+          welcomeHidden = true, make the appended message selected, and call schedulePatch()
+          so numbering stays contiguous with the pair path and the "Copied message #N" label
+          does not drift.
+ - Superseded by G, not implemented as written: G added the harnessReply second element, so
+        manual turns append through addMessages(assistantMsg, harnessReply) and no single-message
+        path is needed. counter / welcomeHidden / schedulePatch handling lives in addMessages
+        alone. The "if (!message) continue" guard is vestigial and retained.
+      [x] Pasted model replies are appended as assistant-message, which makes getHistory()
+          report role 'assistant' with no extra plumbing. Terminate via onContent(text) so
+          #phase leaves 'waitingForData' and the 1s interval self-clears. The stats footer will
+          show running-state strings and an accruing server_latency on a finished message;
+          accepted as cosmetic.
+ - onContent(text) is load-bearing, not cosmetic: assistant-message.js is constructed with
+        #phase = 'waitingForData' and a 1s setInterval that clears only once #phase advances.
+        Assigning .content directly (the user-message idiom) leaves the interval spinning
+        indefinitely on a live element.
+      [x] The toggle may be flipped mid-session with no reset, reordering, or role repair. The
+          transcript continues as-is. basemsg is prepended at request time and never stored in
+          the transcript.
+ - Correction: the recorded turns do NOT strictly alternate when normal mode resumes. A manual
+        turn appends (assistant, user) with no leading user message, because the human's prompt
+        is never recorded in manual mode. Most chat APIs tolerate the run of same-role messages;
+        accepted rather than repaired.
+      [x] No autocopy. The harness reply appears in the transcript and the user copies it with
+          Ctrl+Enter. Autocopy-plus-toast is deferred.
+      [x] Ctrl+Enter in keyboard-bar (copies basemsg) and Ctrl+Enter in clanker-app (copies the
+          selected message) are untouched by this mode.
+
+G. Automated manual-mode turn: Enter ingests, appends the pair, copies the reply
+    changes:
+      [x] content/web-ui/frontend/clanker-app.js:
+        - rename '#generateResponse' to '#handleViaApi'
+          - implements mostly same logic as current #generateResponse, but does not check 'manual mode'. does not disable/enable inputbox
+          - catch: assistantMsg.appendError(error.message), then rethrow — no toast here
+          - retain msg ordering in 'this.messagesBox.addMessages(userMsg, assistantMsg)'
+        - new method '#handleViaUserTransport'
+          - dispatches inputbox content to ingest
+          - instantiate assistantMsg (assistant message class), add prompt via onContent
+          - instantiate harnessReply (user message class) from ingestresult.harness_reply(synthetic 'no harness reply' of harness_reply was null)
+          - copy harness reply to user clipboard, toast to inform user
+          - add msgs to msgs box via 'this.messagesBox.addMessages(assistantMsg, harnessReply)'
+        - input box submit handler:
+          - disable inputbox
+          - branch on manualMode and try await e.detail dispatched to either '#handleViaApi' or '#handleViaUserTransport' given this.manualMode — the await is required for the rethrow to be caught
+          - catch: toast the failure, wording branch-agnostic
+          - finally enable inputbox
+        - #ingestSelected
+          - no longer adds harness reply as msg to msg box.
+          - only does toast
+      [x] content/web-ui/frontend/messages-box.js:
+        - refactor addMessages
+          - accepts args (first, second)
+          - absorbs logic of #addMessage and performs it in-body per msg
+          - second winds up the selected msg
+        - #addMessage -> delete
+        - addMessage -> delete
+
 
 A. Call-envelope tags are built at runtime, never written literally (II.2)
 
@@ -317,110 +624,3 @@ outcome:
     skipped as parked
   - the convention is enforced by the scan rather than by review: a file that
     re-introduces the literal fails the suite
-IIII. Implemented
-A. Manual paste mode — frontend toggle that replaces the model call with human transport
-    Preamble: Add a boolean manual mode where the frontend never calls the model and the human shuttles text between Clanker and a free web AI, restoring the app's original copy/paste TUI flow.
-    context:
-- content/web-ui/frontend/clanker-app.js — owns #handleGlobalKeydown (Ctrl+I toggles kb bar,
-  Ctrl+Enter copies selected msg, Alt+Enter ingests selected msg) and #generateResponse.
-  #generateResponse builds fullHistory = [...(base ? [base] : []), ...messagesBox.getHistory()],
-  streams into a new assistant-message, then ingests and loops while data.harness_reply is set,
-  breaking at error_count >= 3. It inserts the harness reply as a collapsed user-message
-  (open = false). #ingestSelected calls apiClient.ingestFileChanges(msg.content,
-  keyboardBar.getSelected(), 0) then keyboardBar.setSelected(data) and DISCARDS
-  data.harness_reply — a successful Alt+Enter currently produces no feedback at all.
-- content/web-ui/frontend/input-box.js — textarea plus Send button in a `flex gap-3` row;
-  #dispatchSubmit reads the textarea, clears it, dispatches engage-scroll-lock and submit.
-  Holds no messages.
-- content/web-ui/frontend/messages-box.js — #messages is the transcript. addMessages(userMsg,
-  assistantMsg) is PAIR-ONLY and assigns counter = base / base + 1, which feeds the
-  "Copied message #${counter + 1}" label in clanker-app. getHistory() derives role from
-  tagName: ASSISTANT-MESSAGE → 'assistant', otherwise 'user'.
-- content/web-ui/frontend/assistant-message.js — #timer = setInterval(1000) self-terminates
-  only when !isConnected or #phase !== 'waitingForData'. onContent(text) sets #phase =
-  'content' and appends. #phase is private.
-- content/web-ui/frontend/keyboard-bar.js — holds basemsg = {role:'user', content:
-  previewRendered.text} on Enter; Ctrl+Enter copies basemsg.content.
-- content/backend/render_pipeline/render_service.py — generate_harness_reply returns None only
-  when parts is empty, i.e. no errors, valids or no_ops. None means exactly "zero tool calls
-  parsed".
-- The toggle is not a provider: it is orthogonal to the GPU-box mode buttons in
-  sidepanel-left.js (desktop / llama_cpp / strata) and disables nothing.
-- Backend is unchanged: /api/ingest already accepts raw content and returns harness_reply.
-    changes:
-      [x] content/web-ui/frontend/input-box.js: add a checkbox to the right of the Send button
-          in the existing flex row, carrying the manual-mode state. Dispatch a CustomEvent with
-          the checked state on change, matching the idiom of submit / focus-message /
-          engage-scroll-lock.
-      [x] content/web-ui/frontend/clanker-app.js: handle that event by setting a plain instance
-          field for manual mode (nothing renders off it, so no props promotion needed). In
-          #generateResponse, when manual mode is on, return without calling
-          apiClient.streamChatCompletion, without ingesting, and without the harness-reply loop.
-          Role tracks authorship, not entry point: the input box is the model-reply channel in
-          manual mode, so build an assistant-message and feed the submitted text in via
-          onContent(text).
-      [x] content/web-ui/frontend/clanker-app.js: in #ingestSelected, after
-          keyboardBar.setSelected(data), insert data.harness_reply as a message when truthy,
-          and toast "No tool calls in message" when None. Keep the existing "No message
-          selected" and failure toasts. Keep passing errorCount 0.
- - harness_reply is harness-authored, so it stays a user-message with open = false,
-        matching the existing normal-mode insertion. Do not apply the assistant-message rule
-        here.
-      [x] content/web-ui/frontend/messages-box.js: add a single-message append path alongside
-          addMessages. Assign counter = this.#messages.length evaluated before append, set
-          welcomeHidden = true, make the appended message selected, and call schedulePatch()
-          so numbering stays contiguous with the pair path and the "Copied message #N" label
-          does not drift.
- - Superseded by G, not implemented as written: G added the harnessReply second element, so
-        manual turns append through addMessages(assistantMsg, harnessReply) and no single-message
-        path is needed. counter / welcomeHidden / schedulePatch handling lives in addMessages
-        alone. The "if (!message) continue" guard is vestigial and retained.
-      [x] Pasted model replies are appended as assistant-message, which makes getHistory()
-          report role 'assistant' with no extra plumbing. Terminate via onContent(text) so
-          #phase leaves 'waitingForData' and the 1s interval self-clears. The stats footer will
-          show running-state strings and an accruing server_latency on a finished message;
-          accepted as cosmetic.
- - onContent(text) is load-bearing, not cosmetic: assistant-message.js is constructed with
-        #phase = 'waitingForData' and a 1s setInterval that clears only once #phase advances.
-        Assigning .content directly (the user-message idiom) leaves the interval spinning
-        indefinitely on a live element.
-      [x] The toggle may be flipped mid-session with no reset, reordering, or role repair. The
-          transcript continues as-is. basemsg is prepended at request time and never stored in
-          the transcript.
- - Correction: the recorded turns do NOT strictly alternate when normal mode resumes. A manual
-        turn appends (assistant, user) with no leading user message, because the human's prompt
-        is never recorded in manual mode. Most chat APIs tolerate the run of same-role messages;
-        accepted rather than repaired.
-      [x] No autocopy. The harness reply appears in the transcript and the user copies it with
-          Ctrl+Enter. Autocopy-plus-toast is deferred.
-      [x] Ctrl+Enter in keyboard-bar (copies basemsg) and Ctrl+Enter in clanker-app (copies the
-          selected message) are untouched by this mode.
-
-G. Automated manual-mode turn: Enter ingests, appends the pair, copies the reply
-    changes:
-      [x] content/web-ui/frontend/clanker-app.js:
-        - rename '#generateResponse' to '#handleViaApi'
-          - implements mostly same logic as current #generateResponse, but does not check 'manual mode'. does not disable/enable inputbox
-          - catch: assistantMsg.appendError(error.message), then rethrow — no toast here
-          - retain msg ordering in 'this.messagesBox.addMessages(userMsg, assistantMsg)'
-        - new method '#handleViaUserTransport'
-          - dispatches inputbox content to ingest
-          - instantiate assistantMsg (assistant message class), add prompt via onContent
-          - instantiate harnessReply (user message class) from ingestresult.harness_reply(synthetic 'no harness reply' of harness_reply was null)
-          - copy harness reply to user clipboard, toast to inform user
-          - add msgs to msgs box via 'this.messagesBox.addMessages(assistantMsg, harnessReply)'
-        - input box submit handler:
-          - disable inputbox
-          - branch on manualMode and try await e.detail dispatched to either '#handleViaApi' or '#handleViaUserTransport' given this.manualMode — the await is required for the rethrow to be caught
-          - catch: toast the failure, wording branch-agnostic
-          - finally enable inputbox
-        - #ingestSelected
-          - no longer adds harness reply as msg to msg box.
-          - only does toast
-      [x] content/web-ui/frontend/messages-box.js:
-        - refactor addMessages
-          - accepts args (first, second)
-          - absorbs logic of #addMessage and performs it in-body per msg
-          - second winds up the selected msg
-        - #addMessage -> delete
-        - addMessage -> delete

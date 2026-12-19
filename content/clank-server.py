@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -B
 
 import json
+import os
 import sys
 import traceback
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -13,9 +14,11 @@ from backend.render_pipeline import PromptServiceImpl
 from backend.executor import ExecutorServiceImpl
 from backend.controller import ROUTES, ClankController
 
-_FRONTEND_DIR = Path(__file__).parent / "web-ui" / "frontend"
+_CODE_ROOT = Path(__file__).resolve().parent
+_FRONTEND_DIR = _CODE_ROOT / "web-ui" / "frontend"
 GPU_BOX_URL = "https://gpu-box.tailca68f1.ts.net:8787"
-PORT = 8787
+BIND_HOST = os.environ.get("CLANKER_BIND_HOST", "127.0.0.1")
+PORT = int(os.environ.get("CLANKER_PORT", "8787"))
 
 
 class _Handler(SimpleHTTPRequestHandler):
@@ -76,15 +79,16 @@ class _Handler(SimpleHTTPRequestHandler):
 
 
 class ClankServer(ThreadingHTTPServer):
-    def __init__(self, controller: ClankController, port: int = PORT):
+    def __init__(self, controller: ClankController, host: str = BIND_HOST, port: int = PORT):
         super().__init__(
-            ("127.0.0.1", port),
+            (host, port),
             lambda *a, **kw: _Handler(controller, *a, **kw),
         )
+        self.host = host
         self.port = port
 
     def run(self):
-        print(f"Clanker server listening on http://127.0.0.1:{self.port}")
+        print(f"Clanker server listening on http://{self.host}:{self.port}")
         try:
             self.serve_forever()
         except KeyboardInterrupt:
@@ -93,8 +97,18 @@ class ClankServer(ThreadingHTTPServer):
             self.server_close()
 
 
+def _resolve_projects_root() -> Path:
+    from_env = os.environ.get("CLANKER_PROJECTS_ROOT")
+    if from_env:
+        return Path(from_env).resolve()
+    return _CODE_ROOT.parent.parent
+
+
 def main() -> None:
-    files_adapter = LinuxDiskAdapter()
+    files_adapter = LinuxDiskAdapter(
+        asset_root=_CODE_ROOT.parent,
+        projects_root=_resolve_projects_root(),
+    )
     cfg_ingestor = RuamelYamlParserAdapter()
 
     ingestion = IngestionServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)

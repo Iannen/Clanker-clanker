@@ -28,7 +28,7 @@ class IngestionServiceImpl(d.IngestionService):
         except d.NoSuchFile: return d.Missing(config.name, config.value)
         except d.ConfigParseError as ex: return d.Malformed(config.name, config.value, str(ex))
 
-    def _get_file_req(self, filereq: StrEnum) -> e.Filereq | e.Missing | e.Filereq:
+    def _get_file_req(self, filereq: StrEnum) -> e.Filereq | d.Missing | e.Filereq:
         try: return e.Filereq(filereq.name, filereq.value, self.files.get_file_contents(filereq.value))
         except IsADirectoryError: return e.Filereq(filereq.name, filereq.value, "")
         except d.NoSuchFile: return d.Missing(filereq.name, filereq.value)

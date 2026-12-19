@@ -1,12 +1,11 @@
-import os
 from pathlib import Path
 from backend.core.engine_deps import DiskPort, NoSuchFile, FileAccessError, InvalidPathToken
 from backend.core import PathTokens
 
 class LinuxDiskAdapter(DiskPort):
-    def __init__(self) -> None:
-        self.clanker_path = Path(os.path.realpath(__file__)).parent.parent.parent.parent
-        self.project_dir = Path(os.path.realpath(__file__)).parent.parent.parent.parent.parent
+    def __init__(self, asset_root: Path, projects_root: Path) -> None:
+        self.clanker_path = asset_root
+        self.project_dir = projects_root
 
     def _resolve_tokenized_path(self, tokenized_path: str) -> Path:
         str_path = str(tokenized_path)
