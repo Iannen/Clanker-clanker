@@ -46,6 +46,9 @@ class StubDiskPort(d.DiskPort):
     def get_project_directories(self) -> list[str]:
         return []
 
+    def get_project_root(self, repo_name: str) -> str:
+        return "/repos/repo"
+
 
 def _service(contents: dict[str, str] | None = None) -> PromptServiceImpl:
     return PromptServiceImpl(files=StubDiskPort(contents))

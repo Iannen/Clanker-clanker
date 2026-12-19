@@ -60,6 +60,9 @@ class StubDiskPort(d.DiskPort):
     def get_project_directories(self) -> list[str]:
         return []
 
+    def get_project_root(self, repo_name: str) -> str:
+        return "/repos/repo"
+
 
 class StubConfigParserPort(d.ConfigParserPort):
     def get_as_dict(self, raw_text: str) -> dict:

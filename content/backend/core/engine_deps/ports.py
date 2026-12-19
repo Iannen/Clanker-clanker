@@ -46,6 +46,9 @@ class DiskPort(ABC):
     @abstractmethod
     def get_project_directories(self) -> list[str]: ...  # raises: FileAccessError
 
+    @abstractmethod
+    def get_project_root(self, repo_name: str) -> str: ...  # raises: NoSuchFile, FileAccessError
+
 
 class ConfigParseError(Exception):pass
 class ConfigParserPort(ABC):

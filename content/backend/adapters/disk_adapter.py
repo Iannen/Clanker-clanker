@@ -165,3 +165,12 @@ class LinuxDiskAdapter(DiskPort):
             return [d.name for d in self.project_dir.iterdir() if d.is_dir()]
         except OSError as ex:
             raise FileAccessError from ex
+
+    def get_project_root(self, repo_name: str) -> str:
+        # Membership is the guard: the valid set is the same set get_project_directories()
+        # enumerates, so it cannot drift from what the UI offers as selectable. Names come
+        # from Path.name, which strips parent components, so the joined path can carry no
+        # separator and cannot escape the projects root by construction.
+        if repo_name not in self.get_project_directories():
+            raise NoSuchFile from FileNotFoundError(f"Repository is not a project directory: {repo_name}")
+        return str(self.project_dir / repo_name)
