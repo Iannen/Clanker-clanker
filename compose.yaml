@@ -10,5 +10,5 @@ services:
     ports:
       - "127.0.0.1:8888:8787"
     volumes:
-      - /home/user/Projects:/repos
+      - ../:/repos
       - ./content/a_lib:/app/content/a_lib

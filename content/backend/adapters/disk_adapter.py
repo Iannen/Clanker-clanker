@@ -66,6 +66,10 @@ class LinuxDiskAdapter(DiskPort):
         component beneath the projects root — so deleting a repo's last file must
         not remove the repo itself. A path outside the projects root has no repo
         to bound at and prunes nothing here.
+
+        A file sitting directly under the projects root has no repository
+        directory beneath it either. Its single relative part is the filename,
+        not a directory, so there is no repo to name as a boundary.
         """
         if not tokenized_path.startswith(PathTokens.PROJECTS):
             return self.asset_root
@@ -73,7 +77,7 @@ class LinuxDiskAdapter(DiskPort):
             rel = target_path.relative_to(self.project_dir)
         except ValueError:
             return None
-        if not rel.parts:
+        if len(rel.parts) < 2:
             return None
         return self.project_dir / rel.parts[0]
 
