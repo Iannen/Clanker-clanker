@@ -130,13 +130,13 @@ class Delims:
     SELF_CLOSE_LOC_TMPL = '<{verb} path="{path}" loc={loc}/>'
 
 class PathTokens:
-    SHARED = "<SHARED>"
+    ALIB = "<ALIB>"
     PROJECTS = "<PROJECTS>"
 
-SHR_CFG_FRAGS = PathTokens.SHARED + "/content/a_lib/shared-assets/config-fragments/"
-SHR_TEMPL = PathTokens.SHARED + "/content/a_lib/templates/"
+SHR_CFG_FRAGS = PathTokens.ALIB + "/content/a_lib/shared-assets/config-fragments/"
+SHR_TEMPL = PathTokens.ALIB + "/content/a_lib/templates/"
 SHR_DOC_TEMPL = SHR_TEMPL + "documentation/"
-SHR_LAYOUTS = PathTokens.SHARED + "/content/a_lib/shared-assets/layouts/"
+SHR_LAYOUTS = PathTokens.ALIB + "/content/a_lib/shared-assets/layouts/"
 PROG_DOCS = ".clanker/progress-documentation/"
 
 class ClankerAssets:

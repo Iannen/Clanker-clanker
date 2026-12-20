@@ -1,7 +1,8 @@
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app/content
+    PYTHONPATH=/app/content \
+    CLANKER_CONTAINER_BUILD=1
 
 WORKDIR /app/content
 

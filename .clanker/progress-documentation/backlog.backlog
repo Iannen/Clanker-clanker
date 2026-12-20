@@ -10,6 +10,10 @@ I. Scratchpad
   - git tool
   - implement tool & review tools: lets planner engage the other flows on my behalf
 
+- apply command that on merge to main can update to run main
+
+- autoadd loop should not cause scroll lock or anything of the sort
+
 - tool description compilation in renderservice
   - gather and inject in one location, file extension to detect them, and differentiate envelopment tc decription (tool_calls), which holds intro prose, from other tool calls
   - the compilation becomes 'eval the outer tool_calls envelopment into existence (only has intro prose)'. then for each other tool call, append the children to the envelopment
@@ -116,205 +120,318 @@ II. Blueprints
 - open: delete_file prunes empty parents but takes the projects base one level too high, so a repo can be pruned when its last file goes — belongs here or in II.4, not necessarily both
 
 III. Slated for implementation
-C. Container first run: injected roots, environment reads, image and compose (II.7)
+III. Slated for implementation
 
-Clanker derives both of its filesystem roots from the adapter's own source location,
-hardcodes a loopback bind host, and has no image or run configuration. Consequences: a
-container cannot be reached from the host, because the published port targets the
-container's eth0 while the server only answers on its lo; and a container that does build
-lists the container root's directories as candidate projects, since the derived projects
-root is /.
+A. Rename the path token to a_lib terms and re-point its consumers (II.7)
+    The mount is content/a_lib and names what is actually mounted, but the code
+    still said shared: the path token, the constants composed from it, the
+    adapter attribute that contradicted its own constructor parameter, and the
+    consumers that tested the token as a prefix. Pure rename — no behavior
+    change, no new capability. Implemented.
 
-This item makes the roots injectable, reads the projects root and bind host from the
-environment, and adds the two files needed to build and run the image. It introduces no
-deployment-mode flag, so the projects root falls back to derivation when its variable is
-absent — a misconfigured container falls back silently rather than refusing. Closing that
-is out of scope here and recorded under open.
+    context:
+      - <show path="content/backend/core/core/entities.py"/>
+      - <show path="content/backend/adapters/disk_adapter.py"/>
+      - <show path="content/backend/executor/executor_service.py"/>
 
-context:
-  - <show path="content/backend/core/engine_deps/ports.py"/>
-  - <show path="content/backend/core/core/entities.py"/>
-  - <show path="content/test/ingestion/executor_service_tests.py"/>
+    changes:
+      [x] <show path="content/backend/core/core/entities.py"/>: rename the
+          token
+          - PathTokens.SHARED = "<SHARED>" -> PathTokens.ALIB = "<ALIB>"
+          - keep the member names SHR_CFG_FRAGS, SHR_TEMPL, SHR_DOC_TEMPL,
+            SHR_LAYOUTS, each now composed off PathTokens.ALIB
+          - keep the "/content/a_lib/..." segments inside those values
+          - leave ClankerAssets.Configs.shared_cfg and every Shared* entity
+            class
+      [x] <show path="content/backend/adapters/disk_adapter.py"/>: re-point the
+          token and align the attribute with the constructor
+          - every PathTokens.SHARED reference in _resolve_tokenized_path,
+            get_file_paths, get_dir_manifest, and delete_file
+          - the length-based strip in _resolve_tokenized_path
+            (str_path[len(token):])
+          - self.clanker_path -> self.asset_root, matching the existing
+            __init__(asset_root=..., projects_root=...) parameter; the
+            assignment, is_target_clanker_path, and the prune base follow
+          - self.project_dir is unchanged
+      [x] <show path="content/backend/asset_ingestion/ingestion_service.py"/>:
+          re-point the asset-pack token
+          - the PathTokens.SHARED argument in get_runtime_config's
+            _get_asset_pack call
+      [x] <show path="content/backend/executor/executor_service.py"/>: re-point
+          both prefix tests
+          - _get_config and _prefix_path each test startswith(SHARED) before
+            defaulting to the projects base
+      [x] <show path="content/backend/render_pipeline/render_service.py"/>:
+          re-point the prefix test
+          - _res_multi_doc's whole-vs-project path test
 
-changes:
-  [x] <show path="content/backend/adapters/disk_adapter.py"/>: accept both roots as
-      constructor arguments
-        - __init__ takes the asset root and the projects root as Path arguments; the five
-          .parent derivations from __file__ are deleted
-        - attribute names are unchanged. clanker_path is really the asset root and is
-          misleading, but renaming it belongs with the later 'shared' -> 'a_lib' rename,
-          not here
-        - is_target_clanker_path and delete_file's prune boundary keep using the roots as
-          before; this item changes no resolution or error behaviour
+    Closing notes:
+      - Boundary held, and it was checked rather than assumed.
+        BootResult.shared_domains is read by name in keyboard-bar.js when it
+        builds the domain list from the boot response, and Entity.key_name is
+        snake-cased from the class name and used as the config lookup key.
+        Renaming either is a wire break, not a tidy-up, so both stayed.
+      - Verification scope, stated honestly: checked against the files in the
+        context list plus adjacent consumers, not an exhaustive search of the
+        tree. Those are consistent and nothing in the suite or the hygiene scan
+        contradicts them, but "no stale consumer anywhere" is inferred. The
+        validators work off pack.token rather than the literal, which is why
+        they needed no edit.
+      - The token VALUE changed and it round-trips: the filelist validator
+        assigns File.path from the pack token, domains serialize into the boot
+        response, the browser holds them, and they are resent on ingest.
+        Selection state is in-memory only and boot data is re-fetched on load,
+        so a refresh clears any stale token. A tab open across the deploy would
+        resend the old token value and hit InvalidPathToken until refreshed.
+      - No test edits were required, as predicted: the suites build project
+        paths symbolically or with "<PROJECTS>/..." literals, and PROJECTS is
+        untouched.
+      - Residue, left on purpose: the Shared* entity classes, the shared_*
+        config keys in shared_cfg.yaml, the on-disk content/a_lib/shared-assets
+        directory, and the shared_cfg.yaml filename. Each is config-visible or
+        a file move.
 
-  [x] <show path="content/clank-server.py"/>: supply the roots and read the environment
-        - _resolve_projects_root() returns CLANKER_PROJECTS_ROOT when set, resolved with
-          Path.resolve() so a relative or symlinked mount compares equal to itself, and
-          otherwise the parent of the code root
-        - the code root is Path(__file__).resolve().parent, not a bare .parent, so a
-          symlinked checkout resolves the same way the adapter's realpath did
-        - BIND_HOST and PORT read from the environment, defaulting to 127.0.0.1 and 8787.
-          The defaults keep host-side behaviour identical
-        - ClankServer takes the bind host in place of the hardcoded tuple, and its startup
-          line prints the host it bound
-        - GPU_BOX_URL stays a module constant. It is not a path and its absence does not
-          make the app unusable, so it is deliberately excluded from this env pass
+B. Container-mountable boot: injected roots, hardened topology (II.7)
+    The adapter half had landed — LinuxDiskAdapter takes both roots on
+    construction and no longer derives them. The entrypoint half had not:
+    main() derived both by navigation and guarded neither, so an unset
+    CLANKER_PROJECTS_ROOT in the image resolved to the filesystem root and the
+    server served a listing of `/`. This item injects both roots, refuses the
+    misconfiguration it can detect, and mounts the asset library from the
+    working tree. Implemented.
+    Prerequisite satisfied: PathTokens exposes ALIB.
 
-  [x] <show path="content/Dockerfile"/>: image definition
-        - python:3.12-slim base. StrEnum in backend/stdlib.py sets the floor at 3.11
-        - PYTHONPATH=/app, because clank-server.py imports backend.* directly
-        - build context is content/, so COPY . . lands clanker-server.py, backend/, web-ui/,
-          and a_lib/ at /app, matching the constants that traverse content/a_lib/...
-        - ruamel.yaml is the only third-party import; installed inline rather than via a
-          requirements file for now
+    context:
+      - <show path="content/backend/adapters/disk_adapter.py"/>
+      - <show path="content/backend/core/core/entities.py"/>
+      - <show path="compose.yaml"/>
 
-  [x] compose.yaml at the repository root: build and run configuration
-        - repo root, not content/: a compose file inside the build context would be
-          COPY'd into the image, and its ./content path assumes root-level location
-        - volume is ${HOME}/Projects:/repos. Compose interpolates $VAR reliably; ~ in a
-          short-syntax volume path is version-dependent
-        - the container path is a fixed /repos, since ~ inside the container is the
-          container's own home
-        - host port published as 127.0.0.1:8787:8787 while the container binds 0.0.0.0.
-          The container-side wide bind is what lets the publish reach the server; the
-          host-side loopback pin keeps it off the LAN
-        - no version: key; compose v2 does not want it
+    changes:
+      [x] <show path="content/Dockerfile"/>: bake a container-build flag
+          - add `ENV CLANKER_CONTAINER_BUILD=1` to the existing
+            PYTHONUNBUFFERED / PYTHONPATH block
+      [x] <show path="content/clank-server.py"/>: inject both roots, gate the
+          projects fallback on the flag, assert topology before bind,
+          env-drive the gpu box url
+          - add `from backend.core import ClankerAssets, PathTokens`
+          - read the flag at module level next to BIND_HOST / PORT; truthy only
+            for the exact value "1"
+          - GPU_BOX_URL becomes os.environ.get("CLANKER_GPU_BOX_URL",
+            <current literal as default>)
+          - _resolve_asset_root(code_root): CLANKER_ASSET_ROOT wins if set;
+            otherwise return (code_root.parent).resolve()
+          - _resolve_projects_root(code_root): CLANKER_PROJECTS_ROOT wins if
+            set; else if the flag is set, raise SystemExit naming the variable
+            and the mount requirement; else retain the existing
+            (code_root.parent.parent) fallback for the from-a-checkout case
+          - _assert_topology(code_root, asset_root, projects_root), run from
+            main() before LinuxDiskAdapter is constructed and before
+            server.run():
+            - refuse if projects_root == Path("/")             [always]
+            - refuse if projects_root is not an existing dir   [always]
+            - refuse if code_root.is_relative_to(projects_root)
+              [CONTAINER_BUILD only]
+            - refuse if the asset-root canary file is missing  [always]
+          - derive the canary from ClankerAssets.Configs.sys_cfg.value: strip
+            the PathTokens.ALIB + "/" prefix; fail naming the resolved path if
+            the remainder is not a file under asset_root
+          - main() resolves both roots, asserts, then constructs
+            LinuxDiskAdapter(asset_root=asset_root,
+            projects_root=projects_root)
+          - each refusal names the offending resolved path
+          - raise SystemExit, not a bare Exception
+          - _FRONTEND_DIR is untouched
+      [x] <show path="content/compose.yaml"/>: mount the asset library from the
+          working tree
+          - add the volume ./content/a_lib:/app/content/a_lib
 
-outcome:
-  - the container serves on the host's loopback port, and /api/boot lists the mounted
-    projects directory rather than the container root's
-  - each mounted project reports its true state: one carrying a .clanker/pud_config.yaml
-    as START, the other as CLANKERIZE
-  - host-side behaviour is unchanged: with no environment set, the roots and bind host
-    take their previous values
-  - the adapter has no test coverage of its own, so verification is the suite staying
-    green plus the boot endpoint returning the mounted directory. A tempdir-based test
-    asserting that <SHARED> and <PROJECTS> land in their respective roots is worth
-    adding and is not included above
+    Closing notes:
+      - The mount target must be /app/content/a_lib or the mount is inert, and
+        nothing in this item catches a wrong target — getting the path right
+        was the implementer's job.
+      - Why the asset root is not flag-gated. The image bakes the asset
+        library, so a container with no asset mount is valid and must keep
+        booting. The projects-root abort is the one that satisfies "refuses to
+        serve rather than booting" — do not pattern-match it onto the asset
+        root.
+      - Why the ancestor check is container-only. On checkout, code root is
+        <tree>/content and projects root defaults to <tree>'s parent, so the
+        code root is legitimately nested under it. The check guards container
+        misconfiguration such as CLANKER_PROJECTS_ROOT=/app.
+      - The SystemExit vs Exception distinction is load-bearing. main() is
+        wrapped in `except Exception`; SystemExit is BaseException, so refusals
+        pass through untouched rather than collapsing into a traceback dump and
+        sys.exit(1).
+      - Shadow vs relocate. The compose volume shadows and needs no env.
+        Relocation via CLANKER_ASSET_ROOT requires the target to contain
+        content/a_lib/... underneath it; the canary turns a wrong-shaped mount
+        into a stated refusal.
+      - is_target_clanker_path() now compares against the injected asset root,
+        so the "don't scaffold into the app" guard follows a relocated value.
+        Desired; no change to that method.
 
-open:
-  - the 'shared' -> 'a_lib' rename is deferred, including whether the <SHARED> token
-    value itself is renamed. It blocks nothing here
+C. delete_file prunes to the repo root, not into the projects dir (II.7)
+    The design work on this area turned up a defect: the prune in delete_file
+    based itself on the projects dir, so deleting a repo's last file removed
+    the repo directory itself. The repo then dropped out of
+    get_project_directories() and the boot map with no error. This item bounds
+    the prune at the repo. Implemented.
+    Prerequisite satisfied: LinuxDiskAdapter stores its asset root as
+    self.asset_root.
 
-D. Test command executes in the selected repository's root
+    context:
+      - <show path="content/backend/core/core/entities.py"/>
 
-ExecutorServiceImpl's RunTests branch calls subprocess.run with no cwd=, so the test
-command inherits the server process's working directory. That directory is unrelated to
-the repository selected in the UI: it is wherever the process was launched, which
-host-side is the launch directory and container-side is /app/content, the Dockerfile's
-WORKDIR.
+    changes:
+      [x] <show path="content/backend/adapters/disk_adapter.py"/>: bound the
+          prune at the repo root for project paths
+          - compute rel = target_path.relative_to(self.project_dir); if that
+            raises ValueError (path is not under the projects dir) skip pruning
+            entirely
+          - if rel has no parts the file sat directly under the projects dir
+            and nothing may be pruned
+          - otherwise base = self.project_dir / rel.parts[0]
+          - keep the existing loop shape `while parent != base and
+            parent.is_relative_to(base)`
+          - the asset-root branch keeps reading self.asset_root as its base
+          - extract the loop into a private helper; the boundary rule should be
+            nameable even though this is the only pruning site today
 
-Every file operation is correctly scoped — each is built by _prefix_path into
-"<PROJECTS>/<repo_name>" — and the test command is read from the selected repository's
-own config, so only the directory it runs in is wrong. The repository's own command
-demonstrates the assumption being broken, since every path in it is repo-root-relative:
+    Closing notes:
+      - Consequence left in place: pruning below the repo root can still remove
+        content/, which RepoContract.DIRS_TO_CREATE says should exist.
+        Afterwards the pud classification goes MIXED rather than NONE_PRESENT,
+        so the repo does not silently become clankerize-able. Preserving
+        contracted dirs is a separate policy decision, not part of this fix.
+      - The `../` acceptance in _resolve_tokenized_path was noted here at the
+        time and is deliberately not covered by this item; see E.
 
-    PYTHONPATH=content python3 -B -m unittest discover -s content/test -t content/test -p '*.py' -v
+D. Shared disk-port stub fixture
+    Three test packages each carried their own copy of StubDiskPort. They had
+    already drifted — the executor's copy tracked _writes, the other two did
+    not — and every change to the port had to be applied three times. This
+    established one fixture; there was no existing convention to match, so this
+    set it. Implemented.
 
-The failure is loud in the container and quiet on the host. Container-side, neither
-content/test nor the inline PYTHONPATH=content resolves, since that assignment replaces
-the image's PYTHONPATH rather than appending to it, so discovery fails before any test
-imports. Host-side, launching from the repository directory makes cwd coincidentally
-equal to the selected root, so the suite passes — until a different repository is
-selected, at which point the selected repository's suite is believed to have run while
-the launch directory's suite actually did.
+    context:
+      - <show path="content/test/ingestion/executor_service_tests.py"/>
+      - <show path="content/test/ingestion/code_ingestion_service_tests.py"/>
+      - <show path="content/test/render/render_service_tests.py"/>
+      - <show path="content/backend/core/engine_deps/ports.py"/>
 
-context:
-  - <show path=".clanker/pud_config.yaml"/>
+    changes:
+      [x] <show path="content/test/stubs.py"/>: one StubDiskPort for all
+          packages
+          - single class covering the superset of what the copies did:
+            _contents lookup, _writes tracking, and the NoSuchFile raise
+          - conform to the DiskPort surface as it stands; no abstract methods
+            added to the port
+          - import it as a top-level name, not a package-qualified one
+      [x] <show path="content/test/ingestion/executor_service_tests.py"/>:
+          replace its local StubDiskPort with the shared one
+      [x] <show path="content/test/ingestion/code_ingestion_service_tests.py"/>:
+          replace its local StubDiskPort with the shared one
+      [x] <show path="content/test/render/render_service_tests.py"/>: replace
+          its local StubDiskPort with the shared one
 
-changes:
-  [ ] <show path="content/backend/core/engine_deps/ports.py"/>: declare the resolution method
-        - DiskPort gains `get_project_root(self, repo_name: str) -> str`
-        - declared as @abstractmethod, matching the convention used by every other method
-          in this file
-        - returns str, not Path: pathlib stays inside the adapter as it is today, and the
-          port's other read methods already return str
-        - documents `raises: NoSuchFile, FileAccessError` in the trailing comment, matching
-          how the neighbouring methods document themselves
+    Closing notes:
+      - Prefer renaming the module over introducing a package-qualified import:
+        a qualified form risks colliding with the stdlib test package. The
+        configured command is `unittest discover -s content/test -t content/test`
+        with PYTHONPATH=content, which makes content/test the top-level
+        directory, so `import stubs` from a test package reaches
+        content/test/stubs.py by bare name.
+      - Behavior is identical across the copies; the migration changed no
+        existing assertion. test_same_section_twice_rejected_as_overlap still
+        asserts files._writes == [], so the superset behaviour is exercised
+        rather than merely tolerated.
 
-  [ ] <show path="content/backend/adapters/disk_adapter.py"/>: implement it
-        - builds on the existing get_project_directories(); when repo_name is not a member,
-          raise NoSuchFile
-        - get_project_directories() returns [] when the projects root is absent, so a
-          missing root surfaces as the same NoSuchFile rather than a distinct failure
-        - on membership, returns str(self.project_dir / repo_name)
-        - the joined value is a name the adapter enumerated moments earlier, and
-          get_project_directories() derives those from Path.name, which strips all parent
-          components. The returned path therefore cannot contain a separator or escape the
-          projects root by construction — no resolve(), no containment check, and no
-          symlink-dependent normalisation
-        - this is a positive allowlist rather than a rejection of "..", "/", and absolute
-          forms. The valid set is the same set get_projects_boot_map offers to the UI, so
-          the guard and the selectable set cannot drift apart
-        - verify before relying on it: Path.iterdir() must not yield "." and "..". CPython
-          documents that os.listdir filters them; this method's safety depends on the same
-          holding for iterdir(). If it does not, ".." enters the allowlist and the guard
-          permits exactly the escape it was written to refuse
-        - does not touch _resolve_tokenized_path, which every file operation still uses;
-          see open
+E. Behavioral coverage for the shipped adapter and boot changes (from D,
+   Shared disk-port stub fixture)
+    Three items landed with the suite green and no test exercising their
+    changes: the path-token rename, the injected-roots boot, and the
+    delete_file prune boundary. The prune boundary, the boot-topology refusals,
+    and token resolution are all unverified; green here proves nothing.
+    Prerequisite satisfied: the shared stub fixture in content/test/stubs.py
+    exists.
 
-  [ ] <show path="content/backend/executor/executor_service.py"/>: scope the test run
-        - add a module-level constant, e.g. TEST_TIMEOUT_SECONDS = 10
-        - in the RunTests case of the write loop, add a guard before the subprocess call,
-          shaped like the existing "No test command configured." guard: when repo_name is
-          falsy, set executed=True, set test_output to a stated reason that no repository
-          was selected, and continue
-        - repo_name arrives from the request body, typed str but able to be None:
-          process_message only enforces that repo_name, domain, and prompt arrive together,
-          and a body carrying content alone satisfies that check while leaving repo_name
-          None. The guard exists for a legible message rather than for correctness, since
-          get_project_root would refuse None as a non-member regardless
-        - the guard is a skip, not a refusal: the file operations for the same round still
-          apply and error_count is untouched, because the all-or-nothing gate has already
-          been passed by the time the write loop runs
-        - pass cwd=self.files.get_project_root(repo_name) to subprocess.run
-        - pass timeout=TEST_TIMEOUT_SECONDS alongside it
-        - add `except subprocess.TimeoutExpired` before the existing `except Exception`.
-          Ordering matters: TimeoutExpired subclasses SubprocessError and therefore
-          Exception, so a generic handler placed first would swallow it
-        - the timeout handler sets test_output to a stated message naming the timeout and
-          does not report partial output. On POSIX, subprocess.run discards captured output
-          on timeout — the exception carries no stdout or stderr — so there is nothing to
-          report
-        - neither handler uses continue, so flow still reaches the existing
-          node.executed = True at the end of the case
-        - when the resolved root does not exist, or get_project_root raises, the existing
-          broad `except Exception` reports it; no new branch is added for those
+    context:
+      - <show path="content/backend/adapters/disk_adapter.py"/>
+      - <show path="content/clank-server.py"/>
 
-  [ ] <show path="content/test/ingestion/executor_service_tests.py"/>: satisfy the
-      contract only
-        - StubDiskPort must gain get_project_root, returning any fixed string such as
-          "/repos/repo". The class is instantiated for every test in this file, so an
-          unimplemented abstract method makes the entire suite fail at construction
-        - no RunTests coverage is added and none is expected; the body need not reflect
-          any real directory
+    changes:
+      [ ] <show path="content/test/adapter/__init__.py"/>: new empty package
+          - existing test subpackages both carry one; discovery needs it
+      [ ] <show path="content/test/adapter/disk_adapter_tests.py"/>: prune
+          boundary and token resolution
+          - build the adapter against tempfile.TemporaryDirectory() for both
+            roots
+          - delete a repo's last nested file: the file and its intermediate
+            dirs are gone and the repo dir still exists
+          - delete a file directly in the repo root: no directory removed
+          - delete in the asset root: empty parents pruned, asset root retained
+          - a path resolving outside the projects root: no pruning attempted
+          - each token resolves to its own root
+      [ ] <show path="content/test/server/__init__.py"/>: new empty package
+          - same reason as the adapter package
+      [ ] <show path="content/test/server/boot_topology_tests.py"/>: boot
+          refusals
+          - load clank-server.py through importlib.util.spec_from_file_location;
+            the hyphen in the filename makes it unimportable by name
+          - the container-build flag is read at module level, so the
+            container-gated check needs the module reloaded under a patched
+            environment
+          - each refusal raises SystemExit; assert SystemExit escapes the
+            module's `except Exception` wrapper rather than becoming a traceback
+            dump and sys.exit(1)
+          - cases: projects root is /, projects root is not a directory, code
+            root nested under projects root under the flag, canary missing
+          - pin the canary derivation: it strips the asset token prefix off a
+            shipped asset path, and a path that stops carrying the token must be
+            refused rather than silently reinterpreted
 
-outcome:
-  - the test command starts in the selected repository's root, so its repo-root-relative
-    paths resolve against that repository rather than the server's launch directory
-  - selecting one repository and running tests no longer executes another repository's
-    suite
-  - in the container case the suite can be discovered and imported at all
-  - a hanging suite is killed after the timeout instead of pinning a server thread and
-    leaving the HTTP request unanswered indefinitely
-  - file operation scoping is unchanged; only the subprocess cwd is introduced
-  - host-side behaviour is unchanged for the common case of launching from the repository
-    directory, since that directory already equals the selected root
+    Closing notes:
+      - The discovery command is `PYTHONPATH=content python3 -B -m unittest
+        discover -s content/test -t content/test -p '*.py' -v`. New packages
+        must be discoverable under it or they never run — that is the reason the
+        two __init__.py packages are required, not ceremony.
+      - Deliberately out of scope: _resolve_tokenized_path accepts `../`
+        segments and the executor builds project paths from model-authored
+        tool-call input. Security-shaped; wants a design pass before a spec.
+        Recorded here rather than in C so the gap lives in exactly one place,
+        with the item that will eventually address it.
+      - If a case needs a well-formed envelope, build it through the render
+        helpers. The call-hygiene scan walks the whole repo and reads any
+        literal matchable shape as a call.
 
-open:
-  - _resolve_tokenized_path remains permissive, so "<PROJECTS>/../foo.py" still resolves
-    outside the projects root for every file operation. get_project_root validates itself
-    and only itself; nothing here claims otherwise. The place that would cover all of it
-    is _resolve_tokenized_path, which is a change to every file operation and belongs in
-    its own item
-  - shell=True means the killed process is /bin/sh, not the test runner. Its children may
-    be orphaned and continue past the timeout. Killing the process group via
-    start_new_session would address it and is out of scope here
-  - 10 seconds is a placeholder chosen for not being zero, not a measured value. It applies
-    per RunTests node, so a message carrying N such nodes can take N times that long
-  - apply_command is declared in the config template and in the repository's own config and
-    is read nowhere in the executor. It has the same shape as this item and the same gap
-  - RunTests has no test coverage, so the cwd change ships unverified
+F. Portable projects volume in compose
+    The projects bind source is an absolute host path. Where that path is wrong
+    for the machine, Docker creates the source empty, _assert_topology sees an
+    existing directory and passes, and the server boots healthy with no
+    repositories and no error anywhere.
+
+    context:
+      - <show path="compose.yaml"/>
+
+    changes:
+      [ ] <show path="compose.yaml"/>: make the projects volume relative
+          - `../:/repos` — compose resolves relative sources against the compose
+            file's directory, the repo root, so the source is the parent of this
+            repo; this matches the from-a-checkout fallback,
+            code_root.parent.parent
+          - the asset-library volume is already relative and stays as it is
+          - no change to the published port mapping
+
+    Closing notes:
+      - Same class of failure as the asset mount target, one layer out: the
+        canary catches a bad asset mount, but nothing catches a projects mount
+        that exists and is empty. An empty projects tree is legitimate, so the
+        topology check cannot detect it; portability closes it instead.
+      - Edge case: if this repo sits directly in home, `../` is the home
+        directory and every directory in it lists as a repository. Nothing in
+        _assert_topology catches that.
+      - Config-only, no test surface. Verification is `docker compose up`
+        booting with repositories visible in the UI.
 IIII. Implemented
 A. Manual paste mode — frontend toggle that replaces the model call with human transport
     Preamble: Add a boolean manual mode where the frontend never calls the model and the human shuttles text between Clanker and a free web AI, restoring the app's original copy/paste TUI flow.
@@ -624,3 +741,233 @@ outcome:
     skipped as parked
   - the convention is enforced by the scan rather than by review: a file that
     re-introduces the literal fails the suite
+
+C. Container first run: injected roots, environment reads, image and compose (II.7)
+
+Clanker derives both of its filesystem roots from the adapter's own source location,
+hardcodes a loopback bind host, and has no image or run configuration. Consequences: a
+container cannot be reached from the host, because the published port targets the
+container's eth0 while the server only answers on its lo; and a container that does build
+lists the container root's directories as candidate projects, since the derived projects
+root is /.
+
+This item makes the roots injectable, reads the projects root and bind host from the
+environment, and adds the two files needed to build and run the image. It introduces no
+deployment-mode flag, so the projects root falls back to derivation when its variable is
+absent — a misconfigured container falls back silently rather than refusing. Closing that
+is out of scope here and recorded under open.
+
+Promoted on user direction after item D's review; its own files were not re-inspected
+during this session, so the verification record for C is the original authoring review,
+not a second pass.
+
+context:
+  - <show path="content/backend/core/engine_deps/ports.py"/>
+  - <show path="content/backend/core/core/entities.py"/>
+  - <show path="content/test/ingestion/executor_service_tests.py"/>
+
+changes:
+  [x] <show path="content/backend/adapters/disk_adapter.py"/>: accept both roots as
+      constructor arguments
+        - __init__ takes the asset root and the projects root as Path arguments; the five
+          .parent derivations from __file__ are deleted
+        - attribute names are unchanged. clanker_path is really the asset root and is
+          misleading, but renaming it belongs with the later 'shared' -> 'a_lib' rename,
+          not here
+        - is_target_clanker_path and delete_file's prune boundary keep using the roots as
+          before; this item changes no resolution or error behaviour
+
+  [x] <show path="content/clank-server.py"/>: supply the roots and read the environment
+        - _resolve_projects_root() returns CLANKER_PROJECTS_ROOT when set, resolved with
+          Path.resolve() so a relative or symlinked mount compares equal to itself, and
+          otherwise the parent of the code root
+        - the code root is Path(__file__).resolve().parent, not a bare .parent, so a
+          symlinked checkout resolves the same way the adapter's realpath did
+        - BIND_HOST and PORT read from the environment, defaulting to 127.0.0.1 and 8787.
+          The defaults keep host-side behaviour identical
+        - ClankServer takes the bind host in place of the hardcoded tuple, and its startup
+          line prints the host it bound
+        - GPU_BOX_URL stays a module constant. It is not a path and its absence does not
+          make the app unusable, so it is deliberately excluded from this env pass
+
+  [x] <show path="content/Dockerfile"/>: image definition
+        - python:3.12-slim base. StrEnum in backend/stdlib.py sets the floor at 3.11
+        - PYTHONPATH=/app, because clank-server.py imports backend.* directly
+        - build context is content/, so COPY . . lands clanker-server.py, backend/, web-ui/,
+          and a_lib/ at /app, matching the constants that traverse content/a_lib/...
+        - ruamel.yaml is the only third-party import; installed inline rather than via a
+          requirements file for now
+
+  [x] compose.yaml at the repository root: build and run configuration
+        - repo root, not content/: a compose file inside the build context would be
+          COPY'd into the image, and its ./content path assumes root-level location
+        - volume is ${HOME}/Projects:/repos. Compose interpolates $VAR reliably; ~ in a
+          short-syntax volume path is version-dependent
+        - the container path is a fixed /repos, since ~ inside the container is the
+          container's own home
+        - host port published as 127.0.0.1:8787:8787 while the container binds 0.0.0.0.
+          The container-side wide bind is what lets the publish reach the server; the
+          host-side loopback pin keeps it off the LAN
+        - no version: key; compose v2 does not want it
+
+outcome:
+  - the container serves on the host's loopback port, and /api/boot lists the mounted
+    projects directory rather than the container root's
+  - each mounted project reports its true state: one carrying a .clanker/pud_config.yaml
+    as START, the other as CLANKERIZE
+  - host-side behaviour is unchanged: with no environment set, the roots and bind host
+    take their previous values
+  - the adapter has no test coverage of its own, so verification is the suite staying
+    green plus the boot endpoint returning the mounted directory. A tempdir-based test
+    asserting that <SHARED> and <PROJECTS> land in their respective roots is worth
+    adding and is not included above
+
+open:
+  - the 'shared' -> 'a_lib' rename is deferred, including whether the <SHARED> token
+    value itself is renamed. It blocks nothing here
+
+D. Test command executes in the selected repository's root
+
+ExecutorServiceImpl's RunTests branch calls subprocess.run with no cwd=, so the test
+command inherits the server process's working directory. That directory is unrelated to
+the repository selected in the UI: it is wherever the process was launched, which
+host-side is the launch directory and container-side is /app/content, the Dockerfile's
+WORKDIR.
+
+Every file operation is correctly scoped — each is built by _prefix_path into
+"<PROJECTS>/<repo_name>" — and the test command is read from the selected repository's
+own config, so only the directory it runs in is wrong. The repository's own command
+demonstrates the assumption being broken, since every path in it is repo-root-relative:
+
+    PYTHONPATH=content python3 -B -m unittest discover -s content/test -t content/test -p '*.py' -v
+
+The failure is loud in the container and quiet on the host. Container-side, neither
+content/test nor the inline PYTHONPATH=content resolves, since that assignment replaces
+the image's PYTHONPATH rather than appending to it, so discovery fails before any test
+imports. Host-side, launching from the repository directory makes cwd coincidentally
+equal to the selected root, so the suite passes — until a different repository is
+selected, at which point the selected repository's suite is believed to have run while
+the launch directory's suite actually did.
+
+context:
+  - <show path=".clanker/pud_config.yaml"/>
+
+changes:
+  [x] <show path="content/backend/core/engine_deps/ports.py"/>: declare the resolution method
+        - DiskPort gains `get_project_root(self, repo_name: str) -> str`
+        - declared as @abstractmethod, matching the convention used by every other method
+          in this file
+        - returns str, not Path: pathlib stays inside the adapter as it is today, and the
+          port's other read methods already return str
+        - documents `raises: NoSuchFile, FileAccessError` in the trailing comment, matching
+          how the neighbouring methods document themselves
+
+  [x] <show path="content/backend/adapters/disk_adapter.py"/>: implement it
+        - builds on the existing get_project_directories(); when repo_name is not a member,
+          raise NoSuchFile
+        - get_project_directories() returns [] when the projects root is absent, so a
+          missing root surfaces as the same NoSuchFile rather than a distinct failure
+        - on membership, returns str(self.project_dir / repo_name)
+        - the joined value is a name the adapter enumerated moments earlier, and
+          get_project_directories() derives those from Path.name, which strips all parent
+          components. The returned path therefore cannot contain a separator or escape the
+          projects root by construction — no resolve(), no containment check, and no
+          symlink-dependent normalisation
+        - this is a positive allowlist rather than a rejection of "..", "/", and absolute
+          forms. The valid set is the same set get_projects_boot_map offers to the UI, so
+          the guard and the selectable set cannot drift apart
+        - verified during review: Path.iterdir() is os.scandir underneath, which filters
+          "." and "..". They therefore cannot enter the allowlist and the guard does not
+          permit the escape it was written to refuse
+        - does not touch _resolve_tokenized_path, which every file operation still uses;
+          see open
+
+  [x] <show path="content/backend/executor/executor_service.py"/>: scope the test run
+        - module-level constant TEST_TIMEOUT_SECONDS = 10
+        - in the RunTests case of the write loop, guard before the subprocess call, shaped
+          like the existing "No test command configured." guard: when repo_name is falsy,
+          set executed=True, set test_output to a stated reason that no repository was
+          selected, and continue
+        - repo_name arrives from the request body, typed str but able to be None:
+          process_message only enforces that repo_name, domain, and prompt arrive together,
+          and a body carrying content alone satisfies that check while leaving repo_name
+          None. The guard exists for a legible message rather than for correctness, since
+          get_project_root would refuse None as a non-member regardless
+        - the guard is a skip, not a refusal: the file operations for the same round still
+          apply and error_count is untouched, because the all-or-nothing gate has already
+          been passed by the time the write loop runs
+        - pass cwd=self.files.get_project_root(repo_name) to subprocess.run
+        - pass timeout=TEST_TIMEOUT_SECONDS alongside it
+        - add `except subprocess.TimeoutExpired` before the existing `except Exception`.
+          Ordering matters: TimeoutExpired subclasses SubprocessError and therefore
+          Exception, so a generic handler placed first would swallow it
+        - the timeout handler sets test_output to a stated message naming the timeout and
+          does not report partial output. On POSIX, subprocess.run discards captured output
+          on timeout — the exception carries no stdout or stderr — so there is nothing to
+          report
+        - neither handler uses continue, so flow still reaches the existing
+          node.executed = True at the end of the case
+        - when the resolved root does not exist, or get_project_root raises, the existing
+          broad `except Exception` reports it; no new branch is added for those
+
+  [x] <show path="content/test/ingestion/executor_service_tests.py"/>: satisfy the
+      contract only
+        - StubDiskPort gains get_project_root, returning the fixed string "/repos/repo"
+        - no RunTests coverage is added and none is expected; the body need not reflect
+          any real directory
+
+  [x] <show path="content/test/ingestion/code_ingestion_service_tests.py"/>: stub gains
+      the method
+        - added after the fact: this module carries its own StubDiskPort, independent of
+          the executor test module's, and the new abstract method broke instantiation of
+          every test in TestProcessMessageWireContract
+        - returns "/repos/repo" to match the sibling convention. The ingestion service
+          never calls it; the value exists so the class constructs
+
+  [x] <show path="content/test/render/render_service_tests.py"/>: stub gains the method
+        - same cause and same fix as the ingestion test module. Broke every test in
+          TestGenerateHarnessReply
+        - the render service reads through get_file_contents and never resolves a project
+          root, so the returned value is inert here
+
+outcome:
+  - the test command starts in the selected repository's root, so its repo-root-relative
+    paths resolve against that repository rather than the server's launch directory
+  - selecting one repository and running tests no longer executes another repository's
+    suite
+  - in the container case the suite can be discovered and imported at all
+  - a hanging suite is killed after the timeout instead of pinning a server thread and
+    leaving the HTTP request unanswered indefinitely
+  - file operation scoping is unchanged; only the subprocess cwd is introduced
+  - host-side behaviour is unchanged for the common case of launching from the repository
+    directory, since that directory already equals the selected root
+
+review note:
+  - verified by review, 77 tests OK (1 skipped: the parked parity test). All three
+    StubDiskPort definitions are independent copies with no shared fixture — the
+    __init__ files under test/, test/ingestion/, and test/render/ are all empty and
+    there is no helpers module. Adding an abstract method to DiskPort therefore breaks
+    all three at once. The change list originally named one file; the other two were
+    found by the failing suite, not by the spec
+
+open:
+  - _resolve_tokenized_path remains permissive, so "<PROJECTS>/../foo.py" still resolves
+    outside the projects root for every file operation. get_project_root validates itself
+    and only itself; nothing here claims otherwise. The place that would cover all of it
+    is _resolve_tokenized_path, which is a change to every file operation and belongs in
+    its own item
+  - shell=True means the killed process is /bin/sh, not the test runner. Its children may
+    be orphaned and continue past the timeout. Killing the process group via
+    start_new_session would address it and is out of scope here
+  - 10 seconds is a placeholder chosen for not being zero, not a measured value. It
+    applies per RunTests node, so a message carrying N such nodes can take N times that
+    long
+  - apply_command is declared in the config template and in the repository's own config
+    and is read nowhere in the executor. It has the same shape as this item and the same
+    gap
+  - RunTests has no test coverage, so the cwd change ships unverified behaviourally. The
+    stub failures that surfaced the missing method were incidental; nothing exercises
+    the cwd argument, the falsy-repo_name guard, or the timeout path
+  - the three StubDiskPort copies have now drifted twice in one item — the executor copy
+    tracks _writes, the other two do not. A shared fixture module under test/ would
+    remove the class of failure that broke 21 tests here

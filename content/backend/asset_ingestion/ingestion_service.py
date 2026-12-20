@@ -70,7 +70,7 @@ class IngestionServiceImpl(d.IngestionService):
             ec,
             clank_classifier.classify(get_cfg(e.ClankerAssets.Configs.shared_cfg, False)),
             clank_classifier.classify(get_cfg(e.ClankerAssets.Configs.sys_cfg, False)),
-            clank_classifier.classify(self._get_asset_pack(e.PathTokens.SHARED, ["content/a_lib"])),
+            clank_classifier.classify(self._get_asset_pack(e.PathTokens.ALIB, ["content/a_lib"])),
             pud_classifier.classify(get_cfg(e.PudAssets.Configs.configuration_file, True)),
             pud_classifier.classify(get_asset_pack(e.PathTokens.PROJECTS, [".clanker"], True)),
             pud_classifier.classify(get_asset_pack(e.PathTokens.PROJECTS, None, True)),

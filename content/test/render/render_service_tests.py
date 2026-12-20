@@ -6,48 +6,9 @@ from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.render_pipeline.render_service import PromptServiceImpl
 
+from stubs import StubDiskPort
+
 _parser = import_module("backend.asset_ingestion.assistant_message_parser")
-
-
-# ── stubs ──────────────────────────────────────────────────────────────
-
-
-class StubDiskPort(d.DiskPort):
-
-    def __init__(self, contents: dict[str, str] | None = None):
-        self._contents: dict[str, str] = dict(contents or {})
-
-    def get_file_contents(self, tokenized_path: str) -> str:
-        if tokenized_path in self._contents:
-            return self._contents[tokenized_path]
-        raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
-
-    def create_dir(self, tokenized_path: str) -> None:
-        pass
-
-    def copy_file(self, from_path: str, to_path: str) -> None:
-        pass
-
-    def write_file(self, tokenized_path: str, content: str) -> None:
-        pass
-
-    def delete_file(self, tokenized_path: str) -> None:
-        pass
-
-    def is_target_clanker_path(self, target_token: str) -> bool:
-        return False
-
-    def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
-        return set()
-
-    def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
-        return set()
-
-    def get_project_directories(self) -> list[str]:
-        return []
-
-    def get_project_root(self, repo_name: str) -> str:
-        return "/repos/repo"
 
 
 def _service(contents: dict[str, str] | None = None) -> PromptServiceImpl:
@@ -144,7 +105,7 @@ class TestGenerateHarnessReply(unittest.TestCase):
         res = d.CallResult(
             valids=[_parser.Show(path="src/missing.py")]
         )
-        reply = service.generate_harness_reply("repo", res)
+        reply = self.service.generate_harness_reply("repo", res)
 
         self.assertIsNotNone(reply)
         self.assertIn("[could not read file:", reply)

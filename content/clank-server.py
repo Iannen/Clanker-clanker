@@ -13,10 +13,15 @@ from backend.asset_ingestion import IngestionServiceImpl
 from backend.render_pipeline import PromptServiceImpl
 from backend.executor import ExecutorServiceImpl
 from backend.controller import ROUTES, ClankController
+from backend.core import ClankerAssets, PathTokens
 
 _CODE_ROOT = Path(__file__).resolve().parent
 _FRONTEND_DIR = _CODE_ROOT / "web-ui" / "frontend"
-GPU_BOX_URL = "https://gpu-box.tailca68f1.ts.net:8787"
+CONTAINER_BUILD = os.environ.get("CLANKER_CONTAINER_BUILD") == "1"
+GPU_BOX_URL = os.environ.get(
+    "CLANKER_GPU_BOX_URL",
+    "https://gpu-box.tailca68f1.ts.net:8787",
+)
 BIND_HOST = os.environ.get("CLANKER_BIND_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLANKER_PORT", "8787"))
 
@@ -97,17 +102,81 @@ class ClankServer(ThreadingHTTPServer):
             self.server_close()
 
 
-def _resolve_projects_root() -> Path:
+def _resolve_asset_root(code_root: Path) -> Path:
+    """The tree the asset token resolves against.
+
+    Not gated on CONTAINER_BUILD: the image bakes the asset library, so a
+    container with no asset mount is valid and must keep booting.
+    """
+    from_env = os.environ.get("CLANKER_ASSET_ROOT")
+    if from_env:
+        return Path(from_env).resolve()
+    return code_root.parent.resolve()
+
+
+def _resolve_projects_root(code_root: Path) -> Path:
     from_env = os.environ.get("CLANKER_PROJECTS_ROOT")
     if from_env:
         return Path(from_env).resolve()
-    return _CODE_ROOT.parent.parent
+    if CONTAINER_BUILD:
+        raise SystemExit(
+            "CLANKER_PROJECTS_ROOT is unset. Inside the container the projects "
+            "root cannot be derived from the code root — mounting it at the "
+            "filesystem root would serve a listing of '/'. Mount the projects "
+            "tree and set CLANKER_PROJECTS_ROOT to it."
+        )
+    return code_root.parent.parent
+
+
+def _asset_canary_path(asset_root: Path) -> Path:
+    """Derive the canary from a shipped asset path rather than restating it."""
+    tokenized = ClankerAssets.Configs.sys_cfg.value
+    prefix = PathTokens.ALIB + "/"
+    if not tokenized.startswith(prefix):
+        raise SystemExit(
+            f"Asset path {tokenized} does not carry the {prefix.rstrip('/')} token; "
+            "cannot derive the asset-root canary."
+        )
+    return asset_root / tokenized[len(prefix):]
+
+
+def _assert_topology(code_root: Path, asset_root: Path, projects_root: Path) -> None:
+    """Refuse a misconfigured topology before anything is bound or served."""
+    if projects_root == Path("/"):
+        raise SystemExit(
+            f"Refusing to serve: projects root resolved to {projects_root}, the "
+            "filesystem root. Set CLANKER_PROJECTS_ROOT to the directory holding "
+            "your repositories."
+        )
+    if not projects_root.is_dir():
+        raise SystemExit(
+            f"Refusing to serve: projects root {projects_root} is not an existing "
+            "directory."
+        )
+    if CONTAINER_BUILD and code_root.is_relative_to(projects_root):
+        raise SystemExit(
+            f"Refusing to serve: code root {code_root} is nested under projects "
+            f"root {projects_root}. Inside the container the two trees must be "
+            "disjoint — CLANKER_PROJECTS_ROOT must not point at the app tree."
+        )
+    canary = _asset_canary_path(asset_root)
+    if not canary.is_file():
+        raise SystemExit(
+            f"Refusing to serve: asset-root canary {canary} is missing. The asset "
+            f"root {asset_root} must mirror the repository layout, with "
+            "content/a_lib/... beneath it. Check the asset mount or "
+            "CLANKER_ASSET_ROOT."
+        )
 
 
 def main() -> None:
+    asset_root = _resolve_asset_root(_CODE_ROOT)
+    projects_root = _resolve_projects_root(_CODE_ROOT)
+    _assert_topology(_CODE_ROOT, asset_root, projects_root)
+
     files_adapter = LinuxDiskAdapter(
-        asset_root=_CODE_ROOT.parent,
-        projects_root=_resolve_projects_root(),
+        asset_root=asset_root,
+        projects_root=projects_root,
     )
     cfg_ingestor = RuamelYamlParserAdapter()
 

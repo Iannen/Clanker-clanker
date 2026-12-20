@@ -28,7 +28,7 @@ class ExecutorServiceImpl(d.ExecutorService):
     def _get_config(self, config: StrEnum, repo_name: str) -> e.Config | d.Missing | d.Malformed:
         try:
             val = config.value
-            if not val.startswith(e.PathTokens.SHARED) and not val.startswith(e.PathTokens.PROJECTS):
+            if not val.startswith(e.PathTokens.ALIB) and not val.startswith(e.PathTokens.PROJECTS):
                 val = f"{e.PathTokens.PROJECTS}/{repo_name}/{val}"
 
             raw_content = self.files.get_file_contents(val)
@@ -55,7 +55,7 @@ class ExecutorServiceImpl(d.ExecutorService):
     @staticmethod
     def _prefix_path(path: str, repo_name: str) -> str:
         projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
-        if path.startswith(e.PathTokens.SHARED) or path.startswith(e.PathTokens.PROJECTS):
+        if path.startswith(e.PathTokens.ALIB) or path.startswith(e.PathTokens.PROJECTS):
             return path
         return f"{projects_base}/{path}"
 
