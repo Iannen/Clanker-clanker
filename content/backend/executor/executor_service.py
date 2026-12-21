@@ -26,11 +26,10 @@ class ExecutorServiceImpl(d.ExecutorService):
             return None
 
     def _get_config(self, config: StrEnum, repo_name: str) -> e.Config | d.Missing | d.Malformed:
+        # Only ever handed a project-relative PudAssets path, so this is plain
+        # concatenation with no tokenization check.
+        val = f"{e.PathTokens.PROJECTS}/{repo_name}/{config.value}"
         try:
-            val = config.value
-            if not val.startswith(e.PathTokens.ALIB) and not val.startswith(e.PathTokens.PROJECTS):
-                val = f"{e.PathTokens.PROJECTS}/{repo_name}/{val}"
-
             raw_content = self.files.get_file_contents(val)
             return e.Config(config.name, val, self.cfg_ingestor.get_as_dict(raw_content))
         except d.NoSuchFile: return d.Missing(config.name, val)
@@ -54,10 +53,9 @@ class ExecutorServiceImpl(d.ExecutorService):
 
     @staticmethod
     def _prefix_path(path: str, repo_name: str) -> str:
-        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
-        if path.startswith(e.PathTokens.ALIB) or path.startswith(e.PathTokens.PROJECTS):
-            return path
-        return f"{projects_base}/{path}"
+        # Model-authored node paths are project-relative; a tokenized path here has
+        # already been rejected by the catalogue check upstream.
+        return f"{e.PathTokens.PROJECTS}/{repo_name}/{path}"
 
     @staticmethod
     def _regions_intersect(a: tuple[int, int], b: tuple[int, int]) -> bool:
@@ -129,6 +127,15 @@ class ExecutorServiceImpl(d.ExecutorService):
 
         for node in path_tcs:
             path = node.path.strip()
+
+            # Guarded before any path construction: _prefix_path would build
+            # "<PROJECTS>/None" and Create's success condition is absence, so the write
+            # would materialise a directory literally named None beneath the projects
+            # root, which then enumerates as a selectable project.
+            if isinstance(node, mod.Create) and not repo_name:
+                errs.append("create: no repository is selected, so there is no project root to create in")
+                continue
+
             if not isinstance(node, mod.Create) and path not in catalogue:
                 errs.append(mod.PathNotInMetaError(node)) #@consultant, this should be a toolpatherror class, not pathnotinmetaerror. 
                 continue
@@ -199,7 +206,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 document_edit_errors.append(err)
                 errored_nodes.add(id(node))
                 continue
-            target_path = self._prefix_path(file_obj.path, repo_name)
+            target_path = file_obj.path
             try:
                 raw = self.files.get_file_contents(target_path)
             except Exception as ex:
@@ -339,7 +346,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 
             name = node.doc_name.strip()
             err, file_obj = self._resolve_document_edit(tool_name, name, section, domain, prompt)
-            target_path = self._prefix_path(file_obj.path, repo_name)
+            target_path = file_obj.path
             raw = raws[target_path]
             
             if file_obj.truncation_spec is None:

@@ -17,23 +17,34 @@ class IngestionServiceImpl(d.IngestionService):
     def __post_init__(self) -> None:
         self.shaper = PromptContentShaper()
 
-    def _get_asset_pack(self, token: str, roots: list[str] | None = None) -> e.AssetPack | d.Missing:
+    @staticmethod
+    def _describe(token: str, roots: list[str] | None) -> str:
+        if not roots:
+            return token
+        return f"{token}/" + "/".join(roots)
+
+    def _get_asset_pack(self, token: str, roots: list[str] | None = None) -> e.AssetPack | d.Missing | d.UnreadableRepo:
         try: return e.AssetPack(token, self.files.get_dir_manifest(token, roots))
         except d.NoSuchFile: return d.Missing(token, roots)
+        except d.FileAccessError as ex: return d.UnreadableRepo(token, self._describe(token, roots), str(ex))
 
-    def _get_config(self, config: StrEnum) -> e.Config | d.Missing | d.Malformed:
+    def _get_config(self, config: StrEnum) -> e.Config | d.Missing | d.Malformed | d.UnreadableRepo:
         try:
             raw_content = self.files.get_file_contents(config.value)
             return e.Config(config.name, config.value, self.cfg_ingestor.get_as_dict(raw_content))
         except d.NoSuchFile: return d.Missing(config.name, config.value)
         except d.ConfigParseError as ex: return d.Malformed(config.name, config.value, str(ex))
+        except d.FileAccessError as ex: return d.UnreadableRepo(config.name, config.value, str(ex))
 
-    def _get_file_req(self, filereq: StrEnum) -> e.Filereq | d.Missing | e.Filereq:
+    def _get_file_req(self, filereq: StrEnum) -> e.Filereq | d.Missing | d.UnreadableRepo:
         try: return e.Filereq(filereq.name, filereq.value, self.files.get_file_contents(filereq.value))
         except IsADirectoryError: return e.Filereq(filereq.name, filereq.value, "")
         except d.NoSuchFile: return d.Missing(filereq.name, filereq.value)
+        except d.FileAccessError as ex: return d.UnreadableRepo(filereq.name, filereq.value, str(ex))
 
     def get_runtime_config(self, repo_name: str) -> d.BootResult:
+        """Total over repo_name: an unreadable repo yields TERMINATE with a populated
+        report rather than raising, so one bad directory cannot take the boot map down."""
         ec = ErrorCollector()
         clank_classifier = ItemClassifier(ec)
         pud_classifier = ItemClassifier(ec)
@@ -48,6 +59,7 @@ class IngestionServiceImpl(d.IngestionService):
                 r = e.Filereq(req.name, path, content)
             except IsADirectoryError: r = e.Filereq(req.name, path, "")
             except d.NoSuchFile: r = d.Missing(req.name, path)
+            except d.FileAccessError as ex: r = d.UnreadableRepo(req.name, path, str(ex))
             pud_classifier.classify(r)
 
         def get_cfg(config, is_pud):
@@ -58,12 +70,14 @@ class IngestionServiceImpl(d.IngestionService):
                     return e.Config(config.name, path, self.cfg_ingestor.get_as_dict(raw_content))
                 except d.NoSuchFile: return d.Missing(config.name, path)
                 except d.ConfigParseError as ex: return d.Malformed(config.name, path, str(ex))
+                except d.FileAccessError as ex: return d.UnreadableRepo(config.name, path, str(ex))
             return self._get_config(config)
             
         def get_asset_pack(token, roots, is_pud):
             if is_pud:
                 try: return e.AssetPack(projects_base, self.files.get_dir_manifest(projects_base, roots))
                 except d.NoSuchFile: return d.Missing(token, roots)
+                except d.FileAccessError as ex: return d.UnreadableRepo(token, self._describe(projects_base, roots), str(ex))
             return self._get_asset_pack(token, roots)
 
         assembler = Assembler(
@@ -75,17 +89,23 @@ class IngestionServiceImpl(d.IngestionService):
             pud_classifier.classify(get_asset_pack(e.PathTokens.PROJECTS, [".clanker"], True)),
             pud_classifier.classify(get_asset_pack(e.PathTokens.PROJECTS, None, True)),
         )
+
         clank_classifier.complain()
         pud_result = pud_classifier.evaluate()
-        if pud_result is ClassificationResult.MIXED: pud_classifier.complain()
+        # Unconditional: complaints must reach the collector whatever the verdict, or
+        # a critical raised under NONE_PRESENT would be dropped and the boot served as
+        # CLANKERIZE instead of TERMINATE.
+        pud_classifier.complain()
+
         shared_doms, pud_doms = assembler.assemble(pud_result)
 
         if ec.has_crits():
             return d.BootResult(type=d.BootResultType.TERMINATE, shared_domains=[], pud_domains=[], report=ec)
-        if pud_result is ClassificationResult.ALL_PRESENT:
-            return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, report=ec)
         if pud_result is ClassificationResult.NONE_PRESENT:
             return d.BootResult(type=d.BootResultType.CLANKERIZE, shared_domains=[], pud_domains=[], report=ec)
+        # ALL_PRESENT, and MIXED carrying only soft complaints: something is present, so
+        # the repo boots. No branch may fall through without a verdict.
+        return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, report=ec)
 
     def get_projects_boot_map(self) -> dict[str, d.BootResult]:
         dirs = self.files.get_project_directories()

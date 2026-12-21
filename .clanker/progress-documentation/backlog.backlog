@@ -24,6 +24,12 @@ I. Scratchpad
   - add char counts to `<file_meta>` and guide `<show>` batching under a safe budget below 32k, with harness validation/partial handoff in manual mode (deliver what fits, report deferred items for next turn)
   - hard ceiling remains any single file exceeding the per-turn handoff limit (needs chunked/partial reads or file splitting)
 
+- move the four unused ui/btn layouts (ui.layout, btn_active, btn_hl, btn_inactive) to the old system archive, and remove their references (ClankerAssets.layouts enum members in entities.py) from the new codebase.
+
+- section II format allows super dense items, which is useful for compressing a whole design into a few lines but makes an item hard to scan.
+
+- section III members can carry a full reference implementation and unambiguous 'do this' instructions, so they read as execution-ready specs rather than design notes.
+
 # low value
 
 Provider model:
@@ -67,16 +73,9 @@ II. Blueprints
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 
-3. Frontend test coverage via headless browser
-- why: the configured test command exercises only the Python backend; frontend components (rendering, state, interaction) are untested, so UI regressions go undetected until manual observation
-- done when: running the configured test command exercises frontend behavior and surfaces failures in test output; the mechanism is self-contained (headless browser run, no manual steps)
-- scope: in: test command configuration, headless browser harness (Playwright) integrated into the existing test tool, component-level test coverage; out: visual regression, screenshot comparison, performance metrics
-
-4. Repository selection at boot — drop the cwd concept
-- why: the server currently operates on the working directory of the process, requiring the operator to start it from the correct repo directory; this is opaque, error-prone, and makes multi-repo workflows impossible without restarting the server
-- done when: the server starts without scanning anything; a dedicated endpoint discovers repos by scanning the server's parent directory and returns a list of options; the frontend kb bar offers repo selection (clearing domain/prompt selection on change); the selected repo is tracked as frontend state and used to scope all subsequent operations
-- scope: in: repo discovery endpoint (defaulting to parent dir), frontend selection flow in kb bar, backend request scoping to the selected repo; out: repo management (creating/deleting repos), system config overrides for discovery paths
-- open: persistence of selection state (repo, domain, prompt) across page refreshes — user config or frontend storage?
+3. Testing: make regressions surface before manual observation.
+  - backend unit tests
+  - frontend e2e via Playwright against a real backend with a mocked provider
 
 5. Implement the six-tier context compaction strategy
 - why: as agent sessions grow long, raw conversation history exceeds context windows. Standard truncation loses critical macro goals or active working set state. A deterministic, tiered memory architecture is required to maintain functional context across multi-turn sessions without blowing up token limits.
@@ -104,23 +103,7 @@ II. Blueprints
 - where: backend utils module; consumed by asset_ingestion (boot/config assembly via ItemClassifier) and executor (tool-call triage via handle_path_tcs + doc-edit loop)
 - done when: a single Classifier utility exists in a shared location; both ingestion's boot-time partitioning and executor's tool-call triage route through it; ItemClassifier is removed or reduced to a thin wrapper; adding a new tool type requires registering a rule rather than adding a match branch in executor_service
 - open: rule-matching strategy — functional (per-item callable decides bucket) vs predicate-pipeline (ordered rules, first-match-wins); functional handles the executor's stateful checks (file existence, catalogue membership, read ledger) more naturally; pipeline is more declarative and inspectable; this choice determines whether both flows can share one interface or need two
-
-7. Container-mountable app: roots injected at the entrypoint
-- why: Stable version of clanker, separate from rolling development version.
-- where: entrypoint (composition root); disk adapter (consumes roots, owns the sub-path constants); entities (path token); clank-server.py module constants
-- approach:
-  - entrypoint supplies both roots to the adapter on construction; adapter stops deriving them
-  - image bakes a flag env at build time; entrypoint reads it to decide whether the projects root var is mandatory (abort with a stated message if unset) or fall back to repo navigation for the from-a-checkout case; the asset root falls back to navigation deliberately, since the image bakes the library and a container with no asset mount must still boot
-  - assert topology at startup before the server binds: projects root must not be / nor an ancestor of the code root, so a wrong-but-plausible value fails loudly instead of listing the filesystem
-  - fold the module-level constants (gpu box url, port, bind host) into the same env pass; in the container a loopback bind host is refused, since binding 127.0.0.1 inside the network namespace yields a healthy process nothing can reach
-  - app root stays derived from the code file; the runtime comparison in initialize_workspace is now redundant with the boot assertion, which is what enforces disjointness — the runtime check stays as a cheap guard against a misconfigured env pair, not a live guarantee
-  - the asset pack manifest roots and the clanker-shared-assets include in shared_cfg.yaml both speak paths relative to their base, so both shift with the rebase
-- done when: the server starts in a container with the two directories mounted, and only those trees reachable through path tokens; with the flag set and the projects root absent it refuses to serve with a stated reason rather than booting; in the container a loopback bind host refuses for the same reason; launching from a checkout with no env set still works by navigation
 III. Slated for implementation
-III. Slated for implementation
-
-None slated.
-IIII. Implemented
 IIII. Implemented
 
 A. Refuse a loopback bind host inside the container (II.7)
@@ -316,3 +299,208 @@ closing notes:
   Not changed: clanker serves its own API at the same origin it proxies
   /v1/chat/completions from, which the route table already disambiguates; and
   /healthz on the box is not proxied, so clanker has no box-health affordance.
+
+D. Repository selection at boot — finalize (II.4)
+
+The cwd-free selection flow shipped: injected roots, a discovery endpoint, a
+Projects row in the kb bar, and repo_name scoping every request. What remains
+is fallout from that change.
+
+[x] content/backend/adapters/disk_adapter.py: adapter consumes injected roots
+      - LinuxDiskAdapter takes asset_root and projects_root as constructor
+        arguments; no module constant is consulted to locate either tree
+      - get_project_directories() enumerates directories beneath projects_root,
+        returning [] when the root is absent
+      - get_project_root(repo_name) validates membership against that same
+        enumeration, so the accepted set cannot drift from what the UI offers
+
+[x] content/backend/controller.py: /api/boot exposes discovery
+      - GET /api/boot delegates to ingestion.get_projects_boot_map()
+      - /api/render-prompt, /api/ingest and /api/clankerize accept repo_name
+
+[x] content/web-ui/frontend/keyboard-bar.js: Projects row drives selection
+      - #onProjectKey sets previewRepo and nulls previewDomain, previewPrompt
+        and previewRendered
+      - Enter commits preview to selected*; getSelected() yields repo_name
+
+[x] content/clank-server.py: no scanning before bind
+      - main() resolves roots, asserts topology and bind host, then constructs
+        the adapter; no repository traversal precedes serve_forever
+
+[x] content/backend/executor/executor_service.py: refuse Create when no repo is
+    selected
+      - _prefix_path built "<PROJECTS>/None" when repo_name is falsy; Create is
+        exempt from the catalogue check and absence is its success condition, so
+        it reached write_file with parents=True and materialised a directory
+        literally named None beneath the projects root; that phantom then
+        appeared as a selectable project via get_project_directories()
+      - a falsy repo_name refuses Create outright — tokenized or not — with a
+        stated reason, mirroring the guard RunTests already carries
+      - refused in handle_path_tcs before _prefix_path is reached, so no path
+        construction runs without a repo
+      - refusals reach the model through CallResult.errors, which is an untyped
+        list: assistant_message_parser defines PathNotInMetaError and
+        WrongToolCallError as plain node-holding classes rather than exceptions,
+        and generate_harness_reply already carries a `case str()` arm, so a bare
+        string is sufficient
+      - scope is project-relative only. RepoContentResolver.meta_files and
+        user_selected_files are populated project-relative by
+        FilesetValidator2._resolve_fileset_paths against
+        get_dir_manifest(projects_base, None), so a tokenized path fails the
+        catalogue check and never reaches this guard
+
+[x] content/backend/asset_ingestion/ingestion_service.py: isolate boot per repo
+      - get_runtime_config is total — returns a BootResult for any repo, never
+        raises. get_projects_boot_map stays a plain loop and adds no exception
+        handling
+      - the leak was FileAccessError, not PermissionError: disk_adapter's
+        _read_path_as_string converts PermissionError and UnicodeDecodeError
+        into d.FileAccessError, while get_runtime_config caught d.NoSuchFile and
+        IsADirectoryError only. get_asset_pack and get_dir_manifest carried the
+        same gap, since both translate to FileAccessError and catch only
+        NoSuchFile
+      - a failing repo yields BootResult(type=TERMINATE) with a populated report;
+        the remaining repos still boot
+      - added d.UnreadableRepo as a Critical subclass for the unreadable-repo
+        case — ErrorCollector.accept dispatches on Critical/Soft, and neither
+        existing subclass, Malformed(name, path, details) nor Missing(name,
+        paths), described an unreadable repo. The frontend never renders
+        BootResult.report: keyboard-bar.js #onProjectKey reads only
+        shared_domains and pud_domains, so this is diagnostic-only, though it
+        does serialize through controller.boot()'s asdict()
+      - fixed the implicit None: the verdict branches covered has_crits(),
+        ALL_PRESENT and NONE_PRESENT, so MIXED without criticals fell through
+        and returned None, which the map stored and /api/boot served. Every
+        branch now returns a verdict
+      - pud_classifier.complain() hoisted out of the verdict branches to
+        unconditional: a critical raised under NONE_PRESENT would previously
+        have been dropped and the repo served as CLANKERIZE instead of TERMINATE
+      - FilesetValidator2 guards its packs through _usable_paths, which checks
+        the type rather than truthiness. See closing note 3 for what this does
+        and does not fix
+      - controller.boot() carried no try, unlike every sibling route: an
+        escaping exception dropped the connection rather than returning 500, and
+        clanker-app.js setup() therefore listed zero repos. It now returns 500
+        with a stated reason like its siblings
+      - initialize_workspace ends with `return self.get_runtime_config(...)` and
+        inherits the totality; a repo whose boot fails now yields TERMINATE
+        there rather than raising — intended, but it changes that endpoint
+
+[x] content/backend/core/engine_deps/result.py: reconcile ports with
+    implementations
+      - aligned the abcs to their implementing classes; added d.UnreadableRepo
+        and recorded on CallResult.errors that it carries complaint/node objects
+        or bare reason strings
+
+[x] path prefixing: remove dead branches, no shared helper
+      - every project path is f"{e.PathTokens.PROJECTS}/{repo_name}/{path}",
+        constructed at the call site; no helper is introduced
+      - render_pipeline/render_service.py _res_multi_doc: File.path is always
+        fully tokenized, because FilelistValidator2._resolve_and_collect_collisions
+        builds it as f"{pack.token}/{path_str}" and assigns it directly. Dropped
+        the concatenation fallback and kept the tokenized read
+      - executor/executor_service.py _get_config: only ever receives a
+        project-relative PudAssets path, so its tokenization check never fired;
+        replaced with plain concatenation
+      - executor/executor_service.py _prefix_path: model-authored node paths are
+        relative and need concatenation; the tokenization branch was reachable
+        only for a tokenized path the catalogue check already rejects
+      - render_service.py _res_repo_content reads meta_files and
+        user_selected_files as f"{projects_base}/{p}", which is correct — those
+        are project-relative
+
+closing notes:
+  1. No test covers this item. The run that accepted it was green at 113 tests,
+     the same count that accepted item C. Nothing exercises the Create guard,
+     boot totality under an unreadable repo, the type-based pack guard, or the
+     prefixing simplifications. executor_service_tests.py has no no-repo case;
+     render_service_tests.py has no _res_multi_doc case.
+
+  2. The classify-to-None invariant is load-bearing and undocumented in code.
+     ItemClassifier.classify returns None for any Complaint and an instance only
+     for an e.RepoItem, so the values reaching Assembler — and therefore
+     FilelistValidator2 and FilesetValidator2 — are an AssetPack or None. Never
+     d.Missing, d.UnreadableRepo or d.None-asset. Both validators' early returns
+     are correct against that falsy set. If classify's contract ever changes to
+     pass complaints through, FilelistValidator2._resolve_and_collect_collisions
+     resumes assuming pack.token and pack.paths, and get_runtime_config raises
+     again from inside assemble() — one frame deeper than the readers hardened
+     here. Totality now rests on assemble() not raising, which is the single
+     unguarded collaborator in the sequence.
+
+  3. The FilesetValidator2 bullet is a hardening, not a fixed crash, and the
+     rationale originally recorded for it was wrong. It claimed a failed
+     get_asset_pack returns d.Missing, which is truthy, so `any(p for p in None)`
+     would raise. Note 2 disproves that: classify() maps Missing to None, so the
+     original `if self.pud_content_assets:` guard already caught every failure.
+     _usable_paths adds a type check that does not depend on classify's contract
+     holding; keep it, but it fixes no reachable defect.
+
+  4. Related to note 2, and the reason item E's prefixing claim survives:
+     FilelistValidator2's early return skips the whole resolution pass, so
+     e.File entities keep path="" rather than a tokenized path. That is harmless
+     today because a failed pack is Critical, ec.has_crits() returns TERMINATE,
+     and nothing renders. Item D's "File.path is always fully tokenized"
+     therefore holds only for repos that boot.
+
+  5. get_project_directories() lists hidden directories. Any dot-directory
+     beneath the projects root — .vscode, .idea, a stray .clanker — enumerates
+     as a selectable Projects row, and get_project_root() accepts it. The
+     guarantee that the accepted set cannot drift from what the UI offers
+     still holds, since both derive from the same enumeration; what that set
+     contains is a separate question. With compose mounting ../:/repos the
+     projects root is an operator tree, where dot-directories are common. Not a
+     defect introduced here and outside this item's scope.
+
+  6. Update, Delete and Show with a falsy repo_name never reach the stated
+     reason: they hit the catalogue check first and receive PathNotInMetaError.
+     Create-only by design, not oversight — without a repo the catalogue is
+     empty, so those nodes are correctly refused.
+
+  7. executor._get_config catches d.NoSuchFile but not d.FileAccessError, so an
+     unreadable pud_config.yaml propagates out of execute to the controller's
+     500. The gap was scoped to ingestion deliberately; recorded for adjacency.
+
+E. Container-mountable app — finalize (II.7)
+
+Roots are injected at the entrypoint and the container refuses a topology it
+cannot serve.
+
+[x] content/clank-server.py: entrypoint owns root resolution
+      - _resolve_asset_root honours CLANKER_ASSET_ROOT, else falls back to
+        code_root.parent — deliberately not gated on the container flag, since
+        the image bakes the library and a container with no asset mount must
+        still boot
+      - _resolve_projects_root honours CLANKER_PROJECTS_ROOT, else falls back to
+        code_root.parent.parent; unset under CLANKER_CONTAINER_BUILD refuses
+        with a stated reason
+      - _assert_topology refuses projects_root == "/", a non-directory root, and
+        (container only) code_root nested under projects_root
+      - _assert_bind_host refuses a loopback bind host under the container flag,
+        gated so a checkout debug run still binds 127.0.0.1
+      - _asset_canary_path derives the canary from ClankerAssets.Configs.sys_cfg
+        rather than restating an asset path
+      - main() runs both assertions before the server is constructed
+
+[x] content/Dockerfile: build-time flag
+      - CLANKER_CONTAINER_BUILD=1 baked via ENV; PYTHONPATH and WORKDIR set so
+        the baked tree is importable
+
+[x] content/test/server/boot_topology_tests.py: behavioural coverage
+      - execs the hyphenated server source in a throwaway namespace and holds an
+        os.environ patch across both the exec and the call-time reads
+      - covers root resolution, topology refusals, bind-host recognition, and
+        that refusals escape the except Exception wrapper as SystemExit with a
+        string code rather than a traceback and exit 1
+
+[x] compose.yaml: two mounts, projects root published to the host
+      - confirmed intentional; the relative mount location is not a defect
+
+closing notes:
+  Unlike item D, this one carries test coverage: boot_topology_tests.py drives
+  the real module's own functions rather than reimplementing the rules, and
+  pins the SystemExit escape that item A depends on.
+
+  Item A's bind-host refusal belongs to this item's assertion sequence, not to
+  item D's boot map. It is recorded above as its own implemented item; the two
+  share the _assert_* prefix and the same gating idiom.

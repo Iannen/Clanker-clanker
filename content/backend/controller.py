@@ -78,6 +78,7 @@ class ManagedStream:
         chunk = self.response.read(size)
         if not chunk:
             self._cut_off = True
+            self.response.close()
             return b""
             
         if self.monitor.process_chunk(chunk):
@@ -98,7 +99,12 @@ class ClankController:
 
     @GET("/api/boot")
     def boot(self, params: dict) -> tuple[int, str, str | dict]:
-        result = self.ingestion.get_projects_boot_map()
+        # Wrapped like every sibling route: an escaping exception would drop the
+        # connection, and setup() would then list zero repos rather than show a reason.
+        try:
+            result = self.ingestion.get_projects_boot_map()
+        except Exception as ex:
+            return (500, "text/plain", f"Boot failed: {ex}")
         return (200, "application/json", {dirname: asdict(boot_res) for dirname, boot_res in result.items()})
 
     @POST("/api/clankerize")

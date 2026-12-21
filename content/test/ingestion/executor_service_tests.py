@@ -18,9 +18,11 @@ DocEdit = _parser.DocEdit
 SectionEdit = _parser.SectionEdit
 ToolCalls = _parser.ToolCalls
 
+REPO_NAME = "repo"
 BACKLOG_PATH = e.PudAssets.Documentation.BACKLOG
-RESOLVED_BACKLOG_PATH = f"{e.PathTokens.PROJECTS}/repo/{BACKLOG_PATH}"
+RESOLVED_BACKLOG_PATH = f"{e.PathTokens.PROJECTS}/{REPO_NAME}/{BACKLOG_PATH}"
 BACKLOG_NAME = BACKLOG_PATH.rsplit("/", 1)[-1]
+
 
 
 # ── stubs ──────────────────────────────────────────────────────────────
@@ -52,7 +54,9 @@ def _unclosed(node) -> str:
 
 def _make_file(path: str, spec: e.TruncationSpec | None = None) -> e.File:
     name = path.rsplit("/", 1)[-1]
-    return e.File(name=name, truncation_spec=spec, path=path)
+    resolved = path if path.startswith(f"{e.PathTokens.PROJECTS}/") else f"{e.PathTokens.PROJECTS}/{REPO_NAME}/{path}"
+    return e.File(name=name, truncation_spec=spec, path=resolved)
+
 
 
 def _entities_no_docs() -> tuple[e.Domain | None, e.Prompt | None]:

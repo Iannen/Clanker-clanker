@@ -163,13 +163,10 @@ class PromptServiceImpl(d.PromptService):
 
     def _res_multi_doc(self, resolver: e.MultiDocResolver, repo_name: str) -> dict[str, str]:
         fragments = []
-        projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
         for file_obj in resolver.files.files:
-            path = file_obj.path
-            if not path.startswith(e.PathTokens.ALIB) and not path.startswith(e.PathTokens.PROJECTS):
-                path = f"{projects_base}/{path}"
-            
-            raw_content = self.files.get_file_contents(path)
+            # File.path is always fully tokenized: FilelistValidator2._resolve_and_collect_collisions
+            # builds it as f"{pack.token}/{path_str}" and assigns it directly.
+            raw_content = self.files.get_file_contents(file_obj.path)
             content = self.shaper.process(raw_content, file_obj)
             spec = file_obj.truncation_spec
             if spec is None:

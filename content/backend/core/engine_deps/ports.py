@@ -40,7 +40,7 @@ class DiskPort(ABC):
     def get_dir_manifest(
         self,
         basepath_token: str,
-        rel_roots: list[str]
+        rel_roots: list[str] | None = None
     ) -> set[str]: ...  # raises: InvalidPathToken, NoSuchFile, FileAccessError
 
     @abstractmethod
