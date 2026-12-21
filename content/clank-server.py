@@ -1,5 +1,6 @@
 #!/usr/bin/env -S python3 -B
 
+import ipaddress
 import json
 import os
 import sys
@@ -128,6 +129,48 @@ def _resolve_projects_root(code_root: Path) -> Path:
     return code_root.parent.parent
 
 
+def _is_loopback_host(host: str) -> bool:
+    """Whether ``host`` names a loopback interface.
+
+    Recognizes the forms this server documents — "127.0.0.1" and "localhost" —
+    plus any other address in 127.0.0.0/8, since the whole range is loopback
+    and the container cannot reach any of it.
+
+    IPv6 loopback ("::1") is deliberately not recognized. Nothing elsewhere in
+    this module binds a v6 address, and the deployment publishes v4 only, so
+    widening the rule would assert about a case that never occurs here. The
+    omission is recorded here rather than left silent.
+    """
+    if host == "localhost":
+        return True
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        # Not an address at all — a hostname, an empty string, or something
+        # malformed. Only literal loopback addresses are refused.
+        return False
+    return parsed.version == 4 and parsed.is_loopback
+
+
+def _assert_bind_host(host: str) -> None:
+    """Refuse a bind host no outside client can reach from inside the container.
+
+    Gated on CONTAINER_BUILD: in an IDE or checkout run loopback is the correct
+    default and refusing it would break the debug path.
+    """
+    if not CONTAINER_BUILD:
+        return
+    if _is_loopback_host(host):
+        raise SystemExit(
+            f"Refusing to serve: CLANKER_BIND_HOST is {host}, a loopback "
+            "address. The container runs in its own network namespace, so a "
+            "loopback bind is unreachable from the host even though the "
+            "process looks healthy and the published port forwards to it. Set "
+            "CLANKER_BIND_HOST to a non-loopback address such as 0.0.0.0 — "
+            "compose publishes the container port to the host already."
+        )
+
+
 def _asset_canary_path(asset_root: Path) -> Path:
     """Derive the canary from a shipped asset path rather than restating it."""
     tokenized = ClankerAssets.Configs.sys_cfg.value
@@ -173,6 +216,7 @@ def main() -> None:
     asset_root = _resolve_asset_root(_CODE_ROOT)
     projects_root = _resolve_projects_root(_CODE_ROOT)
     _assert_topology(_CODE_ROOT, asset_root, projects_root)
+    _assert_bind_host(BIND_HOST)
 
     files_adapter = LinuxDiskAdapter(
         asset_root=asset_root,

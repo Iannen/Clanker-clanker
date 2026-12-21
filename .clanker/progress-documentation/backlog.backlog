@@ -118,3 +118,73 @@ II. Blueprints
 - done when: the server starts in a container with the two directories mounted, and only those trees reachable through path tokens; with the flag set and the projects root absent it refuses to serve with a stated reason rather than booting; in the container a loopback bind host refuses for the same reason; launching from a checkout with no env set still works by navigation
 III. Slated for implementation
 IIII. Implemented
+A. Refuse a loopback bind host inside the container (II.7)
+
+Inside the container a service bound to loopback is healthy-looking and
+unreachable: the published port forwards into a network namespace that has
+nothing listening outside itself. The operator saw a running container and no
+response.
+
+[x] <show path="content/clank-server.py"/>: container-aware bind-host assertion
+  - `_is_loopback_host` recognises "localhost" and any literal address in
+    127.0.0.0/8 via `ipaddress`. IPv6 loopback is deliberately excluded —
+    nothing here binds v6 and compose publishes v4 only — and the docstring
+    records the omission so it cannot drift unnoticed.
+  - `_assert_bind_host` raises SystemExit when CONTAINER_BUILD is set, naming
+    the variable, the offending value, and the fix, opening "Refusing to serve:"
+    to match its siblings in _assert_topology. It returns early when
+    CONTAINER_BUILD is unset, so the IDE/checkout loopback default stands.
+  - Called from main() after _assert_topology and before the adapters or
+    ClankServer are built, so a bad pair fails before anything is bound.
+  - BIND_HOST's import-time read and its frozen default argument on
+    ClankServer.__init__ are untouched; main() fails first regardless.
+
+closing notes:
+  SystemExit derives from BaseException, so the `except Exception` wrapper
+  around main() does not swallow it — the message prints as written and the
+  process exits non-zero. boot_topology_tests pins both the recognition rule
+  and that escape.
+
+  Compose's 0.0.0.0 passes. A bare `docker run` with no env is still refused
+  first by the projects-root assertion; this is a second gate on that path, not
+  a new refusal for a configuration that previously served.
+
+  Out of scope, deliberately: CLANKER_CONTAINER_BUILD matches only the literal
+  "1" and CLANKER_PORT is parsed with a bare int(). Both already refuse; neither
+  yields a silently broken system.
+
+B. Copy the save script to the repository root as git_cmds.py
+
+The root `test/` harness targets `content/a__old_tui`, a directory that no
+longer exists. `test/save.py`, a git operator CLI, is the only live file there,
+invoked by hand; the configured test command discovers only `content/test`.
+
+[x] <show path="git_cmds.py"/>: verbatim copy of test/save.py at the repository
+  - No line adjusted. REPO_ROOT derives from Path.cwd(), nothing is relative to
+    the script's own location, and the filename is referenced nowhere.
+  - Imports are stdlib plus ruamel.yaml; it runs on the host, never in the
+    container.
+  - test/save.py left in place and unmodified; nothing else under test/ touched.
+  - print_help unchanged, including the stale "Usage: git-ops <command>" string.
+
+[x] <show path=".clanker/pud_config.yaml"/>: list git_cmds.py in the includes of
+    both pud_filesets
+  - Not directed by the item, but required for the script to appear in the
+    repository catalogue at all: repo-content renders only named includes, so an
+    unlisted root file is invisible to the prompts that ship it. web_clank
+    already lists compose.yaml, so a root operator script there sets precedent.
+
+closing notes:
+  Root rather than `content/` deliberately: `content` is both the Docker build
+  context and a member of the `web_clank` fileset, so a copy there would be
+  copied into the image where the script never runs.
+
+  The copy rather than move cost is accepted: two copies will drift, and
+  whichever is invoked becomes correct while the other survives as an
+  authoritative-looking duplicate under a different filename. Because
+  `oldtest` includes both git_cmds.py and all of `test/`, the pair is now
+  visible side by side in that domain's catalogue. Removing test/save.py later
+  is a one-line follow-up.
+
+  `test_command` and `apply_command` are untouched; wiring apply to something
+  real is a separate item.

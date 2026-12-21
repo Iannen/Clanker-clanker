@@ -224,6 +224,59 @@ class TestTopologyRefusals(_TopologyFixture):
         self.assertIn(PathTokens.ALIB, str(ctx.exception.code))
 
 
+class TestBindHostRefusals(_TopologyFixture):
+    """A loopback bind is healthy-looking and unreachable from outside the container.
+
+    The published port forwards to the container, so nothing fails loudly — the
+    operator sees a running container and no response. These tests pin the
+    recognition rule and the gate, in both run modes.
+    """
+
+    def _recognised_as_loopback(self, ns):
+        return [host for host in ("127.0.0.1", "localhost", "127.5.5.5") if ns["_is_loopback_host"](host)]
+
+    def test_loopback_forms_are_recognised(self):
+        ns = self.load_server(self.code_root, self._env())
+        self.assertEqual(
+            self._recognised_as_loopback(ns),
+            ["127.0.0.1", "localhost", "127.5.5.5"],
+        )
+
+    def test_reachable_hosts_are_not_recognised(self):
+        # 0.0.0.0 is what compose publishes; the empty string and a hostname are
+        # neither loopback nor parseable as an address, so they must not be
+        # caught by the fallback either.
+        ns = self.load_server(self.code_root, self._env())
+        for host in ("0.0.0.0", "10.0.0.7", "192.168.1.4", "example.ts.net", ""):
+            with self.subTest(host=host):
+                self.assertFalse(ns["_is_loopback_host"](host))
+
+    def test_ipv6_loopback_is_not_recognised(self):
+        # Deliberate: the module never binds v6 and the deployment publishes v4.
+        # Pinned so the documented omission cannot drift unnoticed.
+        ns = self.load_server(self.code_root, self._env())
+        self.assertFalse(ns["_is_loopback_host"]("::1"))
+
+    def test_loopback_bind_in_the_container_is_refused(self):
+        ns = self.load_server(self.code_root, self._env(CLANKER_CONTAINER_BUILD="1"))
+        with self.assertRaises(SystemExit) as ctx:
+            ns["_assert_bind_host"]("127.0.0.1")
+        message = str(ctx.exception.code)
+        self.assertIn("CLANKER_BIND_HOST", message)
+        self.assertIn("127.0.0.1", message)
+
+    def test_published_bind_host_in_the_container_passes(self):
+        ns = self.load_server(self.code_root, self._env(CLANKER_CONTAINER_BUILD="1"))
+        ns["_assert_bind_host"]("0.0.0.0")
+
+    def test_loopback_bind_on_a_checkout_passes(self):
+        # The debug-run default is loopback; refusing it would break the IDE path.
+        ns = self.load_server(self.code_root, self._env())
+        self.assertFalse(ns["CONTAINER_BUILD"])
+        self.assertEqual(ns["BIND_HOST"], "127.0.0.1")
+        ns["_assert_bind_host"](ns["BIND_HOST"])
+
+
 class TestRefusalsEscapeTheExceptionWrapper(_TopologyFixture):
     """main() is wrapped in ``except Exception``; the refusals must not be.
 
@@ -265,6 +318,23 @@ class TestRefusalsEscapeTheExceptionWrapper(_TopologyFixture):
 
         self.assertIsInstance(ctx.exception.code, str)
         self.assertIn("canary", ctx.exception.code)
+        self.assertNotIn("Traceback", stderr.getvalue())
+
+    def test_loopback_bind_refusal_escapes_before_the_server_is_constructed(self):
+        # Topology is valid, so the bind-host gate is what refuses. Reached
+        # through main() rather than the helper alone: the item requires the
+        # check to run before anything is bound or served.
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as ctx:
+                self.load_server(
+                    self.code_root,
+                    self._env(CLANKER_BIND_HOST="127.0.0.1", CLANKER_CONTAINER_BUILD="1"),
+                    run_as_main=True,
+                )
+
+        self.assertIsInstance(ctx.exception.code, str)
+        self.assertIn("CLANKER_BIND_HOST", ctx.exception.code)
         self.assertNotIn("Traceback", stderr.getvalue())
 
 
