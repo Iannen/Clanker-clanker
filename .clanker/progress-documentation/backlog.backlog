@@ -117,7 +117,12 @@ II. Blueprints
   - the asset pack manifest roots and the clanker-shared-assets include in shared_cfg.yaml both speak paths relative to their base, so both shift with the rebase
 - done when: the server starts in a container with the two directories mounted, and only those trees reachable through path tokens; with the flag set and the projects root absent it refuses to serve with a stated reason rather than booting; in the container a loopback bind host refuses for the same reason; launching from a checkout with no env set still works by navigation
 III. Slated for implementation
+III. Slated for implementation
+
+None slated.
 IIII. Implemented
+IIII. Implemented
+
 A. Refuse a loopback bind host inside the container (II.7)
 
 Inside the container a service bound to loopback is healthy-looking and
@@ -188,3 +193,126 @@ closing notes:
 
   `test_command` and `apply_command` are untouched; wiring apply to something
   real is a separate item.
+
+C. GPU Box API alignment: llama path rename, basalt mode, model unpinning, error relay
+
+Aligns clanker's GPU Box client with the box's declared OpenAPI contract at
+content/backend/gpubox-apicspec.json. The box serves
+/api/mode/{desktop,llama,strata,basalt}; clanker registered three of them, under
+a path name the box does not serve, and swallowed the box's error responses as
+dropped connections.
+
+[x] <show path="content/backend/controller.py"/>: register all four modes via a
+    table, and relay box errors instead of raising
+  - Added a module-level MODES tuple naming the four paths the spec declares:
+    /api/mode/desktop, /api/mode/llama, /api/mode/strata, /api/mode/basalt.
+    Two defects were corrected here: basalt was absent entirely, and llama was
+    registered as /api/mode/llama_cpp, a path the box does not serve.
+  - Replaced the three stacked @POST decorators on proxy_gpu with one
+    registration per MODES entry, so adding a mode is a single table edit.
+  - In proxy_gpu, urlopen is wrapped in try/except for
+    urllib.error.HTTPError and urllib.error.URLError.
+  - HTTPError is itself a response object carrying .code, .headers and .read().
+    It returns (err.code, err.headers.get("Content-Type", "application/json"),
+    err.read()). The third element is bytes — returning the HTTPError object
+    itself would instead land in _write's hasattr(body, 'read') branch, which
+    streams it with no Content-Length. That path happens to work; it is not
+    what is intended.
+  - URLError becomes a 502 with a stated reason, since it never reaches the
+    point of a box response. A certificate or hostname failure against the
+    Tailscale MagicDNS name is a misconfiguration the operator can fix,
+    whereas an unreachable box is an outage. Both raise URLError, so the
+    distinction is drawn from the message, not the exception type;
+    _BOX_MISCONFIG_MARKERS carries the marker list.
+  - A separate `except TimeoutError` branch also yields a 502. Note that urllib
+    normally wraps socket.timeout in URLError, so connect and read timeouts
+    usually arrive on the URLError path with a reason that the marker list does
+    not match and is therefore classified as an outage — the right label by
+    accident. The branch is retained as a backstop, not as evidence that
+    timeouts are handled distinctly.
+  - Unknown /api/mode/<name> paths needed no new branch: table-driven
+    registration means they miss ROUTES and already receive the 404 do_POST
+    emits. No 400 was added — 404 is correct and already prevents forwarding
+    an unrecognised suffix to the box.
+  - The relayed error body does not pass through ManagedStream. The HTTPError
+    branch returns err.read() bytes directly and never constructs a
+    ManagedStream, so a relayed box error is not tag-sniffed by StreamMonitor.
+    Successful streaming responses are unaffected and remain tag-sniffed.
+  - Left the /v1/chat/completions registration untouched; it is not part of the
+    mode table.
+
+[x] <show path="content/clank-server.py"/>: support bytes bodies in the writer,
+    and reject malformed JSON before routing
+  - _write's final else branch calls body.encode("utf-8"). HTTPError.read()
+    returns bytes, which has no .encode, so relaying a box error would crash in
+    the writer and reproduce the dropped connection this change exists to fix.
+    A bytes branch was added before the str branch, sending Content-Length off
+    the length of the bytes already in hand.
+  - do_POST's json.loads(raw) was unguarded, so a malformed body raised. It now
+    catches json.JSONDecodeError and returns 400 with a stated reason. Routing
+    precedes the parse, so this applies to registered POST routes only: an
+    unrecognised path still 404s without parsing its body, unchanged.
+
+[x] <show path="content/web-ui/frontend/api-client.js"/>: rename the llama path,
+    add basalt, validate the mode, and stop pinning the model
+  - In the mode map, the llama_cpp key is renamed to llama and a basalt key
+    added. Both were live defects: paths.llama_cpp resolved to a path the box
+    404s, and paths.basalt resolved to undefined, so fetch(undefined) POSTed to
+    the current page URL and switchMode('basalt') failed with a 404 labelled
+    'mode' rather than doing anything. The map is now the module-level
+    MODE_PATHS.
+  - switchMode validates its argument against the map and throws with a stated
+    reason for anything not present, including undefined.
+  - The model field was removed from the streamChatCompletion body entirely.
+    The box sets it to "default" when omitted, null or empty, so the literal
+    was redundant. It was not replaced with another literal.
+  - The commented model alternatives (qwen-47k, CyberTiel-4) were deleted. They
+    were the only in-repo record of which models exist, and leaving them
+    invited restoring the pinning this change removes.
+  - return_progress: true was left in place. The spec does not declare this
+    field; what covers it is the guarantee that undeclared fields are forwarded
+    and that consumers tolerate unknown delta fields. Engines may ignore it, so
+    onPrefill may simply never fire. Accepted, not a defect.
+
+[x] <show path="content/web-ui/frontend/sidepanel-left.js"/>: add the basalt
+    button, and align the llama mode name
+  - Added a basalt button carrying data-mode="basalt", matching the structure
+    and class pattern of the existing three.
+  - Changed the llama button's data-mode from "llama_cpp" to "llama", so the
+    attribute agrees with the map key in api-client.js.
+  - Added a basalt key to #statusLabels. It already keyed on "llama" while the
+    button attribute read "llama_cpp"; that lookup succeeded only because it is
+    indexed by response.mode from the box rather than by the button's
+    data-mode. After this change both agree.
+
+closing notes:
+  Review corrections recorded above: the original preamble claimed the relayed
+  error body was tag-sniffed by StreamMonitor, and that malformed JSON raised
+  before the route table was consulted. Both were wrong; the controller entry
+  and the do_POST entry now state what the code does.
+
+  The rename is claimed complete across the codebase: the underscore form
+  existed only in the three files edited here. That claim rests on reading the
+  files this item names and was not confirmed by a tree-wide search at review
+  time. The hyphenated llama-cpp.service appearing in the spec's prose is the
+  box's systemd unit name, unrelated to clanker's identifier and untouched by
+  this change.
+
+  No test in the configured suite exercises any of the four edited files. The
+  run that accepted this item was green at 113 tests, but that green carries no
+  coverage for the mode table, the bytes branch, the JSON guard, or the
+  front-end map. Behaviour is unverified by test.
+
+  Three properties of the box contract are not fixable from this side, and are
+  recorded so they are not filed as defects later. A 200 on a mode switch
+  indicates only that the request was issued, not that the target service
+  started. No endpoint reports the current mode, so the UI status line can
+  reflect the requested mode and nothing more. A failure partway through a
+  completion stream reaches the client as a truncated stream rather than a 502,
+  and clanker's own envelope-halt is likewise indistinguishable from a clean
+  end; the client presents a partial generation as a finished answer. That last
+  one is out of scope for this item and has no backlog entry.
+
+  Not changed: clanker serves its own API at the same origin it proxies
+  /v1/chat/completions from, which the route table already disambiguates; and
+  /healthz on the box is not proxied, so clanker has no box-health affordance.

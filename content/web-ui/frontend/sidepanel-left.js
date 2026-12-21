@@ -18,7 +18,7 @@ const html = `
 
         <button
             type="button"
-            data-mode="llama_cpp"
+            data-mode="llama"
             class="w-full p-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#059669] hover:bg-[#10b981]"
         >
             🤖 Llama
@@ -30,6 +30,14 @@ const html = `
             class="w-full p-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#2563eb] hover:bg-[#3b82f6]"
         >
             🤖 Strata
+        </button>
+
+        <button
+            type="button"
+            data-mode="basalt"
+            class="w-full p-3 font-bold text-sm border-none rounded-lg cursor-pointer transition-colors text-white bg-[#7c3aed] hover:bg-[#8b5cf6]"
+        >
+            🤖 Basalt
         </button>
 
         <div
@@ -61,10 +69,13 @@ class SidepanelLeft extends EzUI {
         { target: 'self', event: 'click', handler: (e) => { const btn = e.target.closest('[data-mode]'); if (btn) this.#switchMode(btn.dataset.mode); } },
     ];
 
+    // Keyed on the box's response.mode, which the spec constrains to these four
+    // values. The data-mode attributes now agree with these keys.
     #statusLabels = {
         desktop: 'Desktop',
         llama: 'Llama',
-        strata: 'Strata'
+        strata: 'Strata',
+        basalt: 'Basalt'
     };
 
     async #switchMode(mode) {

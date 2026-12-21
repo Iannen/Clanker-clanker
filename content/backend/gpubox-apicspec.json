@@ -1,0 +1,238 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "GPU Box Control Plane",
+    "version": "1.0.0",
+    "description": "TLS HTTP server on the Tailscale IP. Control-plane endpoints for desktop/llama/strata/basalt mode switching, plus a proxy to the active inference engine for chat completions. No API key required - the Tailscale network boundary is the auth layer."
+  },
+  "servers": [
+    {
+      "url": "https://gpu-box.tailca68f1.ts.net:8787"
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "summary": "Health check",
+        "responses": {
+          "200": {
+            "description": "Service is up.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "This document",
+        "description": "Returns the OpenAPI specification for the currently running server, including the scheme, host and port it is actually bound to.",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 document.",
+            "content": {
+              "application/json": {
+
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mode/desktop": {
+      "post": {
+        "summary": "Switch to desktop mode",
+        "description": "Stops llama-cpp.service, strata.service and basalt.service, then Restarts Sunshine.service and relaunches startplasma-wayland in a systemd --user scope. Takes no request body; a body is ignored if one is sent. A 200 response indicates only that the mode request was issued, not that the target service started: `systemctl --user start` failures are logged server-side and do not change the response. No API key required - the Tailscale network boundary is the auth layer.",
+        "responses": {
+          "200": {
+            "description": "Desktop mode request issued. Not a confirmation that the session was restored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "desktop"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mode/llama": {
+      "post": {
+        "summary": "Switch to llama.cpp inference mode",
+        "description": "Tears down the desktop session: stops Sunshine.service, graphical-session.target, plasma-workspace.target and plasma-session.scope, pkills kwin_wayland and startplasma-wayland, then runs `systemctl --user reset-failed`. Then stops strata.service and basalt.service, and starts llama-cpp.service. Takes no request body; a body is ignored if one is sent. A 200 response indicates only that the mode request was issued, not that the target service started: `systemctl --user start` failures are logged server-side and do not change the response. No API key required - the Tailscale network boundary is the auth layer.",
+        "responses": {
+          "200": {
+            "description": "Llama mode request issued. Not a confirmation that llama-cpp.service started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "llama"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mode/strata": {
+      "post": {
+        "summary": "Switch to strata inference mode",
+        "description": "Tears down the desktop session: stops Sunshine.service, graphical-session.target, plasma-workspace.target and plasma-session.scope, pkills kwin_wayland and startplasma-wayland, then runs `systemctl --user reset-failed`. Then stops llama-cpp.service and basalt.service, and starts strata.service. Takes no request body; a body is ignored if one is sent. A 200 response indicates only that the mode request was issued, not that the target service started: `systemctl --user start` failures are logged server-side and do not change the response. No API key required - the Tailscale network boundary is the auth layer.",
+        "responses": {
+          "200": {
+            "description": "Strata mode request issued. Not a confirmation that strata.service started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "strata"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mode/basalt": {
+      "post": {
+        "summary": "Switch to Basalt inference mode",
+        "description": "Tears down the desktop session: stops Sunshine.service, graphical-session.target, plasma-workspace.target and plasma-session.scope, pkills kwin_wayland and startplasma-wayland, then runs `systemctl --user reset-failed`. Then stops llama-cpp.service and strata.service, and starts basalt.service. Takes no request body; a body is ignored if one is sent. A 200 response indicates only that the mode request was issued, not that the target service started: `systemctl --user start` failures are logged server-side and do not change the response. No API key required - the Tailscale network boundary is the auth layer.",
+        "responses": {
+          "200": {
+            "description": "Basalt mode request issued. Not a confirmation that basalt.service started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "basalt"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "summary": "Chat completion (OpenAI-compatible, SSE stream)",
+        "description": "Proxy to whichever inference engine is active. The active engine is whichever unit is currently running on 127.0.0.1:8080; the mode-switch endpoints guarantee only one of them at a time. Accepts an OpenAI-compatible chat completions request body and returns a text/event-stream (SSE) of streaming deltas. The declared response shape follows the OpenAI chat completions streaming schema (choices[0].delta.content / reasoning_content per SSE event). The `messages` field is the only one declared here; other OpenAI fields are accepted and forwarded, and engines may accept fields gpu-box does not declare. Unlike a verbatim pass-through, the proxy modifies the request body when `model` is omitted: it is set to \"default\" before the request is forwarded, and the engine resolves that alias. A non-empty `model` is forwarded untouched, as is any body that is not a JSON object. Streaming is the intended mode for this endpoint and the documented response is text/event-stream, but it is not enforced: `stream` is forwarded to the engine unmodified either way. With `stream: false` (or otherwise absent in intent) whatever the engine returns is relayed as-is, including a non-SSE Content-Type; that path is neither guaranteed nor exercised in-repo. Each `data:` line of a stream is a JSON object carrying an OpenAI-shaped choices[0].delta (content / reasoning_content), and the literal line `data: [DONE]` terminates the stream. The proxy relays engine bytes verbatim and does not parse or normalize the stream, so engines may include fields beyond the OpenAI schema - top-level timings and prefill information are known examples. Consumers should tolerate unknown top-level and delta fields. A 502 JSON error is emitted only when the failure occurs before response headers have been flushed. A failure partway through the stream surfaces to the client as a truncated stream, not as a 502. No API key required - the Tailscale network boundary is the auth layer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "messages"
+                ],
+                "properties": {
+                  "messages": {
+                    "type": "array",
+                    "description": "The only required field. Each entry is an object with string `role` and string `content`.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "role": {
+                          "type": "string"
+                        },
+                        "content": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "Optional. gpu-box's own alias convention, resolved by the active engine. When omitted, null or empty, the proxy sets it to \"default\" before forwarding."
+                  },
+                  "stream": {
+                    "type": "boolean",
+                    "description": "Intended to be true, and the documented response is text/event-stream, but forwarded to the engine unmodified and never enforced server-side."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "SSE stream of chat completion deltas. Each data: line is a JSON object matching the OpenAI-compatible streaming response schema, terminated by `data: [DONE]`. The payload is left untyped in this document on purpose: engines may add fields beyond the OpenAI schema, so see the endpoint description for what consumers must tolerate.",
+            "content": {
+              "text/event-stream": {
+
+              }
+            }
+          },
+          "502": {
+            "description": "A 502 JSON error is emitted only when the failure occurs before response headers have been flushed. A failure partway through the stream surfaces to the client as a truncated stream, not as a 502.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
