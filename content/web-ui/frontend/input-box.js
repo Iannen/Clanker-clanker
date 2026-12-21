@@ -18,6 +18,19 @@ const html = `
             >
                 Send
             </button>
+
+            <label
+                id="manual-mode-label"
+                class="flex items-center gap-2 px-1 text-xs font-mono text-[#9ca3af] select-none cursor-pointer whitespace-nowrap"
+                title="Manual mode: paste the model reply here instead of calling the model"
+            >
+                <input
+                    id="manual-mode-toggle"
+                    type="checkbox"
+                    class="w-4 h-4 cursor-pointer accent-[#10b981]"
+                />
+                <span>manual</span>
+            </label>
         </div>
     </div>
 `;
@@ -34,9 +47,12 @@ class InputBox extends EzUI {
         disabled: false,
     };
 
+    manualMode = false;
+
     refs = {
         promptInput: 'textarea',
         sendBtn: 'button',
+        manualToggle: '#manual-mode-toggle',
     };
 
     bindings = {
@@ -80,6 +96,7 @@ class InputBox extends EzUI {
     listeners = [
         { target: 'sendBtn', event: 'click', handler: () => this.#dispatchSubmit() },
         { target: 'promptInput', event: 'keydown', handler: this.#handleKeydown },
+        { target: 'manualToggle', event: 'change', handler: () => this.#dispatchManualMode() },
         { target: 'self', event: 'focusout', handler: (e) => {
             if (e.target === this.promptInput && !this.contains(e.relatedTarget)) {
                 this.focused = false;
@@ -96,6 +113,11 @@ class InputBox extends EzUI {
         this.promptInput.value = '';
         this.dispatchEvent(new CustomEvent('engage-scroll-lock', { bubbles: true }));
         this.dispatchEvent(new CustomEvent('submit', { detail: prompt }));
+    }
+
+    #dispatchManualMode() {
+        this.manualMode = this.manualToggle.checked;
+        this.dispatchEvent(new CustomEvent('manual-mode-change', { detail: this.manualMode }));
     }
 }
 

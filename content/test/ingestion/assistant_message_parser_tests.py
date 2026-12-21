@@ -48,11 +48,56 @@ class TestReassembleFidelity(unittest.TestCase):
                 self.assertEqual(tree.errs, [])
                 self.assertEqual(len(tree.get(ToolCalls)), expected_envelopes)
 
+    def test_render_helpers_agree_with_node_slot_values(self):
+        """The render helpers take a bare count; a node passes slot values.
+
+        reassemble hands build_pattern a tuple for OPEN and a dict for CLOSE. The
+        helpers must land on the same two strings, or every call site built from a
+        count drifts from the parser.
+        """
+        for count in (0, 1, 3):
+            with self.subTest(count=count):
+                node = ToolCalls([], num_calls=str(count))
+                self.assertEqual(
+                    ToolCalls.render_open_tag(count),
+                    ToolCalls.build_pattern("OPEN", node.tag_attrs),
+                )
+                self.assertEqual(
+                    ToolCalls.render_close_tag(count),
+                    ToolCalls.build_pattern("CLOSE", node._slot_values_dict()),
+                )
+
+    def test_helper_built_envelope_parses_clean_and_round_trips(self):
+        for count in (0, 1, 3):
+            with self.subTest(count=count):
+                # The node's own count matches its child count, so this covers a
+                # consistent envelope rather than a bare tag.
+                children = [Show(path=f"f{count}.py") for _ in range(count)]
+                node = ToolCalls(children, num_calls=str(count))
+                raw = (
+                    f"prose{ToolCalls.render_open_tag(count)}"
+                    f"{node.reassemble()}"
+                    f"{ToolCalls.render_close_tag(count)}"
+                )
+                tree = ParseResult.from_text(raw)
+                self.assertEqual(tree.errs, [])
+                self.assertEqual(tree.reassemble(), raw)
+                self.assertEqual(len(tree.get(ToolCalls)), 1)
+                self.assertEqual(len(tree.get(Show)), count)
+
 
 class TestSlotAwareClosers(unittest.TestCase):
 
     def test_literal_bare_closer_does_not_close_body_early(self):
-        raw = '<tool_calls num_calls="1"><create path="a.py">literal </create> text</create path="a.py"></tool_calls num_calls="1">'
+        # The bare closer and the missing slot on it are the subject of the test,
+        # so they stay literal; the envelopment halves come from the render helpers.
+        open_tag = ToolCalls.render_open_tag(1)
+        close_tag = ToolCalls.render_close_tag(1)
+        raw = (
+            open_tag
+            + '<create path="a.py">literal </create> text</create path="a.py">'
+            + close_tag
+        )
         tree = ParseResult.from_text(raw)
         self.assertEqual(tree.errs, [])
         self.assertEqual(tree.reassemble(), raw)
@@ -63,7 +108,10 @@ class TestSlotAwareClosers(unittest.TestCase):
         self.assertEqual(creates[0].children, ["literal </create> text"])
 
     def test_slot_mismatch_yields_single_unclosed_error(self):
-        raw = '<tool_calls num_calls="1"><create path="a.py">body</create path="b.py"></tool_calls num_calls="1">'
+        open_tag = ToolCalls.render_open_tag(1)
+        close_tag = ToolCalls.render_close_tag(1)
+        # The child's closer carries a different path than its opener.
+        raw = open_tag + '<create path="a.py">body</create path="b.py">' + close_tag
         tree = ParseResult.from_text(raw)
 
         self.assertEqual(len(tree.errs), 1)
@@ -71,7 +119,15 @@ class TestSlotAwareClosers(unittest.TestCase):
         self.assertEqual(tree.get(Create), [])
 
     def test_section_edit_slot_mismatch_yields_single_unclosed_error(self):
-        raw = '<tool_calls num_calls="1"><section_edit doc_name="a.py" section_header="b">body</section_edit doc_name="a.py" section_header="c"></tool_calls num_calls="1">'
+        open_tag = ToolCalls.render_open_tag(1)
+        close_tag = ToolCalls.render_close_tag(1)
+        # The child's closer carries a different section header than its opener.
+        raw = (
+            open_tag
+            + '<section_edit doc_name="a.py" section_header="b">body'
+            + '</section_edit doc_name="a.py" section_header="c">'
+            + close_tag
+        )
         tree = ParseResult.from_text(raw)
 
         self.assertEqual(len(tree.errs), 1)
@@ -118,12 +174,14 @@ class TestPersistenceCleaning(unittest.TestCase):
 class TestPresentationFormatting(unittest.TestCase):
 
     def test_formatted_collapses_newlines_without_mutating_reassemble(self):
-        raw = 'hello\n\n\n\n<tool_calls num_calls="0"></tool_calls num_calls="0">\n\n\nworld'
+        open_tag = ToolCalls.render_open_tag(0)
+        close_tag = ToolCalls.render_close_tag(0)
+        raw = f'hello\n\n\n\n{open_tag}{close_tag}\n\n\nworld'
         tree = ParseResult.from_text(raw)
 
         self.assertEqual(
             tree.reassemble_formatted(),
-            'hello\n\n<tool_calls num_calls="0"></tool_calls num_calls="0">\n\nworld',
+            f'hello\n\n{open_tag}{close_tag}\n\nworld',
         )
         self.assertEqual(tree.reassemble(), raw)
 

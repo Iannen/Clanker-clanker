@@ -7,6 +7,8 @@ from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.render_pipeline.content_shaper import PromptContentShaper, SectionGeometryError
 
+TEST_TIMEOUT_SECONDS = 10
+
 
 @dataclass
 class ExecutorServiceImpl(d.ExecutorService):
@@ -26,7 +28,7 @@ class ExecutorServiceImpl(d.ExecutorService):
     def _get_config(self, config: StrEnum, repo_name: str) -> e.Config | d.Missing | d.Malformed:
         try:
             val = config.value
-            if not val.startswith(e.PathTokens.SHARED) and not val.startswith(e.PathTokens.PROJECTS):
+            if not val.startswith(e.PathTokens.ALIB) and not val.startswith(e.PathTokens.PROJECTS):
                 val = f"{e.PathTokens.PROJECTS}/{repo_name}/{val}"
 
             raw_content = self.files.get_file_contents(val)
@@ -53,7 +55,7 @@ class ExecutorServiceImpl(d.ExecutorService):
     @staticmethod
     def _prefix_path(path: str, repo_name: str) -> str:
         projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
-        if path.startswith(e.PathTokens.SHARED) or path.startswith(e.PathTokens.PROJECTS):
+        if path.startswith(e.PathTokens.ALIB) or path.startswith(e.PathTokens.PROJECTS):
             return path
         return f"{projects_base}/{path}"
 
@@ -283,6 +285,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                         raise RuntimeError(f"Update failed for {path}: {ex}") from ex
                 case mod.Delete():
                     path = node.path.strip()
+                    content = node.to_persist()
                     tokenized = self._prefix_path(path, repo_name)
                     try:
                         self.files.delete_file(tokenized)
@@ -299,18 +302,31 @@ class ExecutorServiceImpl(d.ExecutorService):
                         node.executed = True
                         node.test_output = "No test command configured."
                         continue
+
+                    if not repo_name:
+                        node.executed = True
+                        node.test_output = "No repository was selected, so there is no project root to run tests in."
+                        continue
                     
                     try:
                         process = subprocess.run(
                             node.test_cmd,
                             shell=True,
                             capture_output=True,
-                            text=True
+                            text=True,
+                            cwd=self.files.get_project_root(repo_name),
+                            timeout=TEST_TIMEOUT_SECONDS
                         )
                         output = process.stdout
                         if process.stderr:
                             output += ("\n" if output else "") + process.stderr
                         node.test_output = output
+                    except subprocess.TimeoutExpired:
+                        # POSIX subprocess.run discards captured output on timeout, so there
+                        # is no partial output to report. Placed before the generic handler
+                        # because TimeoutExpired subclasses SubprocessError, and therefore
+                        # Exception.
+                        node.test_output = f"Test command timed out after {TEST_TIMEOUT_SECONDS} seconds."
                     except Exception as ex:
                         node.test_output = f"Failed to run tests: {ex}"
                     

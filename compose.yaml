@@ -1,0 +1,14 @@
+services:
+  clanker:
+    build:
+      context: ./content
+      dockerfile: Dockerfile
+    environment:
+      CLANKER_PROJECTS_ROOT: /repos
+      CLANKER_BIND_HOST: 0.0.0.0
+      CLANKER_PORT: "8787"
+    ports:
+      - "127.0.0.1:8888:8787"
+    volumes:
+      - ../:/repos
+      - ./content/a_lib:/app/content/a_lib

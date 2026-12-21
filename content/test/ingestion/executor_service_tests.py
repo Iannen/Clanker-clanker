@@ -6,6 +6,8 @@ from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.executor.executor_service import ExecutorServiceImpl
 
+from stubs import StubDiskPort
+
 _parser = import_module("backend.asset_ingestion.assistant_message_parser")
 ParseResult = _parser.ParseResult
 Create = _parser.Create
@@ -22,43 +24,6 @@ BACKLOG_NAME = BACKLOG_PATH.rsplit("/", 1)[-1]
 
 
 # ── stubs ──────────────────────────────────────────────────────────────
-
-
-class StubDiskPort(d.DiskPort):
-
-    def __init__(self, contents: dict[str, str] | None = None):
-        self._contents: dict[str, str] = dict(contents or {})
-        self._writes: list[tuple[str, str]] = []
-
-    def get_file_contents(self, tokenized_path: str) -> str:
-        if tokenized_path in self._contents:
-            return self._contents[tokenized_path]
-        raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
-
-    def create_dir(self, tokenized_path: str) -> None:
-        pass
-
-    def copy_file(self, from_path: str, to_path: str) -> None:
-        pass
-
-    def write_file(self, tokenized_path: str, content: str) -> None:
-        self._writes.append((tokenized_path, content))
-        self._contents[tokenized_path] = content
-
-    def delete_file(self, tokenized_path: str) -> None:
-        self._contents.pop(tokenized_path, None)
-
-    def is_target_clanker_path(self, target_token: str) -> bool:
-        return False
-
-    def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
-        return set()
-
-    def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
-        return set()
-
-    def get_project_directories(self) -> list[str]:
-        return []
 
 
 class StubConfigParserPort(d.ConfigParserPort):

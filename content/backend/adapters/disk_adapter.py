@@ -1,18 +1,17 @@
-import os
 from pathlib import Path
 from backend.core.engine_deps import DiskPort, NoSuchFile, FileAccessError, InvalidPathToken
 from backend.core import PathTokens
 
 class LinuxDiskAdapter(DiskPort):
-    def __init__(self) -> None:
-        self.clanker_path = Path(os.path.realpath(__file__)).parent.parent.parent.parent
-        self.project_dir = Path(os.path.realpath(__file__)).parent.parent.parent.parent.parent
+    def __init__(self, asset_root: Path, projects_root: Path) -> None:
+        self.asset_root = asset_root
+        self.project_dir = projects_root
 
     def _resolve_tokenized_path(self, tokenized_path: str) -> Path:
         str_path = str(tokenized_path)
-        if str_path.startswith(PathTokens.SHARED):
-            rel_path = str_path[len(PathTokens.SHARED):].lstrip("/")
-            return self.clanker_path / rel_path
+        if str_path.startswith(PathTokens.ALIB):
+            rel_path = str_path[len(PathTokens.ALIB):].lstrip("/")
+            return self.asset_root / rel_path
         elif str_path.startswith(PathTokens.PROJECTS):
             rel_path = str_path[len(PathTokens.PROJECTS):].lstrip("/")
             return self.project_dir / rel_path
@@ -60,6 +59,37 @@ class LinuxDiskAdapter(DiskPort):
         except (PermissionError, UnicodeDecodeError) as ex:
             raise FileAccessError from ex
 
+    def _prune_base(self, target_path: Path, tokenized_path: str) -> Path | None:
+        """The boundary a prune may not cross, or None to prune nothing.
+
+        For a project path the boundary is the repository directory — the first
+        component beneath the projects root — so deleting a repo's last file must
+        not remove the repo itself. A path outside the projects root has no repo
+        to bound at and prunes nothing here.
+
+        A file sitting directly under the projects root has no repository
+        directory beneath it either. Its single relative part is the filename,
+        not a directory, so there is no repo to name as a boundary.
+        """
+        if not tokenized_path.startswith(PathTokens.PROJECTS):
+            return self.asset_root
+        try:
+            rel = target_path.relative_to(self.project_dir)
+        except ValueError:
+            return None
+        if len(rel.parts) < 2:
+            return None
+        return self.project_dir / rel.parts[0]
+
+    def _prune_empty_dirs(self, target_path: Path, base: Path) -> None:
+        parent = target_path.parent
+        while parent != base and parent.is_relative_to(base):
+            if not any(parent.iterdir()):
+                parent.rmdir()
+                parent = parent.parent
+            else:
+                break
+
     def delete_file(self, tokenized_path: str) -> None:
         target_path = self._resolve_tokenized_path(tokenized_path)
         if not target_path.exists() or not target_path.is_file():
@@ -69,23 +99,15 @@ class LinuxDiskAdapter(DiskPort):
         except (PermissionError, OSError) as ex:
             raise FileAccessError from ex
 
-        if tokenized_path.startswith(PathTokens.PROJECTS):
-            base = self.project_dir
-        else:
-            base = self.clanker_path
-
-        parent = target_path.parent
-        while parent != base and parent.is_relative_to(base):
-            if not any(parent.iterdir()):
-                parent.rmdir()
-                parent = parent.parent
-            else:
-                break
+        base = self._prune_base(target_path, tokenized_path)
+        if base is None:
+            return
+        self._prune_empty_dirs(target_path, base)
 
     def is_target_clanker_path(self, target_token: str) -> bool:
         try:
             target_path = self._resolve_tokenized_path(target_token)
-            return target_path.resolve() == self.clanker_path.resolve()
+            return target_path.resolve() == self.asset_root.resolve()
         except InvalidPathToken:
             return False
 
@@ -95,8 +117,8 @@ class LinuxDiskAdapter(DiskPort):
         rel_roots: list[str],
         missing_ok: bool = False
     ) -> set[str]:
-        if basepath_token == PathTokens.SHARED:
-            base_dir = self.clanker_path
+        if basepath_token == PathTokens.ALIB:
+            base_dir = self.asset_root
         elif basepath_token.startswith(PathTokens.PROJECTS):
             base_dir = self._resolve_tokenized_path(basepath_token)
         else:
@@ -127,8 +149,8 @@ class LinuxDiskAdapter(DiskPort):
         basepath_token: str,
         rel_roots: list[str] | None = None
     ) -> set[str]:
-        if basepath_token == PathTokens.SHARED:
-            base_dir = self.clanker_path
+        if basepath_token == PathTokens.ALIB:
+            base_dir = self.asset_root
         elif basepath_token.startswith(PathTokens.PROJECTS):
             base_dir = self._resolve_tokenized_path(basepath_token)
         else:
@@ -166,3 +188,12 @@ class LinuxDiskAdapter(DiskPort):
             return [d.name for d in self.project_dir.iterdir() if d.is_dir()]
         except OSError as ex:
             raise FileAccessError from ex
+
+    def get_project_root(self, repo_name: str) -> str:
+        # Membership is the guard: the valid set is the same set get_project_directories()
+        # enumerates, so it cannot drift from what the UI offers as selectable. Names come
+        # from Path.name, which strips parent components, so the joined path can carry no
+        # separator and cannot escape the projects root by construction.
+        if repo_name not in self.get_project_directories():
+            raise NoSuchFile from FileNotFoundError(f"Repository is not a project directory: {repo_name}")
+        return str(self.project_dir / repo_name)

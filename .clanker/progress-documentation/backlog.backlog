@@ -3,10 +3,6 @@ I. Scratchpad
 
 - stream monitor sniff for looping in reason / content. 
 
-- no api copy paste based browser mode must make return to form.
- - perhaps alt+enter working fine is enough?
-    - just insert harness reply on next turn but no loop? 
-
 - tool ideas
   - 'append to' tool: makes migrations much easier on the reviewer
   - show doc / doc_section tool
@@ -14,33 +10,39 @@ I. Scratchpad
   - git tool
   - implement tool & review tools: lets planner engage the other flows on my behalf
 
+- apply command that on merge to main can update to run main
+
+- autoadd loop should not cause scroll lock or anything of the sort
+
 - tool description compilation in renderservice
-  - gather an inject in one location, file extension to detect them, and differentiate envelopment tc decription (tool_calls), which holds intro prose, from other tool calls
+  - gather and inject in one location, file extension to detect them, and differentiate envelopment tc decription (tool_calls), which holds intro prose, from other tool calls
   - the compilation becomes 'eval the outer tool_calls envelopment into existence (only has intro prose)'. then for each other tool call, append the children to the envelopment
 
 - documents (like the backlog sections) might be given a static meta-tag representation with `<show>` tool call functionality so they can be lazily loaded instead of pre-delivered
 
-- modernize keyboard-bar DOM manipulation
-  - `#refreshAllStates()` manually toggles CSS classes instead of using `boundProps`
-  - migrate to reactive state for consistency across frontend components
+- manual mode ~32k browser/UI input ceiling
+  - add char counts to `<file_meta>` and guide `<show>` batching under a safe budget below 32k, with harness validation/partial handoff in manual mode (deliver what fits, report deferred items for next turn)
+  - hard ceiling remains any single file exceeding the per-turn handoff limit (needs chunked/partial reads or file splitting)
 
 # low value
 
 Provider model:
-  - Reframe "inference agents" as providers; find the right provider model for the system
-  - Public (copy/paste GUI): user pastes prompts into Gemini-like UIs and copies replies back; no API, free tier
-  - For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
-  - GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
+- Reframe "inference agents" as providers; find the right provider model for the system
+- Public (copy/paste GUI): user pastes prompts into Gemini-like UIs and copies replies back; no API, free tier
+- For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
+- GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
 
 # medium value
 
 create tool must add the new file to meta catalogue
 
 Promptable/persisted backlog items
-  - Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
-  - Then files to work on already settled -> get to work implementing
+- Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
+- Then files to work on already settled -> get to work implementing
 
 # high value
+- need to implement that num tool calls validation
+- need renderservice to provide better feedback in toolcall failure situations
 II. Blueprints
 2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
 - why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
@@ -94,6 +96,7 @@ II. Blueprints
 `<conversation_tail>` (Fresh Window)
     - Newest ~40% of turns kept verbatim, with bulky tool outputs replaced by lightweight `<system_note>` pointers to `<active_files>` or `<repo_map>`.
 ```
+- aside: basemsg moves from kb bar to inputbox. Today the rendered prompt is held as `basemsg` on keyboard-bar and copied from there via Ctrl+Enter; manual paste mode puts the input box in the role of the message originator, so the base prompt belongs there.
 - open: Most things. this is just introductory
 
 6. Unified item classification utility shared by ingestion and executor
@@ -101,5 +104,87 @@ II. Blueprints
 - where: backend utils module; consumed by asset_ingestion (boot/config assembly via ItemClassifier) and executor (tool-call triage via handle_path_tcs + doc-edit loop)
 - done when: a single Classifier utility exists in a shared location; both ingestion's boot-time partitioning and executor's tool-call triage route through it; ItemClassifier is removed or reduced to a thin wrapper; adding a new tool type requires registering a rule rather than adding a match branch in executor_service
 - open: rule-matching strategy — functional (per-item callable decides bucket) vs predicate-pipeline (ordered rules, first-match-wins); functional handles the executor's stateful checks (file existence, catalogue membership, read ledger) more naturally; pipeline is more declarative and inspectable; this choice determines whether both flows can share one interface or need two
+
+7. Container-mountable app: roots injected at the entrypoint
+- why: Stable version of clanker, separate from rolling development version.
+- where: entrypoint (composition root); disk adapter (consumes roots, owns the sub-path constants); entities (path token); clank-server.py module constants
+- approach:
+  - entrypoint supplies both roots to the adapter on construction; adapter stops deriving them
+  - image bakes a flag env at build time; entrypoint reads it to decide whether the projects root var is mandatory (abort with a stated message if unset) or fall back to repo navigation for the from-a-checkout case; the asset root falls back to navigation deliberately, since the image bakes the library and a container with no asset mount must still boot
+  - assert topology at startup before the server binds: projects root must not be / nor an ancestor of the code root, so a wrong-but-plausible value fails loudly instead of listing the filesystem
+  - fold the module-level constants (gpu box url, port, bind host) into the same env pass; in the container a loopback bind host is refused, since binding 127.0.0.1 inside the network namespace yields a healthy process nothing can reach
+  - app root stays derived from the code file; the runtime comparison in initialize_workspace is now redundant with the boot assertion, which is what enforces disjointness — the runtime check stays as a cheap guard against a misconfigured env pair, not a live guarantee
+  - the asset pack manifest roots and the clanker-shared-assets include in shared_cfg.yaml both speak paths relative to their base, so both shift with the rebase
+- done when: the server starts in a container with the two directories mounted, and only those trees reachable through path tokens; with the flag set and the projects root absent it refuses to serve with a stated reason rather than booting; in the container a loopback bind host refuses for the same reason; launching from a checkout with no env set still works by navigation
 III. Slated for implementation
 IIII. Implemented
+A. Refuse a loopback bind host inside the container (II.7)
+
+Inside the container a service bound to loopback is healthy-looking and
+unreachable: the published port forwards into a network namespace that has
+nothing listening outside itself. The operator saw a running container and no
+response.
+
+[x] <show path="content/clank-server.py"/>: container-aware bind-host assertion
+  - `_is_loopback_host` recognises "localhost" and any literal address in
+    127.0.0.0/8 via `ipaddress`. IPv6 loopback is deliberately excluded —
+    nothing here binds v6 and compose publishes v4 only — and the docstring
+    records the omission so it cannot drift unnoticed.
+  - `_assert_bind_host` raises SystemExit when CONTAINER_BUILD is set, naming
+    the variable, the offending value, and the fix, opening "Refusing to serve:"
+    to match its siblings in _assert_topology. It returns early when
+    CONTAINER_BUILD is unset, so the IDE/checkout loopback default stands.
+  - Called from main() after _assert_topology and before the adapters or
+    ClankServer are built, so a bad pair fails before anything is bound.
+  - BIND_HOST's import-time read and its frozen default argument on
+    ClankServer.__init__ are untouched; main() fails first regardless.
+
+closing notes:
+  SystemExit derives from BaseException, so the `except Exception` wrapper
+  around main() does not swallow it — the message prints as written and the
+  process exits non-zero. boot_topology_tests pins both the recognition rule
+  and that escape.
+
+  Compose's 0.0.0.0 passes. A bare `docker run` with no env is still refused
+  first by the projects-root assertion; this is a second gate on that path, not
+  a new refusal for a configuration that previously served.
+
+  Out of scope, deliberately: CLANKER_CONTAINER_BUILD matches only the literal
+  "1" and CLANKER_PORT is parsed with a bare int(). Both already refuse; neither
+  yields a silently broken system.
+
+B. Copy the save script to the repository root as git_cmds.py
+
+The root `test/` harness targets `content/a__old_tui`, a directory that no
+longer exists. `test/save.py`, a git operator CLI, is the only live file there,
+invoked by hand; the configured test command discovers only `content/test`.
+
+[x] <show path="git_cmds.py"/>: verbatim copy of test/save.py at the repository
+  - No line adjusted. REPO_ROOT derives from Path.cwd(), nothing is relative to
+    the script's own location, and the filename is referenced nowhere.
+  - Imports are stdlib plus ruamel.yaml; it runs on the host, never in the
+    container.
+  - test/save.py left in place and unmodified; nothing else under test/ touched.
+  - print_help unchanged, including the stale "Usage: git-ops <command>" string.
+
+[x] <show path=".clanker/pud_config.yaml"/>: list git_cmds.py in the includes of
+    both pud_filesets
+  - Not directed by the item, but required for the script to appear in the
+    repository catalogue at all: repo-content renders only named includes, so an
+    unlisted root file is invisible to the prompts that ship it. web_clank
+    already lists compose.yaml, so a root operator script there sets precedent.
+
+closing notes:
+  Root rather than `content/` deliberately: `content` is both the Docker build
+  context and a member of the `web_clank` fileset, so a copy there would be
+  copied into the image where the script never runs.
+
+  The copy rather than move cost is accepted: two copies will drift, and
+  whichever is invoked becomes correct while the other survives as an
+  authoritative-looking duplicate under a different filename. Because
+  `oldtest` includes both git_cmds.py and all of `test/`, the pair is now
+  visible side by side in that domain's catalogue. Removing test/save.py later
+  is a one-line follow-up.
+
+  `test_command` and `apply_command` are untouched; wiring apply to something
+  real is a separate item.

@@ -2,7 +2,7 @@ ParseResult([
     "rules:",
     "\t 1. Scope rule: only whole documents (delivered without a section header) can be targeted; sections and repo files are out of scope — use section_edit for sections.",
     "\t 2. Full replacement rule: always send complete content, never a diff.",
-    "\t 3. Envelopment rule: always wrap calls in `<tool_calls num_calls=\"N\">` matching the child count.",
+    "\t 3. Envelopment rule: always wrap calls in the envelopment tag tool_calls, carrying a num_calls attribute matching the child count.",
     "\t 4. Attributes in closing tag rule: repeat all opening attributes on every closing tag.",
     ToolCalls([
         DocEdit([

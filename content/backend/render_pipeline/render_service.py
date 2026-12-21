@@ -166,7 +166,7 @@ class PromptServiceImpl(d.PromptService):
         projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
         for file_obj in resolver.files.files:
             path = file_obj.path
-            if not path.startswith(e.PathTokens.SHARED) and not path.startswith(e.PathTokens.PROJECTS):
+            if not path.startswith(e.PathTokens.ALIB) and not path.startswith(e.PathTokens.PROJECTS):
                 path = f"{projects_base}/{path}"
             
             raw_content = self.files.get_file_contents(path)

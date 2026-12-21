@@ -5,6 +5,8 @@ from importlib import import_module
 from backend.asset_ingestion import IngestionServiceImpl
 from backend.core import engine_deps as d
 
+from stubs import StubDiskPort  # the ingestion service no longer touches disk
+
 _parser = import_module("backend.asset_ingestion.assistant_message_parser")
 Create = _parser.Create
 Update = _parser.Update
@@ -13,42 +15,6 @@ Show = _parser.Show
 DocEdit = _parser.DocEdit
 SectionEdit = _parser.SectionEdit
 ToolCalls = _parser.ToolCalls
-
-
-class StubDiskPort(d.DiskPort):
-    """Minimal stub — the ingestion service no longer touches disk."""
-
-    def __init__(self, contents: dict[str, str] | None = None):
-        self._contents: dict[str, str] = dict(contents or {})
-
-    def get_file_contents(self, tokenized_path: str) -> str:
-        if tokenized_path in self._contents:
-            return self._contents[tokenized_path]
-        raise d.NoSuchFile from FileNotFoundError(f"Mock: {tokenized_path} not found")
-
-    def create_dir(self, tokenized_path: str) -> None:
-        pass
-
-    def copy_file(self, from_path: str, to_path: str) -> None:
-        pass
-
-    def write_file(self, tokenized_path: str, content: str) -> None:
-        pass
-
-    def delete_file(self, tokenized_path: str) -> None:
-        pass
-
-    def is_target_clanker_path(self, target_token: str) -> bool:
-        return False
-
-    def get_file_paths(self, basepath_token: str, rel_roots: list[str], missing_ok: bool = False) -> set[str]:
-        return set()
-
-    def get_dir_manifest(self, basepath_token: str, rel_roots: list[str] | None = None) -> set[str]:
-        return set()
-
-    def get_project_directories(self) -> list[str]:
-        return []
 
 
 class StubConfigParserPort(d.ConfigParserPort):
@@ -149,7 +115,10 @@ class TestProcessMessageWireContract(unittest.TestCase):
 
     def test_parse_errors_collected_in_tree_not_raised(self):
         """Malformed markup produces parse errors in the tree, not exceptions."""
-        raw = '<tool_calls num_calls="1"><cr' + 'eate path="src/foo.py">'
+        # The envelope opens and never closes — there is no closer to render, so
+        # only the opening half goes through the helper. The truncated child tag
+        # stays literal: the truncation is the subject of the test.
+        raw = ToolCalls.render_open_tag(1) + '<create path="src/foo.py">'
         repo_name, domain, prompt, tree, error_count = self.service.process_message({"content": raw})
 
         self.assertIsNone(domain)

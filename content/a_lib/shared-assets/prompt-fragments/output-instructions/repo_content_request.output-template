@@ -1,9 +1,11 @@
 ParseResult([
     "rules:",
-    "1. Use `<show path=\"...\"/>` (self-closing) to inspect files not already provided.",
-    "   - <show> only resolves paths listed as `<file_meta>` in the rendered prompt.",
-    "2. Envelopment rule: always wrap calls in `<tool_calls num_calls=\"N\">` matching the child count.",
-    "3. Closing tag rule: repeat all opening attributes on `</tool_calls num_calls=\"N\">`.",
+    "1. Use the show call (self-closing, with a path attribute) to inspect files not already provided.",
+    "   - show only resolves paths listed as file_meta entries in the rendered prompt.",
+    "2. Envelopment rule: always wrap calls in the envelopment tag tool_calls, carrying a num_calls attribute matching the child count.",
+    "3. Closing tag rule: repeat all opening attributes on the matching envelopment close tag.",
+    "4. Programmatic emission: to emit an envelopment tag inside generated content, call ToolCalls.render_open_tag(count) or ToolCalls.render_close_tag(count) — these build the string from the parser's own patterns, so producer and parser cannot desync.",
+    "5. Prose rule: never write the envelopment tag in its matchable form in prose; hyphenate the tag name as tool-calls.",
     ToolCalls([
         Show(path="some_path"),
         Show(path="another_path"),
