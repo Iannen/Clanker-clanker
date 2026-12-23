@@ -42,11 +42,14 @@ class GitOpsError(Exception):
 class RepoStatus:
     """One reading of a repository's state.
 
-    current_branch is None both when HEAD is detached and when the repository
-    has no commits at all; in_progress_op and has_main are what distinguish the
-    two. main_sha and dev_sha are None when the corresponding branch does not
-    exist, and dev_ahead / dev_behind stay zero in that case rather than
-    reporting a count that was never computed.
+    current_branch is None when HEAD is detached or does not name a symbolic
+    ref. A repository with no commits is not one of those cases: symbolic-ref
+    reads the ref rather than the object database, so an unborn HEAD still
+    reports its branch name. in_progress_op and has_main distinguish the
+    no-commits reading from a normal one, since none of the shas or counts can
+    be computed without commits. main_sha and dev_sha are None when the
+    corresponding branch does not exist, and dev_ahead / dev_behind stay zero
+    in that case rather than reporting a count that was never computed.
     """
 
     current_branch: str | None

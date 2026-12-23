@@ -73,7 +73,7 @@ def _format_git_failure(node) -> str:
 def _format_git_status(node) -> str:
     status = node.git_result
     lines = [f"<{_git_tool_name(node)}>"]
-    lines.append(f"branch: {status.current_branch if status.current_branch else '(detached head, or no commits yet)'}")
+    lines.append(f"branch: {status.current_branch if status.current_branch else '(detached head)'}")
     lines.append(f"dirty: {'yes' if status.is_dirty else 'no'}")
     lines.append(f"main: {'present' if status.has_main else 'absent'}")
     lines.append(f"dev: {'present' if status.has_dev else 'absent'}")

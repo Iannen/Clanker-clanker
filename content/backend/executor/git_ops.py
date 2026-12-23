@@ -274,13 +274,15 @@ class GitCliReader(GitReadPort):
         if not self._has_commits():
             # initialize_workspace only creates directories and copies
             # templates, so a freshly clankerized repository has no commits at
-            # all and every rev-parse and symbolic-ref fails. Report a coherent
-            # value rather than raising. A detached HEAD also yields
-            # current_branch None, but the two have different causes — no
-            # commits yet versus a checkout that names a sha — so they are not
-            # conflated here.
+            # all and every rev-parse against a commit fails. Report a coherent
+            # value rather than raising. symbolic-ref reads the ref rather than
+            # the object database, so it succeeds on an unborn HEAD and the
+            # branch name is available here too: an unborn HEAD names a branch,
+            # a detached HEAD does not. What differs from the reading below is
+            # has_main / has_dev / the shas / the counts, none of which can be
+            # computed without commits.
             return RepoStatus(
-                current_branch=None,
+                current_branch=self._current_branch(),
                 is_dirty=bool(changed),
                 has_main=False,
                 has_dev=False,

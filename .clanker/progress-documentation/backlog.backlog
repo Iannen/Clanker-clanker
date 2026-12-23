@@ -106,99 +106,145 @@ II. Blueprints
 - done when: a single Classifier utility exists in a shared location; both ingestion's boot-time partitioning and executor's tool-call triage route through it; ItemClassifier is removed or reduced to a thin wrapper; adding a new tool type requires registering a rule rather than adding a match branch in executor_service
 - open: rule-matching strategy — functional (per-item callable decides bucket) vs predicate-pipeline (ordered rules, first-match-wins); functional handles the executor's stateful checks (file existence, catalogue membership, read ledger) more naturally; pipeline is more declarative and inspectable; this choice determines whether both flows can share one interface or need two
 III. Slated for implementation
-A. Carry-forwards from the read-side git work — open, not blocking
+  A. Carry-forwards from the read-side git work
 
-  Nothing in the read-side git item is left unclaimed. These two are recorded
-  because neither has a change box yet, and neither should be lost when this
-  section is emptied. Neither blocks anything above.
-
-  1. The container image installs git unpinned. merge-tree --write-tree needs
-     git >= 2.38, so it is unverified which branch of _merge_tree_supported runs
-     in the image, and the version-gated test runs against host git rather than
-     the image. Either pin a floor or accept that the hint path is what users
-     see, and record which.
+  1. The container image installs git unpinned. The image's git is 2.47.3, above
+     the 2.38 floor merge-tree --write-tree needs, so _merge_tree_supported()
+     returns True and conflict prediction is simulated. Pinning remains open for
+     reproducibility; the version-gated test runs against host git rather than
+     the image.
 
   2. The write-side move out of the repository-root git_cmds.py has no item
-     claiming it. The duplicate read-side definitions there stay until it lands
-     — recorded in the git_ports.py module docstring — and the concurrency story
-     depends on it. RepoBusyError subclasses the root GitOpsError, so re-pointing
-     it touches code the read-side item did not claim.
+     claiming it. Duplicate read-side definitions stay there until it lands —
+     recorded in the git_ports.py module docstring. RepoBusyError subclasses the
+     root GitOpsError, so re-pointing it touches code the read-side item did not
+     claim.
 
-  No change boxes: item 1 is a decision about the image, item 2 waits on a
-  write-side item that does not exist yet.
+  Neither has a change box: item 1 is an image decision, item 2 waits on a
+  write-side item that does not exist.
 
-B. Report the checked-out branch name on a repository with no commits
+  B. Report the checked-out branch name on a repository with no commits
 
-  `git_status` renders a `branch:` line from RepoStatus.current_branch. On a
-  repository with no commits, status() takes an early return that hardcodes
-  current_branch=None and never calls _current_branch(), so the reply prints a
-  hedged placeholder ("(detached head, or no commits yet)") even though HEAD
-  does name a branch. `git symbolic-ref --quiet --short HEAD` reads the ref, not
-  the object database, and succeeds on an unborn HEAD: a freshly clankerized
-  repository reports its default branch. Unborn HEAD is not detached HEAD — the
-  first has a name, the second does not. The current code conflates them by
-  declining to ask.
+    status() hardcoded current_branch=None on the no-commits path and never
+    called _current_branch(), so git_status printed a hedged placeholder even
+    though HEAD names a branch. `git symbolic-ref --quiet --short HEAD` reads the
+    ref, not the object database, and succeeds on an unborn HEAD. Unborn HEAD is
+    not detached HEAD — the first has a name, the second does not.
 
-  context:
-    - <show path="content/test/executor/git_read_tests.py"/>
+    context:
+      - <show path="content/test/executor/git_read_tests.py"/>
 
-  changes:
-    [ ] <show path="content/backend/executor/git_ops.py"/>: ask for the branch
-        name on the no-commits path instead of hardcoding None
-      - In status()'s `if not self._has_commits():` branch, replace
-        `current_branch=None` with `current_branch=self._current_branch()`.
-      - _current_branch() already coerces empty stdout to None, so a detached
-        or otherwise unnamable HEAD still yields None. Do not add a second
-        emptiness check.
-      - Update the comment above that return: it currently says the two causes
-        "are not conflated here", which stops being true once the name is read.
-        After the change the early return differs from the normal one only in
-        has_main / has_dev / the shas / the counts.
+    changes:
+      [x] <show path="content/backend/executor/git_ops.py"/>: ask for the branch
+          name on the no-commits path
+        - Replace `current_branch=None` with `current_branch=self._current_branch()`
+          in status()'s `if not self._has_commits():` branch.
+        - _current_branch() already coerces empty stdout to None, so a detached
+          HEAD still yields None. No second emptiness check.
+        - The early return now differs from the normal one only in has_main /
+          has_dev / the shas / the counts.
 
-    [ ] <show path="content/backend/core/engine_deps/git_ports.py"/>: correct
-        the RepoStatus docstring
-      - It states current_branch is None "both when HEAD is detached and when
-        the repository has no commits at all". After the change, no commits
-        does yield a name; None means HEAD is detached or does not name a
-        symbolic ref.
-      - No field is added and no type changes, so the root copy of RepoStatus
-        in git_cmds.py is unaffected. Do not touch it.
+      [x] <show path="content/backend/core/engine_deps/git_ports.py"/>: correct
+          the RepoStatus docstring
+        - None means HEAD is detached or does not name a symbolic ref; no commits
+          does yield a name.
+        - No field added, no type changed, so the root copy of RepoStatus in
+          git_cmds.py is unaffected.
 
-    [ ] <show path="content/backend/render_pipeline/render_service.py"/>:
-        narrow the branch fallback text in _format_git_status
-      - The `else` arm of the `branch:` f-string reads "(detached head, or no
-        commits yet)". Once the name is read on the no-commits path, None means
-        detached HEAD only, so the text should say that alone.
-      - Keep the truthiness test on current_branch; _current_branch()
-        normalizes empty to None, so truthiness and `is not None` are
-        equivalent here.
-      - Leave _format_git_branches' "(none) — no local branches match, or the
-        repository has no commits yet" alone. list_branches enumerates
-        refs/heads/, and an unborn branch has no ref, so that hedge stays
-        accurate.
+      [x] <show path="content/backend/render_pipeline/render_service.py"/>:
+          narrow the branch fallback in _format_git_status
+        - None now means detached HEAD only, so the text says that alone.
+        - Keep the truthiness test on current_branch.
+        - _format_git_branches' hedge stays: list_branches enumerates
+          refs/heads/, and an unborn branch has no ref.
 
-    [ ] <show path="content/test/executor/git_read_tests.py"/>: update the
-        assertion that encodes the old behavior
-      - test_empty_repo_status_is_coherent asserts
-        assertIsNone(status.current_branch). RepoBuilder sets refs/heads/main
-        via symbolic-ref, so it must become
-        assertEqual(status.current_branch, "main").
-      - test_empty_repo_other_reads_degrade asserts list_branches() == ().
-        That stays correct — no commit means no ref under refs/heads/ — so
-        leave it.
-      - test_detached_head_reports_no_branch asserts None with commits present
-        and stays correct.
-      - Add one test: a repository with no commits and a non-default branch in
-        HEAD (git symbolic-ref HEAD refs/heads/dev) reports
-        current_branch == "dev" and has_main False.
+      [x] <show path="content/test/executor/git_read_tests.py"/>: update the
+          assertion that encoded the old behavior
+        - test_empty_repo_status_is_coherent: assertEqual(status.current_branch,
+          "main"). RepoBuilder names refs/heads/main via symbolic-ref.
+        - test_empty_repo_other_reads_degrade and test_detached_head_reports_no_branch
+          stay correct.
+        - Added test_empty_repo_on_non_default_branch_reports_its_name: no commits
+          and HEAD at refs/heads/dev reports "dev" with has_main False.
 
-  done when: git_status against a clankerized repository prints `branch: main`
-  rather than the placeholder, and a detached HEAD still reports None with
-  fallback text that says detached and nothing else.
+    done when: git_status against a clankerized repository prints its branch name,
+    and a detached HEAD reports None.
 
-  open: none. Note only: the container image installs git unpinned, which A.1
-  records; this item adds no version dependency, since symbolic-ref is not
-  version-gated.
+  C. Run the container as the host uid so git can operate on the mount
+
+    compose.yaml bind-mounts the projects tree at /repos; bind mounts preserve
+    host ownership, so it is owned by the host uid (observed 1000:1000) while the
+    image runs as root. git refuses repositories it doesn't own since 2.35.2
+    (CVE-2022-24765): `fatal: detected dubious ownership in repository at
+    '/repos/Clanker-clanker'`. Because GitCliReader degrades every failed call
+    into a plausible value — porcelain empty reads as clean, failed rev-parse
+    reads as "no commits" or "branch absent" — the repository reports itself as
+    clean, branchless and commitless. Deployment defect, not a backend one.
+
+    context:
+      - <show path="compose.yaml"/>
+
+    changes:
+      [ ] <show path="content/Dockerfile"/>: add a uid-matched user, reorder layers
+        - Installs stay above the USER switch: apt-get and pip both need root.
+        - Move `COPY . /app/content/` below both installs. Above them, any source
+          edit invalidates those layers and re-downloads git and ruamel.yaml every
+          build.
+        - chown -R /app is required: compose mounts ./content/a_lib onto
+          /app/content/a_lib and the app writes through asset_root.
+
+    ```dockerfile
+    FROM python:3.12-slim
+
+    ENV PYTHONUNBUFFERED=1 \
+        PYTHONPATH=/app/content \
+        CLANKER_CONTAINER_BUILD=1
+
+    WORKDIR /app/content
+
+    # python:3.12-slim ships no git, so every git invocation would fail with
+    # FileNotFoundError inside the image. Unpinned: no version constraint is
+    # currently justified.
+    # Both layers sit above the COPY on purpose: they depend only on the base
+    # image and their own commands, so a source edit does not force the
+    # downloads again. Both require root, so neither may move below USER.
+    RUN apt-get update \
+        && apt-get install -y --no-install-recommends git \
+        && rm -rf /var/lib/apt/lists/*
+
+    RUN pip install --no-cache-dir ruamel.yaml
+
+    COPY . /app/content/
+
+    # The projects tree is bind-mounted at /repos and bind mounts preserve host
+    # ownership, so git's post-2.35.2 ownership check (CVE-2022-24765) refuses it
+    # for a root process. Matching the uid makes the mount readable, and keeps
+    # files the app writes owned by the same user on the host rather than root.
+    # 1000 is the default uid on Debian-family hosts; override with --build-arg
+    # elsewhere.
+    ARG UID=1000
+    ARG GID=1000
+    RUN groupadd --gid "$GID" app \
+        && useradd --uid "$UID" --gid "$GID" --create-home app \
+        && chown -R "$UID:$GID" /app
+
+    USER app
+
+    EXPOSE 8787
+
+    CMD ["python", "clank-server.py"]
+    ```
+
+    Verify after rebuild: `sudo docker compose exec clanker id` reports uid=1000,
+    and `git -C /repos/<repo> status` inside the container prints a status rather
+    than the refusal.
+
+  done when: git_status against a mounted repository reports its real branch and
+  changed files, and a file written through the app is owned by the host user.
+
+  open: files the container created as root stay root-owned and uid 1000 cannot
+  overwrite them. Check with `sudo docker compose exec clanker sh -c 'find /repos
+  -user root | head'`; chown on the host if listed.
   decisions, re-run to a clean 139, then move both items to 'IIII. Implemented'
 IIII. Implemented
 

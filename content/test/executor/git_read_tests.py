@@ -121,7 +121,9 @@ class GitCliReaderTests(unittest.TestCase):
 
         status = repo.reader().status()
 
-        self.assertIsNone(status.current_branch)
+        # RepoBuilder names refs/heads/main with symbolic-ref, and an unborn
+        # HEAD still names a branch, so this is no longer None.
+        self.assertEqual(status.current_branch, "main")
         self.assertFalse(status.is_dirty)
         self.assertFalse(status.has_main)
         self.assertFalse(status.has_dev)
@@ -134,6 +136,22 @@ class GitCliReaderTests(unittest.TestCase):
         # the most useful thing status can say before the first commit.
         self.assertEqual(status.untracked_files, ("README.md",))
         self.assertIsNone(status.in_progress_op)
+
+    def test_empty_repo_on_non_default_branch_reports_its_name(self):
+        repo = self.builder()
+        repo.git("symbolic-ref", "HEAD", "refs/heads/dev")
+        repo.write("README.md", "# empty\n")
+
+        status = repo.reader().status()
+
+        # symbolic-ref reads the ref rather than the object database, so the
+        # branch name is available even though no commit exists. has_main stays
+        # False because no ref lives under refs/heads/ yet.
+        self.assertEqual(status.current_branch, "dev")
+        self.assertFalse(status.has_main)
+        self.assertFalse(status.has_dev)
+        self.assertIsNone(status.main_sha)
+        self.assertEqual(status.untracked_files, ("README.md",))
 
     def test_empty_repo_other_reads_degrade(self):
         repo = self.builder()
