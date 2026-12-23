@@ -30,6 +30,8 @@ I. Scratchpad
 
 - section III members can carry a full reference implementation and unambiguous 'do this' instructions, so they read as execution-ready specs rather than design notes.
 
+- container needs the git binary for git related toolcalls
+
 # low value
 
 Provider model:
@@ -104,403 +106,159 @@ II. Blueprints
 - done when: a single Classifier utility exists in a shared location; both ingestion's boot-time partitioning and executor's tool-call triage route through it; ItemClassifier is removed or reduced to a thin wrapper; adding a new tool type requires registering a rule rather than adding a match branch in executor_service
 - open: rule-matching strategy — functional (per-item callable decides bucket) vs predicate-pipeline (ordered rules, first-match-wins); functional handles the executor's stateful checks (file existence, catalogue membership, read ledger) more naturally; pipeline is more declarative and inspectable; this choice determines whether both flows can share one interface or need two
 III. Slated for implementation
+A. Relocate executor tests into their own package
+
+  Corrects the one misfiled test module under content/test. Nothing else moves:
+  adapter/, render/, server/, and root-level file_validation_tests.py each test
+  what their location claims, including ingestion/stream_monitor_tests.py, which
+  imports backend.asset_ingestion.stream_monitor and therefore belongs under
+  ingestion.
+
+  context:
+    - <show path="content/test/stubs.py"/>
+    - <show path="content/test/file_validation_tests.py"/>
+    - <show path="content/test/ingestion/executor_service_tests.py"/>
+
+  changes:
+    [ ] content/test/executor/__init__.py: new, empty
+        - every sibling test package carries one and all are zero bytes
+
+    [ ] content/test/executor/executor_service_tests.py: moved verbatim from
+        content/test/ingestion/executor_service_tests.py
+        - no content change of any kind; this is a pure move
+        - imports stay bare (from stubs import StubDiskPort): discovery is
+          `unittest discover -s content/test -t content/test` with
+          PYTHONPATH=content, making content/test the top-level directory, and a
+          package-qualified form risks colliding with the stdlib `test` package
+        - the module's own helper constructs
+          ExecutorServiceImpl(files=..., cfg_ingestor=...) — leave it exactly so;
+          do not pre-empt item B's wiring here
+
+    [ ] content/test/ingestion/executor_service_tests.py: removed
+
+  notes:
+    - discovery recurses from -s, so the new subpackage is picked up with no
+      configuration change
+    - TestCodebaseTestParity in file_validation_tests.py matches by module stem
+      across a recursive rglob and is @unittest.skip'd, so it constrains neither
+      the move nor the new path
+    - naming drift between test files and source modules is a separate,
+      deliberately unpursued question; do not rename anything in this item
+
+
+B. Read-side git port and CLI implementation
+
+  Establishes the git read surface as a port plus a working implementation,
+  reachable only from tests. Deliberately ships no parser node, no executor
+  dispatch, and no reply formatting — nothing in /api/ingest can reach this code.
+  Correctness is proven by tests against real repositories, not by a live path.
+
+  context:
+    - <show path="content/backend/core/engine_deps/ports.py"/>
+    - <show path="content/backend/core/engine_deps/__init__.py"/>
+    - <show path="content/backend/adapters/disk_adapter.py"/>
+    - <show path="content/backend/executor/executor_service.py"/>
+    - <show path="git_cmds.py"/>
+
+  changes:
+    [ ] content/backend/core/engine_deps/git_ports.py: new file holding the
+        read-side git vocabulary, moved out of the repository-root git_cmds.py
+        - import only from backend.stdlib, and import no backend package;
+          engine_deps is a subpackage of core, so importing upward invites a cycle
+        - mirror ports.py style exactly: exceptions declared inline as
+          one-liners, raises recorded in trailing comments on each method
+        - GitOpsError(message, *, hint=None) moved here unchanged
+        - RepoStatus, DiffReport, PreflightReport moved here unchanged
+        - GitOpsReadContract renamed GitReadPort, matching the existing
+          DiskPort / ConfigParserPort naming
+        - PreflightReport gains `hint: str | None = None` as its last field
+          - without it, an approximated or declined preflight is indistinguishable
+            from a genuinely clean one, and empty lists read as 'safe to apply'
+        - NOT moved: ConflictError, RepoBusyError, OpResult, GitOpsWriteContract.
+          They belong to the write side, which is not in scope. Note that
+          RepoBusyError is load-bearing even for reads because
+          ThreadingHTTPServer serves concurrent requests and two git invocations
+          on one repo can collide on index.lock; that handling belongs to C.
+
+    [ ] content/backend/core/engine_deps/__init__.py: add `from .git_ports import *`
+        - no __all__ exists anywhere in the package, so names auto-export
+        - keep the existing wildcard-import shape; do not introduce __all__ here
+
+    [ ] content/backend/executor/git_ops.py: GitCliReader, implementing GitReadPort
+        - constructed per operation from an already-validated repo Path; the
+          caller is responsible for that validation, not the reader
+        - every git invocation is an argv list with shell=False, cwd pinned to the
+          repo root, and a bounded timeout
+        - explicitly do NOT follow the shell=True precedent RunTests sets. That
+          command is config-supplied; git refs will be model-supplied once a tool
+          call exists, and a shell would make that a command-injection path
+        - validate every ref against ^[A-Za-z0-9._/-]+$ and reject any that begins
+          with '-', before any subprocess call
+        - additionally resolve refs to SHAs via rev-parse --verify so downstream
+          arguments are hex and cannot be reinterpreted as options
+        - empty-repo degradation is required, not optional: initialize_workspace
+          only creates directories and copies templates, it never commits, so on
+          a freshly clankerized repo every rev-parse and symbolic-ref fails
+          - status() must return a coherent RepoStatus with None branch/sha fields
+            and zero counts rather than raising
+          - still populate untracked_files, since a clankerized repo is entirely
+            untracked templates and that is the most useful thing status can say
+        - distinguish detached HEAD from no-commits internally even though
+          RepoStatus.current_branch is None in both cases; the two have different
+          causes and the code should not conflate them in comments or logs
+        - parse porcelain with -z so non-ASCII and control-character filenames are
+          not quoted into changed_files / untracked_files
+        - has_main / has_dev consult local branches only; remote-tracking refs are
+          out of scope and the field names do not distinguish them anyway
+        - in_progress_op derived by inspecting the git directory for MERGE_HEAD,
+          REBASE_HEAD, rebase-merge/, rebase-apply/, CHERRY_PICK_HEAD, BISECT_LOG
+          - the git directory may be a file rather than a directory in worktrees
+            and submodules; resolve via rev-parse --git-dir rather than assuming
+            <repo>/.git
+        - can_merge: compute overlapping_files as the intersection of both sides'
+          changes since merge-base; populate conflicting_files only when
+          merge-tree --write-tree is available and report conflicts from it. Where
+          it is unavailable, leave conflicting_files empty and set hint to say the
+          overlap was computed but conflicts were not simulated
+        - can_rebase: decline. Return can_apply=True with both file lists empty and
+          a hint stating that rebase conflict prediction was not attempted
+          - merge-tree simulates a merge; rebase replays commits individually, so
+            a merge can be clean while its rebase conflicts and vice versa.
+            Returning merge-derived answers here would mislead any future
+            confirmation gate that trusts them
+
+    [ ] content/Dockerfile: install the git binary
+        - FROM python:3.12-slim ships no git, and the only RUN instruction installs
+          ruamel.yaml, so every git invocation fails with FileNotFoundError inside
+          the image
+        - install via apt-get with --no-install-recommends; pin nothing yet, since
+          no version constraint is currently justified
+        - this is why B cannot ship without it: tests execute against the host
+          git, so a green suite does not demonstrate the container can run any of
+          it. The failure would surface only in the image, after the item looked
+          complete
+
+    [ ] content/test/executor/git_read_tests.py: tests for GitCliReader against
+        real repositories built with tempfile plus git init
+        - empty repo (init, no commit): status() returns a coherent all-empty
+          value; every other read method degrades rather than raising
+        - detached HEAD: current_branch is None
+        - dirty state, and untracked-only state
+        - ahead/behind counts against a real main/dev pair
+        - missing refs: has_main / has_dev False, counts zero
+        - non-ASCII filenames in porcelain output
+        - ref rejection: values failing the pattern, and values beginning with '-'
+        - a repo whose git directory is a file (worktree) does not crash
+          in_progress_op detection
+        - can_merge overlap on two divergent branches, and the hint set when
+          merge-tree is unavailable
+        - can_rebase returns the declining hint
+
+  open:
+    - no git version is installed or pinned, so merge-tree --write-tree (git
+      >= 2.38) availability is unknown; can_merge's unavailable branch may be the
+      only one ever exercised
+    - the read-side implementation has no production caller until a tool call
+      exists; parser nodes, executor dispatch, harness-reply formatting, and the
+      plan-mode Tools: entry documenting the tags are a separate item
 IIII. Implemented
-
-A. Refuse a loopback bind host inside the container (II.7)
-
-Inside the container a service bound to loopback is healthy-looking and
-unreachable: the published port forwards into a network namespace that has
-nothing listening outside itself. The operator saw a running container and no
-response.
-
-[x] <show path="content/clank-server.py"/>: container-aware bind-host assertion
-  - `_is_loopback_host` recognises "localhost" and any literal address in
-    127.0.0.0/8 via `ipaddress`. IPv6 loopback is deliberately excluded —
-    nothing here binds v6 and compose publishes v4 only — and the docstring
-    records the omission so it cannot drift unnoticed.
-  - `_assert_bind_host` raises SystemExit when CONTAINER_BUILD is set, naming
-    the variable, the offending value, and the fix, opening "Refusing to serve:"
-    to match its siblings in _assert_topology. It returns early when
-    CONTAINER_BUILD is unset, so the IDE/checkout loopback default stands.
-  - Called from main() after _assert_topology and before the adapters or
-    ClankServer are built, so a bad pair fails before anything is bound.
-  - BIND_HOST's import-time read and its frozen default argument on
-    ClankServer.__init__ are untouched; main() fails first regardless.
-
-closing notes:
-  SystemExit derives from BaseException, so the `except Exception` wrapper
-  around main() does not swallow it — the message prints as written and the
-  process exits non-zero. boot_topology_tests pins both the recognition rule
-  and that escape.
-
-  Compose's 0.0.0.0 passes. A bare `docker run` with no env is still refused
-  first by the projects-root assertion; this is a second gate on that path, not
-  a new refusal for a configuration that previously served.
-
-  Out of scope, deliberately: CLANKER_CONTAINER_BUILD matches only the literal
-  "1" and CLANKER_PORT is parsed with a bare int(). Both already refuse; neither
-  yields a silently broken system.
-
-B. Copy the save script to the repository root as git_cmds.py
-
-The root `test/` harness targets `content/a__old_tui`, a directory that no
-longer exists. `test/save.py`, a git operator CLI, is the only live file there,
-invoked by hand; the configured test command discovers only `content/test`.
-
-[x] <show path="git_cmds.py"/>: verbatim copy of test/save.py at the repository
-  - No line adjusted. REPO_ROOT derives from Path.cwd(), nothing is relative to
-    the script's own location, and the filename is referenced nowhere.
-  - Imports are stdlib plus ruamel.yaml; it runs on the host, never in the
-    container.
-  - test/save.py left in place and unmodified; nothing else under test/ touched.
-  - print_help unchanged, including the stale "Usage: git-ops <command>" string.
-
-[x] <show path=".clanker/pud_config.yaml"/>: list git_cmds.py in the includes of
-    both pud_filesets
-  - Not directed by the item, but required for the script to appear in the
-    repository catalogue at all: repo-content renders only named includes, so an
-    unlisted root file is invisible to the prompts that ship it. web_clank
-    already lists compose.yaml, so a root operator script there sets precedent.
-
-closing notes:
-  Root rather than `content/` deliberately: `content` is both the Docker build
-  context and a member of the `web_clank` fileset, so a copy there would be
-  copied into the image where the script never runs.
-
-  The copy rather than move cost is accepted: two copies will drift, and
-  whichever is invoked becomes correct while the other survives as an
-  authoritative-looking duplicate under a different filename. Because
-  `oldtest` includes both git_cmds.py and all of `test/`, the pair is now
-  visible side by side in that domain's catalogue. Removing test/save.py later
-  is a one-line follow-up.
-
-  `test_command` and `apply_command` are untouched; wiring apply to something
-  real is a separate item.
-
-C. GPU Box API alignment: llama path rename, basalt mode, model unpinning, error relay
-
-Aligns clanker's GPU Box client with the box's declared OpenAPI contract at
-content/backend/gpubox-apicspec.json. The box serves
-/api/mode/{desktop,llama,strata,basalt}; clanker registered three of them, under
-a path name the box does not serve, and swallowed the box's error responses as
-dropped connections.
-
-[x] <show path="content/backend/controller.py"/>: register all four modes via a
-    table, and relay box errors instead of raising
-  - Added a module-level MODES tuple naming the four paths the spec declares:
-    /api/mode/desktop, /api/mode/llama, /api/mode/strata, /api/mode/basalt.
-    Two defects were corrected here: basalt was absent entirely, and llama was
-    registered as /api/mode/llama_cpp, a path the box does not serve.
-  - Replaced the three stacked @POST decorators on proxy_gpu with one
-    registration per MODES entry, so adding a mode is a single table edit.
-  - In proxy_gpu, urlopen is wrapped in try/except for
-    urllib.error.HTTPError and urllib.error.URLError.
-  - HTTPError is itself a response object carrying .code, .headers and .read().
-    It returns (err.code, err.headers.get("Content-Type", "application/json"),
-    err.read()). The third element is bytes — returning the HTTPError object
-    itself would instead land in _write's hasattr(body, 'read') branch, which
-    streams it with no Content-Length. That path happens to work; it is not
-    what is intended.
-  - URLError becomes a 502 with a stated reason, since it never reaches the
-    point of a box response. A certificate or hostname failure against the
-    Tailscale MagicDNS name is a misconfiguration the operator can fix,
-    whereas an unreachable box is an outage. Both raise URLError, so the
-    distinction is drawn from the message, not the exception type;
-    _BOX_MISCONFIG_MARKERS carries the marker list.
-  - A separate `except TimeoutError` branch also yields a 502. Note that urllib
-    normally wraps socket.timeout in URLError, so connect and read timeouts
-    usually arrive on the URLError path with a reason that the marker list does
-    not match and is therefore classified as an outage — the right label by
-    accident. The branch is retained as a backstop, not as evidence that
-    timeouts are handled distinctly.
-  - Unknown /api/mode/<name> paths needed no new branch: table-driven
-    registration means they miss ROUTES and already receive the 404 do_POST
-    emits. No 400 was added — 404 is correct and already prevents forwarding
-    an unrecognised suffix to the box.
-  - The relayed error body does not pass through ManagedStream. The HTTPError
-    branch returns err.read() bytes directly and never constructs a
-    ManagedStream, so a relayed box error is not tag-sniffed by StreamMonitor.
-    Successful streaming responses are unaffected and remain tag-sniffed.
-  - Left the /v1/chat/completions registration untouched; it is not part of the
-    mode table.
-
-[x] <show path="content/clank-server.py"/>: support bytes bodies in the writer,
-    and reject malformed JSON before routing
-  - _write's final else branch calls body.encode("utf-8"). HTTPError.read()
-    returns bytes, which has no .encode, so relaying a box error would crash in
-    the writer and reproduce the dropped connection this change exists to fix.
-    A bytes branch was added before the str branch, sending Content-Length off
-    the length of the bytes already in hand.
-  - do_POST's json.loads(raw) was unguarded, so a malformed body raised. It now
-    catches json.JSONDecodeError and returns 400 with a stated reason. Routing
-    precedes the parse, so this applies to registered POST routes only: an
-    unrecognised path still 404s without parsing its body, unchanged.
-
-[x] <show path="content/web-ui/frontend/api-client.js"/>: rename the llama path,
-    add basalt, validate the mode, and stop pinning the model
-  - In the mode map, the llama_cpp key is renamed to llama and a basalt key
-    added. Both were live defects: paths.llama_cpp resolved to a path the box
-    404s, and paths.basalt resolved to undefined, so fetch(undefined) POSTed to
-    the current page URL and switchMode('basalt') failed with a 404 labelled
-    'mode' rather than doing anything. The map is now the module-level
-    MODE_PATHS.
-  - switchMode validates its argument against the map and throws with a stated
-    reason for anything not present, including undefined.
-  - The model field was removed from the streamChatCompletion body entirely.
-    The box sets it to "default" when omitted, null or empty, so the literal
-    was redundant. It was not replaced with another literal.
-  - The commented model alternatives (qwen-47k, CyberTiel-4) were deleted. They
-    were the only in-repo record of which models exist, and leaving them
-    invited restoring the pinning this change removes.
-  - return_progress: true was left in place. The spec does not declare this
-    field; what covers it is the guarantee that undeclared fields are forwarded
-    and that consumers tolerate unknown delta fields. Engines may ignore it, so
-    onPrefill may simply never fire. Accepted, not a defect.
-
-[x] <show path="content/web-ui/frontend/sidepanel-left.js"/>: add the basalt
-    button, and align the llama mode name
-  - Added a basalt button carrying data-mode="basalt", matching the structure
-    and class pattern of the existing three.
-  - Changed the llama button's data-mode from "llama_cpp" to "llama", so the
-    attribute agrees with the map key in api-client.js.
-  - Added a basalt key to #statusLabels. It already keyed on "llama" while the
-    button attribute read "llama_cpp"; that lookup succeeded only because it is
-    indexed by response.mode from the box rather than by the button's
-    data-mode. After this change both agree.
-
-closing notes:
-  Review corrections recorded above: the original preamble claimed the relayed
-  error body was tag-sniffed by StreamMonitor, and that malformed JSON raised
-  before the route table was consulted. Both were wrong; the controller entry
-  and the do_POST entry now state what the code does.
-
-  The rename is claimed complete across the codebase: the underscore form
-  existed only in the three files edited here. That claim rests on reading the
-  files this item names and was not confirmed by a tree-wide search at review
-  time. The hyphenated llama-cpp.service appearing in the spec's prose is the
-  box's systemd unit name, unrelated to clanker's identifier and untouched by
-  this change.
-
-  No test in the configured suite exercises any of the four edited files. The
-  run that accepted this item was green at 113 tests, but that green carries no
-  coverage for the mode table, the bytes branch, the JSON guard, or the
-  front-end map. Behaviour is unverified by test.
-
-  Three properties of the box contract are not fixable from this side, and are
-  recorded so they are not filed as defects later. A 200 on a mode switch
-  indicates only that the request was issued, not that the target service
-  started. No endpoint reports the current mode, so the UI status line can
-  reflect the requested mode and nothing more. A failure partway through a
-  completion stream reaches the client as a truncated stream rather than a 502,
-  and clanker's own envelope-halt is likewise indistinguishable from a clean
-  end; the client presents a partial generation as a finished answer. That last
-  one is out of scope for this item and has no backlog entry.
-
-  Not changed: clanker serves its own API at the same origin it proxies
-  /v1/chat/completions from, which the route table already disambiguates; and
-  /healthz on the box is not proxied, so clanker has no box-health affordance.
-
-D. Repository selection at boot — finalize (II.4)
-
-The cwd-free selection flow shipped: injected roots, a discovery endpoint, a
-Projects row in the kb bar, and repo_name scoping every request. What remains
-is fallout from that change.
-
-[x] content/backend/adapters/disk_adapter.py: adapter consumes injected roots
-      - LinuxDiskAdapter takes asset_root and projects_root as constructor
-        arguments; no module constant is consulted to locate either tree
-      - get_project_directories() enumerates directories beneath projects_root,
-        returning [] when the root is absent
-      - get_project_root(repo_name) validates membership against that same
-        enumeration, so the accepted set cannot drift from what the UI offers
-
-[x] content/backend/controller.py: /api/boot exposes discovery
-      - GET /api/boot delegates to ingestion.get_projects_boot_map()
-      - /api/render-prompt, /api/ingest and /api/clankerize accept repo_name
-
-[x] content/web-ui/frontend/keyboard-bar.js: Projects row drives selection
-      - #onProjectKey sets previewRepo and nulls previewDomain, previewPrompt
-        and previewRendered
-      - Enter commits preview to selected*; getSelected() yields repo_name
-
-[x] content/clank-server.py: no scanning before bind
-      - main() resolves roots, asserts topology and bind host, then constructs
-        the adapter; no repository traversal precedes serve_forever
-
-[x] content/backend/executor/executor_service.py: refuse Create when no repo is
-    selected
-      - _prefix_path built "<PROJECTS>/None" when repo_name is falsy; Create is
-        exempt from the catalogue check and absence is its success condition, so
-        it reached write_file with parents=True and materialised a directory
-        literally named None beneath the projects root; that phantom then
-        appeared as a selectable project via get_project_directories()
-      - a falsy repo_name refuses Create outright — tokenized or not — with a
-        stated reason, mirroring the guard RunTests already carries
-      - refused in handle_path_tcs before _prefix_path is reached, so no path
-        construction runs without a repo
-      - refusals reach the model through CallResult.errors, which is an untyped
-        list: assistant_message_parser defines PathNotInMetaError and
-        WrongToolCallError as plain node-holding classes rather than exceptions,
-        and generate_harness_reply already carries a `case str()` arm, so a bare
-        string is sufficient
-      - scope is project-relative only. RepoContentResolver.meta_files and
-        user_selected_files are populated project-relative by
-        FilesetValidator2._resolve_fileset_paths against
-        get_dir_manifest(projects_base, None), so a tokenized path fails the
-        catalogue check and never reaches this guard
-
-[x] content/backend/asset_ingestion/ingestion_service.py: isolate boot per repo
-      - get_runtime_config is total — returns a BootResult for any repo, never
-        raises. get_projects_boot_map stays a plain loop and adds no exception
-        handling
-      - the leak was FileAccessError, not PermissionError: disk_adapter's
-        _read_path_as_string converts PermissionError and UnicodeDecodeError
-        into d.FileAccessError, while get_runtime_config caught d.NoSuchFile and
-        IsADirectoryError only. get_asset_pack and get_dir_manifest carried the
-        same gap, since both translate to FileAccessError and catch only
-        NoSuchFile
-      - a failing repo yields BootResult(type=TERMINATE) with a populated report;
-        the remaining repos still boot
-      - added d.UnreadableRepo as a Critical subclass for the unreadable-repo
-        case — ErrorCollector.accept dispatches on Critical/Soft, and neither
-        existing subclass, Malformed(name, path, details) nor Missing(name,
-        paths), described an unreadable repo. The frontend never renders
-        BootResult.report: keyboard-bar.js #onProjectKey reads only
-        shared_domains and pud_domains, so this is diagnostic-only, though it
-        does serialize through controller.boot()'s asdict()
-      - fixed the implicit None: the verdict branches covered has_crits(),
-        ALL_PRESENT and NONE_PRESENT, so MIXED without criticals fell through
-        and returned None, which the map stored and /api/boot served. Every
-        branch now returns a verdict
-      - pud_classifier.complain() hoisted out of the verdict branches to
-        unconditional: a critical raised under NONE_PRESENT would previously
-        have been dropped and the repo served as CLANKERIZE instead of TERMINATE
-      - FilesetValidator2 guards its packs through _usable_paths, which checks
-        the type rather than truthiness. See closing note 3 for what this does
-        and does not fix
-      - controller.boot() carried no try, unlike every sibling route: an
-        escaping exception dropped the connection rather than returning 500, and
-        clanker-app.js setup() therefore listed zero repos. It now returns 500
-        with a stated reason like its siblings
-      - initialize_workspace ends with `return self.get_runtime_config(...)` and
-        inherits the totality; a repo whose boot fails now yields TERMINATE
-        there rather than raising — intended, but it changes that endpoint
-
-[x] content/backend/core/engine_deps/result.py: reconcile ports with
-    implementations
-      - aligned the abcs to their implementing classes; added d.UnreadableRepo
-        and recorded on CallResult.errors that it carries complaint/node objects
-        or bare reason strings
-
-[x] path prefixing: remove dead branches, no shared helper
-      - every project path is f"{e.PathTokens.PROJECTS}/{repo_name}/{path}",
-        constructed at the call site; no helper is introduced
-      - render_pipeline/render_service.py _res_multi_doc: File.path is always
-        fully tokenized, because FilelistValidator2._resolve_and_collect_collisions
-        builds it as f"{pack.token}/{path_str}" and assigns it directly. Dropped
-        the concatenation fallback and kept the tokenized read
-      - executor/executor_service.py _get_config: only ever receives a
-        project-relative PudAssets path, so its tokenization check never fired;
-        replaced with plain concatenation
-      - executor/executor_service.py _prefix_path: model-authored node paths are
-        relative and need concatenation; the tokenization branch was reachable
-        only for a tokenized path the catalogue check already rejects
-      - render_service.py _res_repo_content reads meta_files and
-        user_selected_files as f"{projects_base}/{p}", which is correct — those
-        are project-relative
-
-closing notes:
-  1. No test covers this item. The run that accepted it was green at 113 tests,
-     the same count that accepted item C. Nothing exercises the Create guard,
-     boot totality under an unreadable repo, the type-based pack guard, or the
-     prefixing simplifications. executor_service_tests.py has no no-repo case;
-     render_service_tests.py has no _res_multi_doc case.
-
-  2. The classify-to-None invariant is load-bearing and undocumented in code.
-     ItemClassifier.classify returns None for any Complaint and an instance only
-     for an e.RepoItem, so the values reaching Assembler — and therefore
-     FilelistValidator2 and FilesetValidator2 — are an AssetPack or None. Never
-     d.Missing, d.UnreadableRepo or d.None-asset. Both validators' early returns
-     are correct against that falsy set. If classify's contract ever changes to
-     pass complaints through, FilelistValidator2._resolve_and_collect_collisions
-     resumes assuming pack.token and pack.paths, and get_runtime_config raises
-     again from inside assemble() — one frame deeper than the readers hardened
-     here. Totality now rests on assemble() not raising, which is the single
-     unguarded collaborator in the sequence.
-
-  3. The FilesetValidator2 bullet is a hardening, not a fixed crash, and the
-     rationale originally recorded for it was wrong. It claimed a failed
-     get_asset_pack returns d.Missing, which is truthy, so `any(p for p in None)`
-     would raise. Note 2 disproves that: classify() maps Missing to None, so the
-     original `if self.pud_content_assets:` guard already caught every failure.
-     _usable_paths adds a type check that does not depend on classify's contract
-     holding; keep it, but it fixes no reachable defect.
-
-  4. Related to note 2, and the reason item E's prefixing claim survives:
-     FilelistValidator2's early return skips the whole resolution pass, so
-     e.File entities keep path="" rather than a tokenized path. That is harmless
-     today because a failed pack is Critical, ec.has_crits() returns TERMINATE,
-     and nothing renders. Item D's "File.path is always fully tokenized"
-     therefore holds only for repos that boot.
-
-  5. get_project_directories() lists hidden directories. Any dot-directory
-     beneath the projects root — .vscode, .idea, a stray .clanker — enumerates
-     as a selectable Projects row, and get_project_root() accepts it. The
-     guarantee that the accepted set cannot drift from what the UI offers
-     still holds, since both derive from the same enumeration; what that set
-     contains is a separate question. With compose mounting ../:/repos the
-     projects root is an operator tree, where dot-directories are common. Not a
-     defect introduced here and outside this item's scope.
-
-  6. Update, Delete and Show with a falsy repo_name never reach the stated
-     reason: they hit the catalogue check first and receive PathNotInMetaError.
-     Create-only by design, not oversight — without a repo the catalogue is
-     empty, so those nodes are correctly refused.
-
-  7. executor._get_config catches d.NoSuchFile but not d.FileAccessError, so an
-     unreadable pud_config.yaml propagates out of execute to the controller's
-     500. The gap was scoped to ingestion deliberately; recorded for adjacency.
-
-E. Container-mountable app — finalize (II.7)
-
-Roots are injected at the entrypoint and the container refuses a topology it
-cannot serve.
-
-[x] content/clank-server.py: entrypoint owns root resolution
-      - _resolve_asset_root honours CLANKER_ASSET_ROOT, else falls back to
-        code_root.parent — deliberately not gated on the container flag, since
-        the image bakes the library and a container with no asset mount must
-        still boot
-      - _resolve_projects_root honours CLANKER_PROJECTS_ROOT, else falls back to
-        code_root.parent.parent; unset under CLANKER_CONTAINER_BUILD refuses
-        with a stated reason
-      - _assert_topology refuses projects_root == "/", a non-directory root, and
-        (container only) code_root nested under projects_root
-      - _assert_bind_host refuses a loopback bind host under the container flag,
-        gated so a checkout debug run still binds 127.0.0.1
-      - _asset_canary_path derives the canary from ClankerAssets.Configs.sys_cfg
-        rather than restating an asset path
-      - main() runs both assertions before the server is constructed
-
-[x] content/Dockerfile: build-time flag
-      - CLANKER_CONTAINER_BUILD=1 baked via ENV; PYTHONPATH and WORKDIR set so
-        the baked tree is importable
-
-[x] content/test/server/boot_topology_tests.py: behavioural coverage
-      - execs the hyphenated server source in a throwaway namespace and holds an
-        os.environ patch across both the exec and the call-time reads
-      - covers root resolution, topology refusals, bind-host recognition, and
-        that refusals escape the except Exception wrapper as SystemExit with a
-        string code rather than a traceback and exit 1
-
-[x] compose.yaml: two mounts, projects root published to the host
-      - confirmed intentional; the relative mount location is not a defect
-
-closing notes:
-  Unlike item D, this one carries test coverage: boot_topology_tests.py drives
-  the real module's own functions rather than reimplementing the rules, and
-  pins the SystemExit escape that item A depends on.
-
-  Item A's bind-host refusal belongs to this item's assertion sequence, not to
-  item D's boot map. It is recorded above as its own implemented item; the two
-  share the _assert_* prefix and the same gating idiom.
