@@ -50,12 +50,16 @@ class _Handler(SimpleHTTPRequestHandler):
             return
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length) if length else None
-        body = json.loads(raw) if raw is not None else None
-        if body is None:
+        if raw is None:
             # No body was sent – pass None so proxy_gpu can forward bodyless
-            status, ctype, resp = entry(self.controller, None)
+            body = None
         else:
-            status, ctype, resp = entry(self.controller, body)
+            try:
+                body = json.loads(raw)
+            except json.JSONDecodeError as ex:
+                self._write(400, "text/plain", f"Malformed JSON body: {ex}")
+                return
+        status, ctype, resp = entry(self.controller, body)
         self._write(status, ctype, resp)
 
 
@@ -75,6 +79,14 @@ class _Handler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(encoded)))
             self.end_headers()
             self.wfile.write(encoded)
+        elif isinstance(body, bytes):
+            # A relayed box error arrives already encoded from HTTPError.read().
+            # bytes has no .encode, so the str branch below would crash here.
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             encoded = body.encode("utf-8")
             self.send_response(status)

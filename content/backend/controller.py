@@ -1,4 +1,5 @@
 import json
+import urllib.error
 import urllib.request
 from dataclasses import asdict
 from typing import Any, Callable
@@ -7,6 +8,45 @@ from backend.core import engine_deps as d
 from backend.asset_ingestion.stream_monitor import StreamMonitor
 
 ROUTES: dict[tuple[str, str], Callable] = {}
+
+# Every mode path the GPU Box spec declares. Adding a mode is a single edit
+# here; registration below fans this out over proxy_gpu.
+MODES: tuple[str, ...] = (
+    "/api/mode/desktop",
+    "/api/mode/llama",
+    "/api/mode/strata",
+    "/api/mode/basalt",
+)
+
+# Markers that turn a URLError into "clanker is pointed at something that
+# cannot answer as itself" — a TLS handshake against the Tailscale name, or a
+# name the resolver could not resolve. Both raise URLError, so the distinction
+# is drawn from the message text rather than the exception type.
+_BOX_MISCONFIG_MARKERS = (
+    "certificate",
+    "ssl",
+    "hostname",
+    "nodename nor servname",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "getaddrinfo",
+)
+
+
+def _classify_box_failure(reason: str) -> str:
+    """Stated reason for a 502, separating misconfiguration from outage."""
+    lowered = reason.lower()
+    if any(marker in lowered for marker in _BOX_MISCONFIG_MARKERS):
+        return (
+            "GPU Box misconfiguration: the TLS handshake or hostname lookup "
+            f"failed before any response was received ({reason}). Check the "
+            "MagicDNS name, the Tailscale state and CLANKER_GPU_BOX_URL."
+        )
+    return (
+        f"GPU Box unreachable: no response was received before the connection "
+        f"failed ({reason}). This is an outage on the box side, not a "
+        "misconfiguration."
+    )
 
 
 def GET(path: str):
@@ -38,6 +78,7 @@ class ManagedStream:
         chunk = self.response.read(size)
         if not chunk:
             self._cut_off = True
+            self.response.close()
             return b""
             
         if self.monitor.process_chunk(chunk):
@@ -58,7 +99,12 @@ class ClankController:
 
     @GET("/api/boot")
     def boot(self, params: dict) -> tuple[int, str, str | dict]:
-        result = self.ingestion.get_projects_boot_map()
+        # Wrapped like every sibling route: an escaping exception would drop the
+        # connection, and setup() would then list zero repos rather than show a reason.
+        try:
+            result = self.ingestion.get_projects_boot_map()
+        except Exception as ex:
+            return (500, "text/plain", f"Boot failed: {ex}")
         return (200, "application/json", {dirname: asdict(boot_res) for dirname, boot_res in result.items()})
 
     @POST("/api/clankerize")
@@ -105,9 +151,6 @@ class ClankController:
         })
 
     @POST("/v1/chat/completions")
-    @POST("/api/mode/desktop")
-    @POST("/api/mode/llama_cpp")
-    @POST("/api/mode/strata")
     def proxy_gpu(self, body: dict | None, path: str) -> tuple[int, str, Any]:
         req_headers: dict[str, str] = {}
         data = None
@@ -121,9 +164,36 @@ class ClankController:
             headers=req_headers,
             method="POST",
         )
-        resp = urllib.request.urlopen(req)
-        
+
+        try:
+            resp = urllib.request.urlopen(req)
+        except urllib.error.HTTPError as err:
+            # The box answered. Relay its status and body verbatim rather than
+            # letting the failure present as a dropped connection. err.read()
+            # is bytes; the writer's bytes branch carries the length.
+            return (
+                err.code,
+                err.headers.get("Content-Type", "application/json"),
+                err.read(),
+            )
+        except urllib.error.URLError as err:
+            reason = getattr(err.reason, "strerror", None) or str(err.reason)
+            return (502, "text/plain", _classify_box_failure(reason))
+        except TimeoutError as err:
+            return (
+                502,
+                "text/plain",
+                _classify_box_failure(f"timed out waiting for the box: {err}"),
+            )
+
         monitor = StreamMonitor()
         managed_stream = ManagedStream(resp, monitor)
         
         return (resp.status, resp.headers.get("Content-Type", "text/plain"), managed_stream)
+
+
+# One registration per declared mode, so a new mode is added to MODES alone.
+# Unknown /api/mode/<name> paths are not registered here and therefore miss
+# ROUTES, where do_POST already answers them with 404.
+for _mode_path in MODES:
+    POST(_mode_path)(ClankController.proxy_gpu)

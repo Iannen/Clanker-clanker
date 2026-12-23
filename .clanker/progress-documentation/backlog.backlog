@@ -7,7 +7,7 @@ I. Scratchpad
   - 'append to' tool: makes migrations much easier on the reviewer
   - show doc / doc_section tool
   - grep tool 
-  - git tool
+  - git tool 
   - implement tool & review tools: lets planner engage the other flows on my behalf
 
 - apply command that on merge to main can update to run main
@@ -23,6 +23,14 @@ I. Scratchpad
 - manual mode ~32k browser/UI input ceiling
   - add char counts to `<file_meta>` and guide `<show>` batching under a safe budget below 32k, with harness validation/partial handoff in manual mode (deliver what fits, report deferred items for next turn)
   - hard ceiling remains any single file exceeding the per-turn handoff limit (needs chunked/partial reads or file splitting)
+
+- move the four unused ui/btn layouts (ui.layout, btn_active, btn_hl, btn_inactive) to the old system archive, and remove their references (ClankerAssets.layouts enum members in entities.py) from the new codebase.
+
+- section II format allows super dense items, which is useful for compressing a whole design into a few lines but makes an item hard to scan.
+
+- section III members can carry a full reference implementation and unambiguous 'do this' instructions, so they read as execution-ready specs rather than design notes.
+
+- container needs the git binary for git related toolcalls
 
 # low value
 
@@ -67,16 +75,9 @@ II. Blueprints
 - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
 - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 
-3. Frontend test coverage via headless browser
-- why: the configured test command exercises only the Python backend; frontend components (rendering, state, interaction) are untested, so UI regressions go undetected until manual observation
-- done when: running the configured test command exercises frontend behavior and surfaces failures in test output; the mechanism is self-contained (headless browser run, no manual steps)
-- scope: in: test command configuration, headless browser harness (Playwright) integrated into the existing test tool, component-level test coverage; out: visual regression, screenshot comparison, performance metrics
-
-4. Repository selection at boot — drop the cwd concept
-- why: the server currently operates on the working directory of the process, requiring the operator to start it from the correct repo directory; this is opaque, error-prone, and makes multi-repo workflows impossible without restarting the server
-- done when: the server starts without scanning anything; a dedicated endpoint discovers repos by scanning the server's parent directory and returns a list of options; the frontend kb bar offers repo selection (clearing domain/prompt selection on change); the selected repo is tracked as frontend state and used to scope all subsequent operations
-- scope: in: repo discovery endpoint (defaulting to parent dir), frontend selection flow in kb bar, backend request scoping to the selected repo; out: repo management (creating/deleting repos), system config overrides for discovery paths
-- open: persistence of selection state (repo, domain, prompt) across page refreshes — user config or frontend storage?
+3. Testing: make regressions surface before manual observation.
+  - backend unit tests
+  - frontend e2e via Playwright against a real backend with a mocked provider
 
 5. Implement the six-tier context compaction strategy
 - why: as agent sessions grow long, raw conversation history exceeds context windows. Standard truncation loses critical macro goals or active working set state. A deterministic, tiered memory architecture is required to maintain functional context across multi-turn sessions without blowing up token limits.
@@ -104,87 +105,160 @@ II. Blueprints
 - where: backend utils module; consumed by asset_ingestion (boot/config assembly via ItemClassifier) and executor (tool-call triage via handle_path_tcs + doc-edit loop)
 - done when: a single Classifier utility exists in a shared location; both ingestion's boot-time partitioning and executor's tool-call triage route through it; ItemClassifier is removed or reduced to a thin wrapper; adding a new tool type requires registering a rule rather than adding a match branch in executor_service
 - open: rule-matching strategy — functional (per-item callable decides bucket) vs predicate-pipeline (ordered rules, first-match-wins); functional handles the executor's stateful checks (file existence, catalogue membership, read ledger) more naturally; pipeline is more declarative and inspectable; this choice determines whether both flows can share one interface or need two
-
-7. Container-mountable app: roots injected at the entrypoint
-- why: Stable version of clanker, separate from rolling development version.
-- where: entrypoint (composition root); disk adapter (consumes roots, owns the sub-path constants); entities (path token); clank-server.py module constants
-- approach:
-  - entrypoint supplies both roots to the adapter on construction; adapter stops deriving them
-  - image bakes a flag env at build time; entrypoint reads it to decide whether the projects root var is mandatory (abort with a stated message if unset) or fall back to repo navigation for the from-a-checkout case; the asset root falls back to navigation deliberately, since the image bakes the library and a container with no asset mount must still boot
-  - assert topology at startup before the server binds: projects root must not be / nor an ancestor of the code root, so a wrong-but-plausible value fails loudly instead of listing the filesystem
-  - fold the module-level constants (gpu box url, port, bind host) into the same env pass; in the container a loopback bind host is refused, since binding 127.0.0.1 inside the network namespace yields a healthy process nothing can reach
-  - app root stays derived from the code file; the runtime comparison in initialize_workspace is now redundant with the boot assertion, which is what enforces disjointness — the runtime check stays as a cheap guard against a misconfigured env pair, not a live guarantee
-  - the asset pack manifest roots and the clanker-shared-assets include in shared_cfg.yaml both speak paths relative to their base, so both shift with the rebase
-- done when: the server starts in a container with the two directories mounted, and only those trees reachable through path tokens; with the flag set and the projects root absent it refuses to serve with a stated reason rather than booting; in the container a loopback bind host refuses for the same reason; launching from a checkout with no env set still works by navigation
 III. Slated for implementation
+A. Relocate executor tests into their own package
+
+  Corrects the one misfiled test module under content/test. Nothing else moves:
+  adapter/, render/, server/, and root-level file_validation_tests.py each test
+  what their location claims, including ingestion/stream_monitor_tests.py, which
+  imports backend.asset_ingestion.stream_monitor and therefore belongs under
+  ingestion.
+
+  context:
+    - <show path="content/test/stubs.py"/>
+    - <show path="content/test/file_validation_tests.py"/>
+    - <show path="content/test/ingestion/executor_service_tests.py"/>
+
+  changes:
+    [ ] content/test/executor/__init__.py: new, empty
+        - every sibling test package carries one and all are zero bytes
+
+    [ ] content/test/executor/executor_service_tests.py: moved verbatim from
+        content/test/ingestion/executor_service_tests.py
+        - no content change of any kind; this is a pure move
+        - imports stay bare (from stubs import StubDiskPort): discovery is
+          `unittest discover -s content/test -t content/test` with
+          PYTHONPATH=content, making content/test the top-level directory, and a
+          package-qualified form risks colliding with the stdlib `test` package
+        - the module's own helper constructs
+          ExecutorServiceImpl(files=..., cfg_ingestor=...) — leave it exactly so;
+          do not pre-empt item B's wiring here
+
+    [ ] content/test/ingestion/executor_service_tests.py: removed
+
+  notes:
+    - discovery recurses from -s, so the new subpackage is picked up with no
+      configuration change
+    - TestCodebaseTestParity in file_validation_tests.py matches by module stem
+      across a recursive rglob and is @unittest.skip'd, so it constrains neither
+      the move nor the new path
+    - naming drift between test files and source modules is a separate,
+      deliberately unpursued question; do not rename anything in this item
+
+
+B. Read-side git port and CLI implementation
+
+  Establishes the git read surface as a port plus a working implementation,
+  reachable only from tests. Deliberately ships no parser node, no executor
+  dispatch, and no reply formatting — nothing in /api/ingest can reach this code.
+  Correctness is proven by tests against real repositories, not by a live path.
+
+  context:
+    - <show path="content/backend/core/engine_deps/ports.py"/>
+    - <show path="content/backend/core/engine_deps/__init__.py"/>
+    - <show path="content/backend/adapters/disk_adapter.py"/>
+    - <show path="content/backend/executor/executor_service.py"/>
+    - <show path="git_cmds.py"/>
+
+  changes:
+    [ ] content/backend/core/engine_deps/git_ports.py: new file holding the
+        read-side git vocabulary, moved out of the repository-root git_cmds.py
+        - import only from backend.stdlib, and import no backend package;
+          engine_deps is a subpackage of core, so importing upward invites a cycle
+        - mirror ports.py style exactly: exceptions declared inline as
+          one-liners, raises recorded in trailing comments on each method
+        - GitOpsError(message, *, hint=None) moved here unchanged
+        - RepoStatus, DiffReport, PreflightReport moved here unchanged
+        - GitOpsReadContract renamed GitReadPort, matching the existing
+          DiskPort / ConfigParserPort naming
+        - PreflightReport gains `hint: str | None = None` as its last field
+          - without it, an approximated or declined preflight is indistinguishable
+            from a genuinely clean one, and empty lists read as 'safe to apply'
+        - NOT moved: ConflictError, RepoBusyError, OpResult, GitOpsWriteContract.
+          They belong to the write side, which is not in scope. Note that
+          RepoBusyError is load-bearing even for reads because
+          ThreadingHTTPServer serves concurrent requests and two git invocations
+          on one repo can collide on index.lock; that handling belongs to C.
+
+    [ ] content/backend/core/engine_deps/__init__.py: add `from .git_ports import *`
+        - no __all__ exists anywhere in the package, so names auto-export
+        - keep the existing wildcard-import shape; do not introduce __all__ here
+
+    [ ] content/backend/executor/git_ops.py: GitCliReader, implementing GitReadPort
+        - constructed per operation from an already-validated repo Path; the
+          caller is responsible for that validation, not the reader
+        - every git invocation is an argv list with shell=False, cwd pinned to the
+          repo root, and a bounded timeout
+        - explicitly do NOT follow the shell=True precedent RunTests sets. That
+          command is config-supplied; git refs will be model-supplied once a tool
+          call exists, and a shell would make that a command-injection path
+        - validate every ref against ^[A-Za-z0-9._/-]+$ and reject any that begins
+          with '-', before any subprocess call
+        - additionally resolve refs to SHAs via rev-parse --verify so downstream
+          arguments are hex and cannot be reinterpreted as options
+        - empty-repo degradation is required, not optional: initialize_workspace
+          only creates directories and copies templates, it never commits, so on
+          a freshly clankerized repo every rev-parse and symbolic-ref fails
+          - status() must return a coherent RepoStatus with None branch/sha fields
+            and zero counts rather than raising
+          - still populate untracked_files, since a clankerized repo is entirely
+            untracked templates and that is the most useful thing status can say
+        - distinguish detached HEAD from no-commits internally even though
+          RepoStatus.current_branch is None in both cases; the two have different
+          causes and the code should not conflate them in comments or logs
+        - parse porcelain with -z so non-ASCII and control-character filenames are
+          not quoted into changed_files / untracked_files
+        - has_main / has_dev consult local branches only; remote-tracking refs are
+          out of scope and the field names do not distinguish them anyway
+        - in_progress_op derived by inspecting the git directory for MERGE_HEAD,
+          REBASE_HEAD, rebase-merge/, rebase-apply/, CHERRY_PICK_HEAD, BISECT_LOG
+          - the git directory may be a file rather than a directory in worktrees
+            and submodules; resolve via rev-parse --git-dir rather than assuming
+            <repo>/.git
+        - can_merge: compute overlapping_files as the intersection of both sides'
+          changes since merge-base; populate conflicting_files only when
+          merge-tree --write-tree is available and report conflicts from it. Where
+          it is unavailable, leave conflicting_files empty and set hint to say the
+          overlap was computed but conflicts were not simulated
+        - can_rebase: decline. Return can_apply=True with both file lists empty and
+          a hint stating that rebase conflict prediction was not attempted
+          - merge-tree simulates a merge; rebase replays commits individually, so
+            a merge can be clean while its rebase conflicts and vice versa.
+            Returning merge-derived answers here would mislead any future
+            confirmation gate that trusts them
+
+    [ ] content/Dockerfile: install the git binary
+        - FROM python:3.12-slim ships no git, and the only RUN instruction installs
+          ruamel.yaml, so every git invocation fails with FileNotFoundError inside
+          the image
+        - install via apt-get with --no-install-recommends; pin nothing yet, since
+          no version constraint is currently justified
+        - this is why B cannot ship without it: tests execute against the host
+          git, so a green suite does not demonstrate the container can run any of
+          it. The failure would surface only in the image, after the item looked
+          complete
+
+    [ ] content/test/executor/git_read_tests.py: tests for GitCliReader against
+        real repositories built with tempfile plus git init
+        - empty repo (init, no commit): status() returns a coherent all-empty
+          value; every other read method degrades rather than raising
+        - detached HEAD: current_branch is None
+        - dirty state, and untracked-only state
+        - ahead/behind counts against a real main/dev pair
+        - missing refs: has_main / has_dev False, counts zero
+        - non-ASCII filenames in porcelain output
+        - ref rejection: values failing the pattern, and values beginning with '-'
+        - a repo whose git directory is a file (worktree) does not crash
+          in_progress_op detection
+        - can_merge overlap on two divergent branches, and the hint set when
+          merge-tree is unavailable
+        - can_rebase returns the declining hint
+
+  open:
+    - no git version is installed or pinned, so merge-tree --write-tree (git
+      >= 2.38) availability is unknown; can_merge's unavailable branch may be the
+      only one ever exercised
+    - the read-side implementation has no production caller until a tool call
+      exists; parser nodes, executor dispatch, harness-reply formatting, and the
+      plan-mode Tools: entry documenting the tags are a separate item
 IIII. Implemented
-A. Refuse a loopback bind host inside the container (II.7)
-
-Inside the container a service bound to loopback is healthy-looking and
-unreachable: the published port forwards into a network namespace that has
-nothing listening outside itself. The operator saw a running container and no
-response.
-
-[x] <show path="content/clank-server.py"/>: container-aware bind-host assertion
-  - `_is_loopback_host` recognises "localhost" and any literal address in
-    127.0.0.0/8 via `ipaddress`. IPv6 loopback is deliberately excluded —
-    nothing here binds v6 and compose publishes v4 only — and the docstring
-    records the omission so it cannot drift unnoticed.
-  - `_assert_bind_host` raises SystemExit when CONTAINER_BUILD is set, naming
-    the variable, the offending value, and the fix, opening "Refusing to serve:"
-    to match its siblings in _assert_topology. It returns early when
-    CONTAINER_BUILD is unset, so the IDE/checkout loopback default stands.
-  - Called from main() after _assert_topology and before the adapters or
-    ClankServer are built, so a bad pair fails before anything is bound.
-  - BIND_HOST's import-time read and its frozen default argument on
-    ClankServer.__init__ are untouched; main() fails first regardless.
-
-closing notes:
-  SystemExit derives from BaseException, so the `except Exception` wrapper
-  around main() does not swallow it — the message prints as written and the
-  process exits non-zero. boot_topology_tests pins both the recognition rule
-  and that escape.
-
-  Compose's 0.0.0.0 passes. A bare `docker run` with no env is still refused
-  first by the projects-root assertion; this is a second gate on that path, not
-  a new refusal for a configuration that previously served.
-
-  Out of scope, deliberately: CLANKER_CONTAINER_BUILD matches only the literal
-  "1" and CLANKER_PORT is parsed with a bare int(). Both already refuse; neither
-  yields a silently broken system.
-
-B. Copy the save script to the repository root as git_cmds.py
-
-The root `test/` harness targets `content/a__old_tui`, a directory that no
-longer exists. `test/save.py`, a git operator CLI, is the only live file there,
-invoked by hand; the configured test command discovers only `content/test`.
-
-[x] <show path="git_cmds.py"/>: verbatim copy of test/save.py at the repository
-  - No line adjusted. REPO_ROOT derives from Path.cwd(), nothing is relative to
-    the script's own location, and the filename is referenced nowhere.
-  - Imports are stdlib plus ruamel.yaml; it runs on the host, never in the
-    container.
-  - test/save.py left in place and unmodified; nothing else under test/ touched.
-  - print_help unchanged, including the stale "Usage: git-ops <command>" string.
-
-[x] <show path=".clanker/pud_config.yaml"/>: list git_cmds.py in the includes of
-    both pud_filesets
-  - Not directed by the item, but required for the script to appear in the
-    repository catalogue at all: repo-content renders only named includes, so an
-    unlisted root file is invisible to the prompts that ship it. web_clank
-    already lists compose.yaml, so a root operator script there sets precedent.
-
-closing notes:
-  Root rather than `content/` deliberately: `content` is both the Docker build
-  context and a member of the `web_clank` fileset, so a copy there would be
-  copied into the image where the script never runs.
-
-  The copy rather than move cost is accepted: two copies will drift, and
-  whichever is invoked becomes correct while the other survives as an
-  authoritative-looking duplicate under a different filename. Because
-  `oldtest` includes both git_cmds.py and all of `test/`, the pair is now
-  visible side by side in that domain's catalogue. Removing test/save.py later
-  is a one-line follow-up.
-
-  `test_command` and `apply_command` are untouched; wiring apply to something
-  real is a separate item.

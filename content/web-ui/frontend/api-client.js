@@ -1,5 +1,15 @@
 const FAILURE_SNIPPET_LIMIT = 160;
 
+// Every mode path the GPU Box spec declares. switchMode validates against this
+// map, so an unrecognised mode fails here rather than POSTing to undefined —
+// which would resolve to the current page URL.
+const MODE_PATHS = {
+    desktop: '/api/mode/desktop',
+    llama: '/api/mode/llama',
+    strata: '/api/mode/strata',
+    basalt: '/api/mode/basalt'
+};
+
 export class ApiClient {
     async #post(endpoint, options = {}, origin) {
         const response = await fetch(endpoint, {
@@ -71,26 +81,27 @@ export class ApiClient {
     }
 
     async switchMode(mode) {
-        const paths = {
-            desktop: '/api/mode/desktop',
-            llama_cpp: '/api/mode/llama_cpp',
-            strata: '/api/mode/strata'
-        };
-        return this.#post(paths[mode], {}, 'mode');
+        const path = MODE_PATHS[mode];
+        if (!path) {
+            throw new Error(`mode: unknown mode '${mode}'`);
+        }
+        return this.#post(path, {}, 'mode');
     }
 
     async streamChatCompletion({ messages, max_tokens, onContent, onReasoning, onPrefill, onPerformanceTimings } = {}) {
+        // No model field is sent: the box resolves an omitted model to
+        // "default". Pinning one here would override that for every caller.
         const response = await fetch('/v1/chat/completions', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({
-                //model: 'qwen-47k',
-                model: 'default',
-                //model: 'CyberTiel-4',
                 messages,
                 stream: true,
+                // Not declared by the spec, but undeclared fields are forwarded
+                // and consumers tolerate unknown delta fields. Engines may
+                // ignore it, so onPrefill may simply never fire.
                 return_progress: true,
                 ...(max_tokens !== undefined ? { max_tokens: max_tokens } : {})
             })
