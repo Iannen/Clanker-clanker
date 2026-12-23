@@ -1,0 +1,12 @@
+ParseResult([
+    "rules:",
+    "1. Use the git calls (all self-closing) to read repository state; none of them modify anything.",
+    "2. A ref must name a commit. Rev-syntax such as HEAD~1 or HEAD^ is rejected, as is anything beginning with '-'.",
+    ToolCalls([
+        GitStatus(),
+        GitBranches(prefix=""),
+        GitDiff(base="main", target="dev", patch="false"),
+        GitCanMerge(child="dev", parent="main"),
+        GitCanRebase(child="dev", parent="main"),
+    ], num_calls="5"),
+])

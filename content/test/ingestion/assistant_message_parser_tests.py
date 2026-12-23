@@ -4,6 +4,12 @@ from backend.asset_ingestion.assistant_message_parser import (
     Create,
     Delete,
     DocEdit,
+    GitBranches,
+    GitCanMerge,
+    GitCanRebase,
+    GitDiff,
+    GitReadNode,
+    GitStatus,
     ParseResult,
     SectionEdit,
     Show,
@@ -37,6 +43,15 @@ class TestReassembleFidelity(unittest.TestCase):
         ([_envelope(Show(path="readme.md"), DocEdit(["edit body"], doc_name="spec"))], 1),
         ([_envelope(SectionEdit(["edit body"], doc_name="spec", section_header="header"))], 1),
         ([_envelope(Create([], path="empty.txt"))], 1),
+        (["read ", _envelope(GitStatus()), " read"], 1),
+        ([_envelope(
+            GitStatus(),
+            GitBranches(prefix=""),
+            GitDiff(base="main", target="dev", patch="false"),
+            GitCanMerge(child="dev", parent="main"),
+            GitCanRebase(child="dev", parent="main"),
+        )], 1),
+        ([_envelope(GitDiff(base="main", target="feature/x", patch="true")), " prose"], 1),
     ]
 
     def test_round_trip_preserves_input(self):
@@ -84,6 +99,120 @@ class TestReassembleFidelity(unittest.TestCase):
                 self.assertEqual(tree.reassemble(), raw)
                 self.assertEqual(len(tree.get(ToolCalls)), 1)
                 self.assertEqual(len(tree.get(Show)), count)
+
+
+class TestGitReadTags(unittest.TestCase):
+    """Parse and round-trip coverage for the read-side tags.
+
+    The reader itself is exercised against real repositories in
+    content/test/executor/git_read_tests.py; nothing here runs git.
+
+    Every tag is parsed inside an envelope, because the root parser is root=True
+    with transitions=[ToolCalls] and so only tries a transition from inside a
+    tool_calls envelope. A bare tag at the top level matches nothing and never did;
+    that is asserted explicitly below rather than left to pass by accident.
+    """
+
+    def test_tag_names(self):
+        self.assertEqual(GitStatus.TAG, "git_status")
+        self.assertEqual(GitBranches.TAG, "git_branches")
+        self.assertEqual(GitDiff.TAG, "git_diff")
+        self.assertEqual(GitCanMerge.TAG, "git_can_merge")
+        self.assertEqual(GitCanRebase.TAG, "git_can_rebase")
+
+    def test_git_read_node_is_not_itself_a_tag(self):
+        # GitReadNode exists to share the result surface. If it acquired tag
+        # attributes it would be matched in its own right and every read node
+        # would be found twice.
+        self.assertIsNone(GitReadNode.TAG)
+        self.assertIsNone(GitReadNode.OPEN)
+        self.assertIsNone(GitReadNode.CLOSE)
+        self.assertIsNone(GitReadNode.SELF_CLOSING)
+
+    def test_every_git_tag_subclasses_the_shared_surface(self):
+        for cls in (GitStatus, GitBranches, GitDiff, GitCanMerge, GitCanRebase):
+            with self.subTest(cls=cls.__name__):
+                self.assertTrue(issubclass(cls, GitReadNode))
+                self.assertIn(cls, ToolCalls.transitions)
+
+    def test_self_closing_nodes_round_trip_standalone_and_in_an_envelope(self):
+        nodes = [
+            GitStatus(),
+            GitBranches(prefix="feature/"),
+            GitDiff(base="main", target="dev", patch="false"),
+            GitCanMerge(child="dev", parent="main"),
+            GitCanRebase(child="dev", parent="main"),
+        ]
+        for node in nodes:
+            raw = node.reassemble()
+            with self.subTest(tag=type(node).__name__):
+                # A bare tag is not a call: no transition of the root parser matches
+                # it, so it survives only as text. Asserting this is the coverage —
+                # leaving it unasserted would mean asserting a shape nobody tests.
+                bare = ParseResult.from_text(raw)
+                self.assertEqual(bare.reassemble(), raw)
+                self.assertEqual(bare.get(GitReadNode), [])
+
+                wrapped_raw = _envelope("before ", node, " after")
+                wrapped = ParseResult.from_text(wrapped_raw)
+                self.assertEqual(wrapped.errs, [])
+                self.assertEqual(wrapped.reassemble(), wrapped_raw)
+
+                found = wrapped.get(GitReadNode)
+                self.assertEqual(len(found), 1)
+                self.assertIs(type(found[0]), type(node))
+
+    def test_slots_bind_in_declaration_order(self):
+        node = GitDiff(base="main", target="feature/x", patch="true")
+        self.assertEqual(node.reassemble(), '<git_diff base="main" target="feature/x" patch="true"/>')
+
+        tree = ParseResult.from_text(_envelope("prose ", node))
+        self.assertEqual(tree.errs, [])
+        got = tree.get(GitDiff)[0]
+        self.assertEqual((got.base, got.target, got.patch), ("main", "feature/x", "true"))
+
+    def test_empty_attribute_values_bind_rather_than_break_the_pattern(self):
+        # Optionality is a value convention: an empty prefix lists every branch,
+        # and an empty patch value is read as false. The non-greedy capture must
+        # still resolve against an empty attribute.
+        cases = [
+            (GitBranches(prefix=""), '<git_branches prefix=""/>', GitBranches, "prefix", ""),
+            (GitDiff(base="", target="", patch=""), '<git_diff base="" target="" patch=""/>',
+             GitDiff, "patch", ""),
+        ]
+        for node, raw, cls, attr, expected in cases:
+            with self.subTest(raw=raw):
+                # The node's own rendering is the literal string under test.
+                self.assertEqual(node.reassemble(), raw)
+
+                tree = ParseResult.from_text(_envelope("prose ", node, " prose"))
+                self.assertEqual(tree.errs, [])
+                found = tree.get(cls)
+                self.assertEqual(len(found), 1)
+                self.assertEqual(getattr(found[0], attr), expected)
+
+    def test_values_containing_a_slash_survive_capture(self):
+        node = GitDiff(base="main", target="feature/a-b_c", patch="false")
+
+        tree = ParseResult.from_text(_envelope("prose ", node, " prose"))
+        self.assertEqual(tree.errs, [])
+        self.assertEqual(tree.get(GitDiff)[0].target, "feature/a-b_c")
+
+    def test_unquoted_git_tag_is_not_mistaken_for_a_call(self):
+        raw = "prose about <git_status> and <show> without attributes"
+        tree = ParseResult.from_text(raw)
+        self.assertEqual(tree.reassemble(), raw)
+        self.assertEqual(tree.get(GitReadNode), [])
+        self.assertEqual(tree.get(Show), [])
+
+    def test_read_node_result_surface_starts_empty(self):
+        node = GitCanMerge(child="dev", parent="main")
+        self.assertFalse(node.executed)
+        self.assertIsNone(node.git_result)
+        self.assertIsNone(node.error)
+        self.assertIsNone(node.hint)
+        self.assertFalse(node.busy)
+        self.assertEqual(node.git_tool, "git_can_merge")
 
 
 class TestSlotAwareClosers(unittest.TestCase):
@@ -150,6 +279,12 @@ class TestInstantiation(unittest.TestCase):
     def test_conflicting_tag_attrs_and_slots_raise(self):
         with self.assertRaises(ValueError):
             Create(tag_attrs=("a.py",), path="b.py")
+
+    def test_git_node_rejects_unknown_slot(self):
+        # The read tags declare their slots through the same machinery as the
+        # write tags, so a misspelled slot is caught rather than silently dropped.
+        with self.assertRaises(TypeError):
+            GitCanMerge(child="dev", parents="main")
 
 
 class TestPersistenceCleaning(unittest.TestCase):

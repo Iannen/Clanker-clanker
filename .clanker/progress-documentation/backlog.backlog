@@ -106,159 +106,323 @@ II. Blueprints
 - done when: a single Classifier utility exists in a shared location; both ingestion's boot-time partitioning and executor's tool-call triage route through it; ItemClassifier is removed or reduced to a thin wrapper; adding a new tool type requires registering a rule rather than adding a match branch in executor_service
 - open: rule-matching strategy — functional (per-item callable decides bucket) vs predicate-pipeline (ordered rules, first-match-wins); functional handles the executor's stateful checks (file existence, catalogue membership, read ledger) more naturally; pipeline is more declarative and inspectable; this choice determines whether both flows can share one interface or need two
 III. Slated for implementation
-A. Relocate executor tests into their own package
+A. Carry-forwards from the read-side git work — open, not blocking
 
-  Corrects the one misfiled test module under content/test. Nothing else moves:
-  adapter/, render/, server/, and root-level file_validation_tests.py each test
-  what their location claims, including ingestion/stream_monitor_tests.py, which
-  imports backend.asset_ingestion.stream_monitor and therefore belongs under
-  ingestion.
+  Nothing in the read-side git item is left unclaimed. These two are recorded
+  because neither has a change box yet, and neither should be lost when this
+  section is emptied. Neither blocks anything above.
+
+  1. The container image installs git unpinned. merge-tree --write-tree needs
+     git >= 2.38, so it is unverified which branch of _merge_tree_supported runs
+     in the image, and the version-gated test runs against host git rather than
+     the image. Either pin a floor or accept that the hint path is what users
+     see, and record which.
+
+  2. The write-side move out of the repository-root git_cmds.py has no item
+     claiming it. The duplicate read-side definitions there stay until it lands
+     — recorded in the git_ports.py module docstring — and the concurrency story
+     depends on it. RepoBusyError subclasses the root GitOpsError, so re-pointing
+     it touches code the read-side item did not claim.
+
+  No change boxes: item 1 is a decision about the image, item 2 waits on a
+  write-side item that does not exist yet.
+
+B. Report the checked-out branch name on a repository with no commits
+
+  `git_status` renders a `branch:` line from RepoStatus.current_branch. On a
+  repository with no commits, status() takes an early return that hardcodes
+  current_branch=None and never calls _current_branch(), so the reply prints a
+  hedged placeholder ("(detached head, or no commits yet)") even though HEAD
+  does name a branch. `git symbolic-ref --quiet --short HEAD` reads the ref, not
+  the object database, and succeeds on an unborn HEAD: a freshly clankerized
+  repository reports its default branch. Unborn HEAD is not detached HEAD — the
+  first has a name, the second does not. The current code conflates them by
+  declining to ask.
 
   context:
-    - <show path="content/test/stubs.py"/>
-    - <show path="content/test/file_validation_tests.py"/>
-    - <show path="content/test/ingestion/executor_service_tests.py"/>
+    - <show path="content/test/executor/git_read_tests.py"/>
 
   changes:
-    [ ] content/test/executor/__init__.py: new, empty
-        - every sibling test package carries one and all are zero bytes
+    [ ] <show path="content/backend/executor/git_ops.py"/>: ask for the branch
+        name on the no-commits path instead of hardcoding None
+      - In status()'s `if not self._has_commits():` branch, replace
+        `current_branch=None` with `current_branch=self._current_branch()`.
+      - _current_branch() already coerces empty stdout to None, so a detached
+        or otherwise unnamable HEAD still yields None. Do not add a second
+        emptiness check.
+      - Update the comment above that return: it currently says the two causes
+        "are not conflated here", which stops being true once the name is read.
+        After the change the early return differs from the normal one only in
+        has_main / has_dev / the shas / the counts.
 
-    [ ] content/test/executor/executor_service_tests.py: moved verbatim from
-        content/test/ingestion/executor_service_tests.py
-        - no content change of any kind; this is a pure move
-        - imports stay bare (from stubs import StubDiskPort): discovery is
-          `unittest discover -s content/test -t content/test` with
-          PYTHONPATH=content, making content/test the top-level directory, and a
-          package-qualified form risks colliding with the stdlib `test` package
-        - the module's own helper constructs
-          ExecutorServiceImpl(files=..., cfg_ingestor=...) — leave it exactly so;
-          do not pre-empt item B's wiring here
+    [ ] <show path="content/backend/core/engine_deps/git_ports.py"/>: correct
+        the RepoStatus docstring
+      - It states current_branch is None "both when HEAD is detached and when
+        the repository has no commits at all". After the change, no commits
+        does yield a name; None means HEAD is detached or does not name a
+        symbolic ref.
+      - No field is added and no type changes, so the root copy of RepoStatus
+        in git_cmds.py is unaffected. Do not touch it.
 
-    [ ] content/test/ingestion/executor_service_tests.py: removed
+    [ ] <show path="content/backend/render_pipeline/render_service.py"/>:
+        narrow the branch fallback text in _format_git_status
+      - The `else` arm of the `branch:` f-string reads "(detached head, or no
+        commits yet)". Once the name is read on the no-commits path, None means
+        detached HEAD only, so the text should say that alone.
+      - Keep the truthiness test on current_branch; _current_branch()
+        normalizes empty to None, so truthiness and `is not None` are
+        equivalent here.
+      - Leave _format_git_branches' "(none) — no local branches match, or the
+        repository has no commits yet" alone. list_branches enumerates
+        refs/heads/, and an unborn branch has no ref, so that hedge stays
+        accurate.
 
-  notes:
-    - discovery recurses from -s, so the new subpackage is picked up with no
-      configuration change
-    - TestCodebaseTestParity in file_validation_tests.py matches by module stem
-      across a recursive rglob and is @unittest.skip'd, so it constrains neither
-      the move nor the new path
-    - naming drift between test files and source modules is a separate,
-      deliberately unpursued question; do not rename anything in this item
+    [ ] <show path="content/test/executor/git_read_tests.py"/>: update the
+        assertion that encodes the old behavior
+      - test_empty_repo_status_is_coherent asserts
+        assertIsNone(status.current_branch). RepoBuilder sets refs/heads/main
+        via symbolic-ref, so it must become
+        assertEqual(status.current_branch, "main").
+      - test_empty_repo_other_reads_degrade asserts list_branches() == ().
+        That stays correct — no commit means no ref under refs/heads/ — so
+        leave it.
+      - test_detached_head_reports_no_branch asserts None with commits present
+        and stays correct.
+      - Add one test: a repository with no commits and a non-default branch in
+        HEAD (git symbolic-ref HEAD refs/heads/dev) reports
+        current_branch == "dev" and has_main False.
 
+  done when: git_status against a clankerized repository prints `branch: main`
+  rather than the placeholder, and a detached HEAD still reports None with
+  fallback text that says detached and nothing else.
+
+  open: none. Note only: the container image installs git unpinned, which A.1
+  records; this item adds no version dependency, since symbolic-ref is not
+  version-gated.
+  decisions, re-run to a clean 139, then move both items to 'IIII. Implemented'
+IIII. Implemented
+
+A. Test relocation
+
+  content/test/executor/executor_service_tests.py moved out of the ingestion
+  package and now runs under the configured discovery command.
+
+  changes:
+    [x] content/test/executor/__init__.py: new, empty, matching every sibling
+        test package
+    [x] content/test/executor/executor_service_tests.py: moved verbatim,
+        imports unchanged, helper left as-is. Imports stayed bare
+        (from stubs import StubDiskPort), which is what the discovery command
+        requires.
+    [x] content/test/ingestion/executor_service_tests.py: removed
+
+  Discovery needed no configuration change: the run reports
+  executor.executor_service_tests and executor.git_read_tests.
+  TestCodebaseTestParity remains @unittest.skip'd.
 
 B. Read-side git port and CLI implementation
 
-  Establishes the git read surface as a port plus a working implementation,
-  reachable only from tests. Deliberately ships no parser node, no executor
-  dispatch, and no reply formatting — nothing in /api/ingest can reach this code.
-  Correctness is proven by tests against real repositories, not by a live path.
-
-  context:
-    - <show path="content/backend/core/engine_deps/ports.py"/>
-    - <show path="content/backend/core/engine_deps/__init__.py"/>
-    - <show path="content/backend/adapters/disk_adapter.py"/>
-    - <show path="content/backend/executor/executor_service.py"/>
-    - <show path="git_cmds.py"/>
+  The read-side vocabulary and its CLI implementation exist, with a real-
+  repository test module.
 
   changes:
-    [ ] content/backend/core/engine_deps/git_ports.py: new file holding the
-        read-side git vocabulary, moved out of the repository-root git_cmds.py
-        - import only from backend.stdlib, and import no backend package;
-          engine_deps is a subpackage of core, so importing upward invites a cycle
-        - mirror ports.py style exactly: exceptions declared inline as
-          one-liners, raises recorded in trailing comments on each method
-        - GitOpsError(message, *, hint=None) moved here unchanged
-        - RepoStatus, DiffReport, PreflightReport moved here unchanged
-        - GitOpsReadContract renamed GitReadPort, matching the existing
-          DiskPort / ConfigParserPort naming
-        - PreflightReport gains `hint: str | None = None` as its last field
-          - without it, an approximated or declined preflight is indistinguishable
-            from a genuinely clean one, and empty lists read as 'safe to apply'
-        - NOT moved: ConflictError, RepoBusyError, OpResult, GitOpsWriteContract.
-          They belong to the write side, which is not in scope. Note that
-          RepoBusyError is load-bearing even for reads because
-          ThreadingHTTPServer serves concurrent requests and two git invocations
-          on one repo can collide on index.lock; that handling belongs to C.
+    [x] content/backend/core/engine_deps/git_ports.py: created, holding the
+        read-side vocabulary moved out of the repository-root git_cmds.py
+        - imports only from backend.stdlib; no backend package is imported
+        - mirrors ports.py style: raises recorded in trailing comments
+        - RepoStatus, DiffReport moved unchanged
+        - GitOpsReadContract renamed GitReadPort, matching DiskPort /
+          ConfigParserPort
+        - PreflightReport gained `hint: str | None = None` as its last field
+        - ConflictError, RepoBusyError, OpResult, GitOpsWriteContract not
+          moved, as directed
+        - GitOpsError moved with its signature intact:
+          GitOpsError(message, *, hint=None), retaining self.message and
+          self.hint
 
-    [ ] content/backend/core/engine_deps/__init__.py: add `from .git_ports import *`
-        - no __all__ exists anywhere in the package, so names auto-export
-        - keep the existing wildcard-import shape; do not introduce __all__ here
+    [x] content/backend/core/engine_deps/__init__.py: `from .git_ports import
+        *` added, existing wildcard shape kept, no __all__ introduced
 
-    [ ] content/backend/executor/git_ops.py: GitCliReader, implementing GitReadPort
+    [x] content/backend/executor/git_ops.py: GitCliReader created,
+        implementing GitReadPort
         - constructed per operation from an already-validated repo Path; the
-          caller is responsible for that validation, not the reader
-        - every git invocation is an argv list with shell=False, cwd pinned to the
-          repo root, and a bounded timeout
-        - explicitly do NOT follow the shell=True precedent RunTests sets. That
-          command is config-supplied; git refs will be model-supplied once a tool
-          call exists, and a shell would make that a command-injection path
-        - validate every ref against ^[A-Za-z0-9._/-]+$ and reject any that begins
-          with '-', before any subprocess call
-        - additionally resolve refs to SHAs via rev-parse --verify so downstream
-          arguments are hex and cannot be reinterpreted as options
-        - empty-repo degradation is required, not optional: initialize_workspace
-          only creates directories and copies templates, it never commits, so on
-          a freshly clankerized repo every rev-parse and symbolic-ref fails
-          - status() must return a coherent RepoStatus with None branch/sha fields
-            and zero counts rather than raising
-          - still populate untracked_files, since a clankerized repo is entirely
-            untracked templates and that is the most useful thing status can say
-        - distinguish detached HEAD from no-commits internally even though
-          RepoStatus.current_branch is None in both cases; the two have different
-          causes and the code should not conflate them in comments or logs
-        - parse porcelain with -z so non-ASCII and control-character filenames are
-          not quoted into changed_files / untracked_files
-        - has_main / has_dev consult local branches only; remote-tracking refs are
-          out of scope and the field names do not distinguish them anyway
-        - in_progress_op derived by inspecting the git directory for MERGE_HEAD,
-          REBASE_HEAD, rebase-merge/, rebase-apply/, CHERRY_PICK_HEAD, BISECT_LOG
-          - the git directory may be a file rather than a directory in worktrees
-            and submodules; resolve via rev-parse --git-dir rather than assuming
-            <repo>/.git
-        - can_merge: compute overlapping_files as the intersection of both sides'
-          changes since merge-base; populate conflicting_files only when
-          merge-tree --write-tree is available and report conflicts from it. Where
-          it is unavailable, leave conflicting_files empty and set hint to say the
-          overlap was computed but conflicts were not simulated
-        - can_rebase: decline. Return can_apply=True with both file lists empty and
-          a hint stating that rebase conflict prediction was not attempted
-          - merge-tree simulates a merge; rebase replays commits individually, so
-            a merge can be clean while its rebase conflicts and vice versa.
-            Returning merge-derived answers here would mislead any future
-            confirmation gate that trusts them
+          caller owns that validation
+        - every invocation is an argv list, shell=False, cwd pinned to the
+          repo root, bounded timeout
+        - does not follow the shell=True precedent RunTests sets, for the
+          injection reason stated in the module docstring
+        - validates refs against ^[A-Za-z0-9._/-]+$ and rejects leading '-'
+          before any subprocess call, then resolves to a SHA via
+          rev-parse --verify
+        - empty-repo degradation in place: coherent RepoStatus with None
+          branch/sha fields, zero counts, untracked_files still populated
+        - detached HEAD and no-commits distinguished in comments, not
+          conflated
+        - porcelain parsed with -z so non-ASCII and control-character
+          filenames are not quoted into the file lists
+        - has_main / has_dev consult local branches only
+        - in_progress_op inspects MERGE_HEAD, REBASE_HEAD, rebase-merge/,
+          rebase-apply/, CHERRY_PICK_HEAD, BISECT_LOG
+        - the git directory is resolved via rev-parse --absolute-git-dir
+          rather than assumed to be <repo>/.git, so worktrees and submodules
+          are safe
+        - can_merge computes overlapping_files from both sides' changes since
+          merge-base and reports conflicts from merge-tree --write-tree where
+          available, with a hint where it is not
+        - can_rebase declines with a hint rather than approximating
+        - _merge_tree_conflicts branches on returncode != 1, so a
+          signal-killed process or a git error path cannot fall through into
+          conflict parsing and read as a clean result
 
-    [ ] content/Dockerfile: install the git binary
-        - FROM python:3.12-slim ships no git, and the only RUN instruction installs
-          ruamel.yaml, so every git invocation fails with FileNotFoundError inside
-          the image
-        - install via apt-get with --no-install-recommends; pin nothing yet, since
-          no version constraint is currently justified
-        - this is why B cannot ship without it: tests execute against the host
-          git, so a green suite does not demonstrate the container can run any of
-          it. The failure would surface only in the image, after the item looked
-          complete
+    [x] content/Dockerfile: git installed via apt-get with
+        --no-install-recommends, unpinned, with the reason recorded in a
+        comment
 
-    [ ] content/test/executor/git_read_tests.py: tests for GitCliReader against
-        real repositories built with tempfile plus git init
-        - empty repo (init, no commit): status() returns a coherent all-empty
-          value; every other read method degrades rather than raising
-        - detached HEAD: current_branch is None
-        - dirty state, and untracked-only state
-        - ahead/behind counts against a real main/dev pair
-        - missing refs: has_main / has_dev False, counts zero
-        - non-ASCII filenames in porcelain output
-        - ref rejection: values failing the pattern, and values beginning with '-'
-        - a repo whose git directory is a file (worktree) does not crash
-          in_progress_op detection
-        - can_merge overlap on two divergent branches, and the hint set when
-          merge-tree is unavailable
-        - can_rebase returns the declining hint
+    [x] content/test/executor/git_read_tests.py: created, exercising
+        GitCliReader against real repositories built with tempfile plus
+        git init — empty repo, detached HEAD, dirty, untracked-only,
+        ahead/behind against a real main/dev pair, missing refs, non-ASCII
+        filenames, ref rejection (pattern and leading dash, and rejection
+        before any subprocess call), worktree git-dir file, can_merge overlap
+        and declining hint, can_rebase declining hint
 
-  open:
-    - no git version is installed or pinned, so merge-tree --write-tree (git
-      >= 2.38) availability is unknown; can_merge's unavailable branch may be the
-      only one ever exercised
-    - the read-side implementation has no production caller until a tool call
-      exists; parser nodes, executor dispatch, harness-reply formatting, and the
-      plan-mode Tools: entry documenting the tags are a separate item
-IIII. Implemented
+  decisions recorded:
+    [x] Ref pattern kept as directed, and the diff tests changed rather than
+        the implementation. '~' and '^' stay outside ^[A-Za-z0-9._/-]+$ by
+        design, because rev-syntax suffixes reach the ref parser rather than
+        stopping at the argv boundary. The two diff tests now capture their
+        refs via RepoBuilder.sha(); the module docstring explains why
+        test-side setup may use rev-syntax and the reader may not. The
+        rejection assertions in test_bad_refs_are_rejected and
+        test_invalid_refs_are_rejected_before_any_subprocess_call and the
+        implementation now describe the same rule.
+    [x] GitOpsError restored to its original signature in git_ports.py. The
+        PreflightReport `hint` field is separate and additive; dropping the
+        exception-level hint was not the reason for adding it.
+    [x] The duplicate names at the repository root stay. RepoStatus,
+        DiffReport, PreflightReport (the root copy has no hint field) and
+        GitOpsError exist in git_cmds.py as well as in git_ports.py, and the
+        two copies are unrelated. The root copies stay until the write side
+        is claimed, because RepoBusyError subclasses the root GitOpsError and
+        re-pointing it would touch code this item did not claim. Re-exporting
+        the read-side types from the root is the likely resolution when that
+        item lands. Recorded in the git_ports.py module docstring; the two
+        must not be conflated at a call boundary, and git_ops.py imports only
+        the engine_deps definitions.
+    [x] RepoBuilder helpers fixed: _divergent checks out main before the
+        main-side commit, since branch() is `git checkout -b` and leaves HEAD
+        on the new branch; the orphan sequence moved into repo.git(...) calls,
+        leaving checkout at a single ref as every other multi-argument setup
+        step in the module requires.
+
+C. Read-side git caller: parser, dispatch, harness reply and the test gate
+
+  Wiring exists across the parser, the executor and the harness reply, with a
+  caller test module and a dispatch test module. The gate is green: 166 tests,
+  0 failures, 0 errors, 1 skip (TestCodebaseTestParity, @unittest.skip'd).
+
+  changes:
+    [x] content/test/ingestion/assistant_message_parser_tests.py: standalone
+        tag parsing wrapped in the envelope — 9 of the 11 gate problems, all
+        one root cause, no implementation change
+        - The root parser is root=True with transitions=[ToolCalls], so it only
+          tries a transition from inside a tool_calls envelope; a bare tag at
+          the top level matches nothing and never did.
+        - Every site now parses through the module's existing _envelope helper:
+          test_self_closing_nodes_round_trip_standalone_and_in_an_envelope,
+          test_slots_bind_in_declaration_order,
+          test_values_containing_a_slash_survive_capture and
+          test_empty_attribute_values_bind_rather_than_break_the_pattern.
+        - The self-closing test asserts both halves: the bare form is not
+          parseable, and the wrapped form round-trips with no errors, exactly
+          one node found, and the concrete type preserved. Asserting the bare
+          form is the coverage — leaving it unasserted would have meant
+          asserting "not parseable standalone", which is true and therefore not
+          coverage.
+        - ParseResult was not widened to accept bare tags. The envelope is the
+          documented shape in the output templates, and
+          test_round_trip_preserves_input establishes it.
+
+    [x] content/test/executor/git_tool_dispatch_tests.py: the two unattributed
+        tests resolved and recorded
+        - test_git_failure_is_not_a_round_error_and_does_not_clear_valids
+          unpacked three values from a helper that returned two. The helper
+          was the wrong side: execute has never produced a third value.
+        - The module now carries two helpers with deliberately different
+          shapes, each documented as such: TestGitReadDispatch._run expands the
+          tree as a third value for readability, TestGitReadValidation._run
+          returns the two-tuple execute produced. Call sites match their own
+          class, not the other one.
+        - test_structural_error_still_discards_git_reads was the second
+          candidate cause and is the substantive fix: its fixture used duplicate
+          Create calls, which produce no error because nothing is written before
+          validation, so both fingerprint None and both land in valids. It now
+          uses an unresolvable doc_edit, which _resolve_document_edit rejects
+          outright, so errs is genuinely non-empty. err_count 1, valids empty,
+          one error recorded.
+        - The two tests no longer contradict each other. A failed read stays on
+          the node; a structural error still discards the round.
+
+    [x] content/backend/asset_ingestion/assistant_message_parser.py:
+        GitDiff's docstring now describes the patch attribute exactly as the
+        executor guards it — 'true', 'false', and the empty string read the same
+        as 'false', with anything else rejected — and names the executor guard
+        and the mode instruction as the two places that must not drift.
+
+    [x] content/backend/executor/executor_service.py: _dispatch_git_read strips
+        the patch value and accepts ("true", "false", ""), rejecting anything
+        outside that set with the offending value quoted. Ref validation
+        remains deliberately absent here; the guard lives in git_ops.py alone.
+
+    [x] content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/
+        plan-mode.mode_instruction: the Tools: entry now opens by stating that
+        every tag named below is only meaningful inside the envelope described
+        in the output templates, never at the top level of a reply, and that the
+        envelope tag itself is never written in prose in matchable form. This
+        removes the standalone-versus-envelope confusion from the surface the
+        model reads. The git_diff entry states that patch is always present in
+        the tag shape, that empty is read as false, and that any other value is
+        rejected.
+
+    [x] content/test/executor/git_tool_dispatch_tests.py: coverage added for
+        the patch contract and the round invariants —
+        test_diff_dispatch_treats_an_empty_patch_value_as_false (empty reads as
+        false, node error None) and
+        test_diff_dispatch_rejects_an_unknown_patch_value_without_reading
+        (patch="maybe" errors on the node, with GitCliReader._run patched to
+        raise so no subprocess could have been reached).
+
+  decisions recorded:
+    [x] ExecutorServiceImpl.execute returns tuple[d.CallResult, int]. This was
+        established by reading the implementation, not inferred from the test
+        failure. The two-tuple shape is load-bearing for every caller and was
+        never changed by this work; the mismatch was purely on the call site.
+    [x] Two duplicate Create calls on one unwritten path are not a structural
+        error. handle_path_tcs fingerprints each path against disk and nothing
+        is written until after validation, so both see fp is None and both are
+        accepted. A genuine structural error must come from a node the executor
+        can reject outright. Both findings are in the module docstring.
+    [x] The behaviour settled rather than the docstring: an empty patch value is
+        accepted and read as false. The tag family expresses optionality as a
+        value convention, since the slot machinery gives every tag one fixed
+        attribute list, so a second tag or a genuinely optional attribute was
+        not available. The docstring and the guard now say the same thing.
+    [x] A failed read is reported on the node, not in CallResult.errors. The
+        round was structurally sound; recording a failed read as a round error
+        would invoke the all-or-nothing invariant and discard every other call
+        in the round for one unreadable ref.
+    [x] Reads are never retried. A retry loop would need the write side's lock
+        discipline, and RepoBusyError lives in the repository-root git_cmds.py
+        against an unrelated GitOpsError and cannot be imported here. The
+        executor names the condition instead, via _BUSY_MARKERS, and the
+        harness formatter says the read was not retried so the absence of an
+        answer cannot be read as a clean reading.
+    [x] can_apply is True on every return path from can_merge and can_rebase, so
+        it is never sufficient as a gate. _format_git_preflight keeps the note,
+        and an empty conflicting_files alongside a hint is phrased as
+        "not determined — conflicts were not simulated", never as a clean
+        result.
+
+  not in this item, carried forward:
+    - The two open notes on git pinning and the write-side move remain in
+      section III. No production caller is wired yet.

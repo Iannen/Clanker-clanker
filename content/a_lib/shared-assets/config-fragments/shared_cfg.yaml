@@ -1,5 +1,5 @@
 shared_base_resolver:
-    {anchor: general instructions, type: multi-document-retrieval, files: [general-rules.md]}
+    {anchor: general instructions, type: multi-document-retrieval, files: [general-rules.md, output-rules.md]}
 
 pud_filesets:
   content-dir: {includes: [content]}
@@ -18,7 +18,7 @@ prompts:
               {name: backlog.backlog, from_line: 'II. Blueprints', up_to: 'III. Slated for implementation', section: II. Blueprints},
               {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation},
               section_edit.output-template]}
-        - { anchor: session instructions, type: multi-document-retrieval, files: [plan-mode.mode_instruction]}
+        - { anchor: session instructions, type: multi-document-retrieval, files: [git-read.output-template, plan-mode.mode_instruction]}
 
   implement:
     render:

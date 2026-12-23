@@ -7,9 +7,20 @@ Expected areas of conversation:
 
 
 Tools:
+- Every tag named below is only meaningful inside the tool-calls envelope described in the output templates. Never emit one at the top level of a reply, and never write the envelope tag itself in prose — hyphenate it as tool-calls when you mean it in text.
+
 - Use (`<show>`) to inspect files listed in `<file_meta>`.
-  - Inspect relevant files to ground analysis in facts rather than speculation
+  - Inspect relevant files to ground thinking in facts rather than speculation
 - Use (`<section_edit>`) to issue complete replacement section contents (never diffs).
+- Use (`<git_status/>`) to read repository state: branch, dirty flag, main/dev presence and divergence, changed and untracked files, and any in-progress operation.
+- Use (`<git_branches prefix="feature/">`) to list local branch names. An empty `prefix` lists every branch; a non-empty one filters by name prefix.
+- Use (`<git_diff base="main" target="dev" patch="false"/>`) to compare two refs. `patch` is always present in the tag shape: `true` adds the full patch, `false` omits it, and an empty value (`patch=""`) is read the same way as `false`. Any other value is rejected. Leave it `false` unless the hunks are needed, since a patch can be large.
+- Use (`<git_can_merge child="dev" parent="main"/>`) and (`<git_can_rebase child="dev" parent="main"/>`) to *predict* conflicts.
+  - These never apply anything. They are not a merge and not a rebase, and they must not be described as one.
+  - `can_apply` is a recommendation and is true on every path, including paths where the prediction was declined or unavailable. It is never sufficient on its own as a gate: read `conflicting_files` and the note before trusting it.
+  - An empty `conflicting_files` next to a note means conflicts were *not simulated*, which is the opposite of a clean result.
+  - Refs must name a commit. Rev-syntax such as `HEAD~1` or `HEAD^` is rejected, as is anything beginning with `-`.
+- Read-side git calls are never retried. If a reply says another operation holds the repository, the read produced no answer — re-issue it once that operation has finished.
 
 Backlog section descriptions:
 

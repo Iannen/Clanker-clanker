@@ -184,7 +184,7 @@ class Parser:
         def _strip_blank_lines(seq: list[str]) -> list[str]:
             start = 0
             end = len(seq)
-            while start < end and seq[start].strip() == "":
+            while start < len(seq) and seq[start].strip() == "":
                 start += 1
             while end > start and seq[end - 1].strip() == "":
                 end -= 1
@@ -439,11 +439,92 @@ class RunTests(Parser):
         self.test_cmd = ""
 
 
+class GitReadNode(Parser):
+    """Shared result surface for the read-side git nodes.
+
+    A node, not a value type: the executor fills these in after the tag has been
+    parsed, so the parse tree carries the outcome the way RunTests carries its
+    test output. Nothing here participates in matching — the class declares no
+    TAG, so __init_subclass__ leaves its tag attributes as None and it is never
+    placed in transitions. Concrete subclasses are what the parser matches.
+    """
+
+    git_tool: str = "git_read"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.executed = False
+        self.git_result = None
+        self.error: str | None = None
+        self.hint: str | None = None
+        self.busy = False
+
+
+class GitStatus(GitReadNode):
+    """Repository state. No attributes: there is nothing for the model to vary."""
+    TAG = "git_status"
+    git_tool = "git_status"
+    SELF_CLOSING = ('<{TAG}/>')
+
+
+class GitBranches(GitReadNode):
+    """Local branch names. An empty prefix lists every branch: the slot machinery
+    gives each tag one fixed attribute shape, so optionality is expressed as a
+    value convention rather than as a second tag."""
+    TAG = "git_branches"
+    git_tool = "git_branches"
+    SELF_CLOSING = ('<{TAG} prefix="', '$prefix', '"/>')
+    prefix = "$prefix"
+
+
+class GitDiff(GitReadNode):
+    """Compare two refs. patch is an attribute rather than a second tag: the
+    shape stays one definition and the documentation surface stays one entry.
+
+    The attribute is always present in the tag shape — the slot machinery gives
+    every tag one fixed attribute list, so optionality is a value convention, not a
+    way of leaving the attribute out. Accepted values are 'true' (full patch),
+    'false', and the empty string, which the executor reads the same way as 'false'.
+    Whitespace around a value is stripped before the check. Anything else is
+    rejected by the executor rather than silently read as false.
+
+    This is the contract the executor's guard in _dispatch_git_read enforces, and
+    the Tools: entry in plan-mode.mode_instruction states to the model. The three
+    must not drift; if the guard changes, both of those change with it."""
+    TAG = "git_diff"
+    git_tool = "git_diff"
+    SELF_CLOSING = ('<{TAG} base="', '$base', '" target="', '$target', '" patch="', '$patch', '"/>')
+    base = "$base"
+    target = "$target"
+    patch = "$patch"
+
+
+class GitCanMerge(GitReadNode):
+    """Predict whether a merge would conflict. Prediction only — it applies nothing."""
+    TAG = "git_can_merge"
+    git_tool = "git_can_merge"
+    SELF_CLOSING = ('<{TAG} child="', '$child', '" parent="', '$parent', '"/>')
+    child = "$child"
+    parent = "$parent"
+
+
+class GitCanRebase(GitReadNode):
+    """Predict whether a rebase would conflict. Prediction only — it applies nothing."""
+    TAG = "git_can_rebase"
+    git_tool = "git_can_rebase"
+    SELF_CLOSING = ('<{TAG} child="', '$child', '" parent="', '$parent', '"/>')
+    child = "$child"
+    parent = "$parent"
+
+
 class ToolCalls(Parser):
     TAG = "tool_calls"
     OPEN = ('<{TAG} num_calls="', '$num_calls', '">')
     CLOSE = ('</{TAG} num_calls="', '$num_calls', '">')
-    transitions = [Create, Update, Delete, Show, DocEdit, SectionEdit, RunTests]
+    transitions = [
+        Create, Update, Delete, Show, DocEdit, SectionEdit, RunTests,
+        GitStatus, GitBranches, GitDiff, GitCanMerge, GitCanRebase,
+    ]
     num_calls = "$num_calls"
 
     @classmethod
