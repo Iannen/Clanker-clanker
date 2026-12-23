@@ -7,7 +7,7 @@ I. Scratchpad
   - 'append to' tool: makes migrations much easier on the reviewer
   - show doc / doc_section tool
   - grep tool 
-  - git tool
+  - git tool 
   - implement tool & review tools: lets planner engage the other flows on my behalf
 
 - apply command that on merge to main can update to run main
