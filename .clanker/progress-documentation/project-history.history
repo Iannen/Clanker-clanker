@@ -2760,3 +2760,198 @@ IX: REPOSITORY SELECTION FALLOUT AND ROOT TOOLING
     - git_cmds.py: verbatim copy of test/save.py at the repository root, no line adjusted. REPO_ROOT derives from Path.cwd(), nothing is relative to the script's location, and the filename is referenced nowhere. Root rather than content/ deliberately: content is both the Docker build context and a member of the web_clank fileset, so a copy there would be copied into an image where the script never runs.
     - .clanker/pud_config.yaml: git_cmds.py listed in the includes of both pud_filesets, not directed by the item but required for the script to appear in the catalogue at all — repo-content renders only named includes.
     Reflection: Three of this entry's bullets are corrections rather than fixes, and are recorded as such. FilesetValidator2's _usable_paths type check was justified by a claim that a failed get_asset_pack returns a truthy d.Missing and so would raise on `any(p for p in None)`; ItemClassifier.classify maps Missing to None, so the original `if self.pud_content_assets:` guard already caught every failure. Keep the type check, but it fixes no reachable defect. ItemClassifier.classify returns None for any Complaint and an instance only for an e.RepoItem, so File.path is fully tokenized only for repositories that boot — a failed pack leaves File entities with path="" because FilelistValidator2's early return skips the resolution pass, harmless today since a failed pack is Critical and nothing renders. Totality now rests on assemble() not raising, the single unguarded collaborator in the sequence; if classify's contract ever passes complaints through, get_runtime_config raises again from one frame deeper than the readers hardened here. The verification pass that accepted this work found two defects in the code it verifies — an unreachable guard in the prune boundary and an AttributeError in its own test file. No test covers this entry either: the green 113 exercises no no-repo Create case, no boot totality under an unreadable repo, and no _res_multi_doc case. Unreadable-repo reporting is diagnostic-only, since keyboard-bar.js #onProjectKey reads only shared_domains and pud_domains. get_project_directories() lists hidden directories, so .vscode, .idea or a stray .clanker enumerates as a selectable row; with compose mounting ../:/repos the projects root is an operator tree where dot-directories are common, and this is not a defect introduced here. Update, Delete and Show with a falsy repo_name hit the catalogue check first and receive PathNotInMetaError — Create-only by design, since without a repo the catalogue is empty. executor._get_config catches d.NoSuchFile but not d.FileAccessError, so an unreadable pud_config.yaml still propagates to the controller's 500; scoped out deliberately and recorded for adjacency. The copy rather than move of test/save.py is accepted drift cost: two copies will diverge and whichever is invoked becomes correct while the other survives as an authoritative-looking duplicate under a different filename, with oldtest listing both side by side. Removing test/save.py is a one-line follow-up; test_command and apply_command are untouched.
+
+X: READ-SIDE GIT CAPABILITY — PORT, READER, CALLER AND COVERAGE
+    Purpose: Give the executor a read-only view of repository state, and make
+    the modules that carry it discoverable. The executor could mutate a
+    repository but had no vocabulary for reading one, and the read-side types
+    existed only in the repository-root git_cmds.py against an unrelated
+    GitOpsError. Four items landed as one capability: the test package the
+    reader's own tests need, the port and its CLI implementation, the caller
+    that enforces the tag contract, and a defect in the reader's no-commits
+    path.
+    Actions:
+    - content/test/executor/__init__.py created, empty, matching every sibling
+      test package, and executor_service_tests.py moved verbatim with imports
+      unchanged. The bare `from stubs import StubDiskPort` is what the
+      configured discovery command requires; the run reports both
+      executor.executor_service_tests and executor.git_read_tests with no
+      discovery configuration change.
+    - content/backend/core/engine_deps/git_ports.py created: GitReadPort
+      (renamed from GitOpsWriteContract's counterpart GitOpsReadContract,
+      matching DiskPort / ConfigParserPort), RepoStatus and DiffReport moved
+      unchanged, PreflightReport gained `hint: str | None = None` as its last
+      field, GitOpsError moved with signature intact. ConflictError,
+      RepoBusyError, OpResult and GitOpsWriteContract deliberately not moved.
+      engine_deps/__init__.py gained `from .git_ports import *`, no __all__.
+    - content/backend/executor/git_ops.py: GitCliReader implementing
+      GitReadPort, constructed per operation from an already-validated repo
+      Path. Every invocation is an argv list with shell=False and cwd pinned
+      to the repo root; refs validated against ^[A-Za-z0-9._/-]+$ with leading
+      '-' rejected before any subprocess call; porcelain parsed with -z so
+      non-ASCII and control-character filenames are not quoted into the file
+      lists; the git directory resolved via rev-parse --absolute-git-dir rather
+      than assumed to be <repo>/.git, so worktrees and submodules are safe;
+      in_progress_op inspects MERGE_HEAD, REBASE_HEAD, rebase-merge/,
+      rebase-apply/, CHERRY_PICK_HEAD and BISECT_LOG. It does not follow the
+      shell=True precedent RunTests sets.
+    - content/Dockerfile: git installed via apt-get with --no-install-recommends,
+      unpinned, reason recorded in a comment.
+    - content/backend/executor/executor_service.py: _dispatch_git_read strips
+      the patch value and accepts ("true", "false", ""), rejecting anything
+      outside that set with the offending value quoted. Ref validation
+      remains deliberately absent here — the guard lives in git_ops.py alone.
+    - content/backend/asset_ingestion/assistant_message_parser.py: GitDiff's
+      docstring now describes patch exactly as the executor guards it, and
+      names the executor guard and the mode instruction as the two places
+      that must not drift.
+    - content/a_lib/shared-assets/prompt-fragments/behavioural_instructions/
+      plan-mode.mode_instruction: the Tools: entry now opens by stating that
+      every tag named there is only meaningful inside the envelope, never at
+      the top level of a reply. This removes the standalone-versus-envelope
+      confusion from the surface the model reads.
+    - content/test/ingestion/assistant_message_parser_tests.py: 9 of the 11
+      gate problems fixed, all one root cause and no implementation change.
+      The root parser is root=True with transitions=[ToolCalls], so a bare tag
+      at the top level matches nothing and never did. Every site now parses
+      through the module's existing _envelope helper, and the self-closing
+      test asserts both halves — that the bare form is not parseable, and that
+      the wrapped form round-trips with no errors, exactly one node found, and
+      the concrete type preserved.
+    - content/test/executor/git_tool_dispatch_tests.py: test_git_failure_is_not_
+      a_round_error_and_does_not_clear_valids unpacked three values from a
+      helper that returned two; the helper was the wrong side, execute having
+      never produced a third. The module now carries two helpers with
+      deliberately different shapes, each documented as such.
+      test_structural_error_still_discards_git_reads was the substantive fix:
+      its fixture used duplicate Create calls, which produce no error because
+      nothing is written before validation, so both fingerprint None and both
+      land in valids. It now uses an unresolvable doc_edit, which
+      _resolve_document_edit rejects outright. Two tests added for the patch
+      contract.
+    - content/backend/executor/git_ops.py: status() now asks for the branch
+      name on the no-commits path. It hardcoded current_branch=None and never
+      called _current_branch(), so git_status printed a hedged placeholder even
+      though HEAD names a branch. `git symbolic-ref --quiet --short HEAD` reads
+      the ref, not the object database, and succeeds on an unborn HEAD;
+      _current_branch() already coerces empty stdout to None, so detached HEAD
+      still yields None. git_ports.py's RepoStatus docstring corrected,
+      render_service.py's _format_git_status narrowed so None means detached
+      HEAD alone, and three assertions in git_read_tests.py updated or added.
+    - content/test/executor/git_read_tests.py: created, exercising GitCliReader
+      against real repositories built with tempfile plus git init — empty repo,
+      detached HEAD, dirty, untracked-only, ahead/behind against a real
+      main/dev pair, missing refs, non-ASCII filenames, ref rejection by
+      pattern and by leading dash and before any subprocess call, worktree
+      git-dir file, can_merge overlap and declining hint, can_rebase declining
+      hint.
+    Reflection: Four items are recorded as one entry and the seams are visible
+    rather than hidden. The capability is coherent — a port, an implementation,
+    a caller enforcing the contract, and a defect found in the reader's own
+    file — but someone tracing why _dispatch_git_read accepts an empty string
+    now reads through port definitions to find it. Three recorded decisions
+    are worth their weight. An empty patch value is accepted and read as false:
+    the tag family expresses optionality as a value convention, since the slot
+    machinery gives every tag one fixed attribute list, so a second tag or a
+    genuinely optional attribute was not available. A failed read is reported
+    on the node and not in CallResult.errors, because the round was
+    structurally sound and a round error would invoke the all-or-nothing
+    invariant and discard every other call in the round for one unreadable
+    ref. Reads are never retried: a retry loop would need the write side's
+    lock discipline, and RepoBusyError lives in the repository-root git_cmds.py
+    against an unrelated GitOpsError and cannot be imported here, so the
+    executor names the condition via _BUSY_MARKERS and the harness formatter
+    says the read was not retried so an absent answer cannot be read as a clean
+    reading. Two corrections rather than fixes: can_apply is True on every
+    return path from can_merge and can_rebase, so it was never sufficient as a
+    gate and _format_git_preflight keeps the note, phrasing an empty
+    conflicting_files alongside a hint as "not determined — conflicts were not
+    simulated"; and ParseResult was deliberately not widened to accept bare
+    tags, the envelope being the documented shape in the output templates.
+    Architectural debt introduced: RepoStatus, DiffReport, PreflightReport (the
+    root copy has no hint field) and GitOpsError now exist in git_cmds.py as
+    well as in git_ports.py, and the two copies are unrelated. They stay because
+    RepoBusyError subclasses the root GitOpsError, so re-pointing it touches
+    code this work did not claim — recorded in the git_ports.py module
+    docstring and left for the write-side item, which does not yet exist. The
+    rev-syntax asymmetry is deliberate but is a trap: '~' and '^' are outside
+    the ref pattern by design because rev-syntax suffixes reach the ref parser
+    rather than stopping at the argv boundary, so the two diff tests capture
+    their refs via RepoBuilder.sha() and the module docstring explains why
+    test-side setup may use rev-syntax while the reader may not. Coverage
+    caveat carried forward: test_can_merge_detects_conflicts_when_supported
+    skips itself below 2.38 and runs against host git rather than the image's,
+    so the conflict-simulation path has never been exercised inside the
+    container. Both facts are visible where they belong — the Dockerfile's
+    install comment and the git_read_tests.py module docstring.
+
+XI: RUN THE CONTAINER AS THE HOST UID SO GIT CAN OPERATE ON THE MOUNT
+    Purpose: compose.yaml bind-mounts the tree at /repos; bind mounts preserve
+    host ownership, so it is owned by the host uid (observed 1000:1000) while
+    the image ran as root. git refuses repositories it doesn't own since
+    2.35.2 (CVE-2022-24765): `fatal: detected dubious ownership in repository
+    at '/repos/Clanker-clanker'`. The done-when named two commands inside the
+    running container, and both were run; the sweep that followed found nine
+    root-owned paths written by the container before the change.
+    Actions:
+    - content/Dockerfile: uid-matched user added and layers reordered. Installs
+      stay above the USER switch, since apt-get and pip both need root.
+      ARG UID / ARG GID default to 1000 so a non-Debian-family host can
+      override with --build-arg. groupadd/useradd --create-home, then
+      chown -R "$UID:$GID" /app, then USER app. The chown is required because
+      compose mounts ./content/a_lib onto /app/content/a_lib and the app writes
+      through asset_root. EXPOSE and CMD unchanged; compose.yaml untouched.
+    - content/Dockerfile: `COPY . /app/content/` moved below both installs.
+      Above them, any source edit invalidated those layers and re-downloaded
+      git and ruamel.yaml every build.
+    - Runtime verification of the two commands the previous item's done-when
+      named, on a host with uid 1000, output recorded: `sudo docker compose
+      exec clanker id` reports uid=1000(app) gid=1000(app), so the USER switch
+      is in effect; `sudo docker compose exec clanker git -C /repos/Clanker-
+      clanker status` prints a real status block on branch dev, up to date with
+      origin/dev, with the host's dirty set. No `fatal: detected dubious
+      ownership`.
+    - Root-owned sweep: `sudo find . -user root -not -path './.git/*'` listed
+      nine paths — git_ports.py, git_ops.py, two prompt fragments under
+      a_lib/shared-assets, and the whole content/test/executor package
+      (directory plus four files). The same nine appeared from inside the
+      container, confirming the list had not shifted underneath. `.git` was
+      clean, so no gc or index write was at risk.
+    - Remediated on the host with `sudo chown -R 1000:1000` over the four
+      paths. Narrower than the whole asset tree: only those two fragments were
+      root-owned.
+    - Verified after the chown by a write probe, not only by ownership: the
+      root-owned find is empty, and `sudo docker compose exec clanker touch
+      /repos/Clanker-clanker/content/test/executor/.write-probe` succeeded
+      inside the container and was removed from the host.
+    Reflection: This is a deployment defect presenting as a backend one, and
+    the reason it was invisible is the shape of the reader. GitCliReader
+    degrades every failed call into a plausible value — porcelain empty reads
+    as clean, failed rev-parse reads as "no commits" or "branch absent" — so
+    the repository reported itself as clean, branchless and commitless rather
+    than refusing. The verification that matters is therefore the branch name
+    plus the correct changed set, not the absence of an error message: a
+    swallowed refusal and a genuine clean reading are indistinguishable in the
+    output alone. This also confirms the second half of the previous item's
+    done-when against a real mounted repository. The nine root-owned files
+    were the read-side work, written by the container as root before the
+    change; world-readable, so uid 1000 could read them and nothing had broken
+    visibly, but not writable, so any edit through asset_root would have failed
+    with EACCES and the executor would have reported it as a failed update. The
+    root-owned directory mattered independently — creating or renaming inside
+    it failed regardless of the files within. The write probe is the point of
+    the exercise: a file can be world-readable and look healthy in a find while
+    failing on write, which is precisely how the original defect presented. No
+    rebuild was needed, since bind mounts reflect host ownership immediately.
+    Trade-off accepted: git is left unpinned, raised as an open note during
+    this work and then dropped. No version constraint is justified today, and
+    every way of pinning on a Debian-family slim image trades away apt's
+    security updates unless revisited on a schedule. What that leaves in place,
+    recorded so dropping the note does not erase it, is the unexercised
+    conflict-simulation path noted in the previous entry; the image's git is
+    2.47.3, above the 2.38 floor merge-tree --write-tree needs, so
+    _merge_tree_supported() returns True and conflict prediction is genuinely
+    simulated — but no test has ever driven it inside the container. A
+    container-side floor check at boot would address the underlying concern
+    without taking on version maintenance, and is the likely resolution if it
+    ever matters.
