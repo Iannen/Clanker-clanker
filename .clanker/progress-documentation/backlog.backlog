@@ -49,13 +49,6 @@ II. Blueprints
 4. Implement the six-tier context compaction strategy
 - why: as agent sessions grow long, raw conversation history exceeds context windows. Standard truncation loses critical macro goals or active working set state. A deterministic, tiered memory architecture is required to maintain functional context across multi-turn sessions without blowing up token limits.
 - where: prompt rendering / context assembly pipeline
-
-5. Implement agents and subagents
-  the agents sandbox:
-  - a number of filesets, each with a number of branches. these make up 
-  - a number of documents / sections 
-  the tools of the agent are scoped to the sandbox
-
 ```
 `<system_instructions>` (Static)
     - Role definition, behavioral rules, and tool schemas; immutable for the entire session.
@@ -71,6 +64,400 @@ II. Blueprints
     - Newest ~40% of turns kept verbatim, with bulky tool outputs replaced by lightweight `<system_note>` pointers to `<active_files>` or `<repo_map>`.
 ```
 
+5. Implement agents and subagents
+  Clanker app gets an agent in shared, to deal with projects. then each project gets its own agent. the agents can create subagents to deal with tasks
+  the agents sandbox:
+  - a number of filesets, each with a number of branches. these make up 
+  - a number of documents / sections 
+  the tools of the agent are scoped to the sandbox
+
+6. Implement a mcp server
+  - Perhaps make something work in a test
+```
+1. MCP SERVER (content/mcp_hello.py)
+   - instantiate MCPServer from python-mcp
+   - register tool: hello_world -> returns status ok, message "hello world", current time of day
+   - transport: streamable-http if started with clank-server.py; stdio only for standalone checks
+
+2. SHARED TOOL HELPER
+   - single helper returning hello_world tool schema and name
+   - reused by prompt rendering, completions payloads, and tool dispatch
+
+3. GLOBAL PROMPT INJECTION
+   - include tool definition in prompt rendering (/api/render-prompt / PromptServiceImpl)
+   - merge tool schema into outbound completions & MODES calls (ClankController.proxy_gpu), skipping cleanly if unsupported
+   - execute hello_world tool calls via MCP client and return result to the loop
+
+4. LIFECYCLE & VERIFICATION
+   - start and stop MCP server in clank-server.py main() with non-fatal fallback if unavailable
+   - add one test verifying injected schema and hello_world response
+```
+
 III. Slated for implementation
-— empty —
-IIII. Implemented
+A. Constrain the MCP `show` tool to the request's meta catalogue (II.6)
+
+   The MCP channel currently declares one tool, `hello_world`: no arguments,
+   fixed output. This adds `show`, which reads repository files in batches and
+   refuses any path outside the permitted set. The permitted set is derived
+   server-side from the domain/prompt entities of the current request — never
+   from the model, and never from the client.
+
+   context:
+     - <show path="content/backend/executor/executor_service.py"/>
+     - <show path="content/backend/asset_ingestion/ingestion_service.py"/>
+     - <show path="content/mcp_hello.py"/>
+     - <show path="content/backend/tooling/tool_registry.py"/>
+     - <show path="content/backend/tooling/mcp_client.py"/>
+
+   changes:
+     [ ] content/web-ui/frontend/api-client.js: send the selection on completions
+         - `streamChatCompletion` accepts `repo_name`, `domain`, `prompt` and
+           includes all three in the request body
+         - omitted entirely when no prompt has been selected, rather than sent
+           as nulls — the backend distinguishes absent from present
+     [ ] content/web-ui/frontend/clanker-app.js: pass the selection through
+         - `#handleViaApi` forwards the same `getConversation()` selection object
+           it already passes to `#ingestContent`, so both paths see one source
+     [ ] content/backend/controller.py: derive the catalogue per turn
+         - `proxy_gpu` deserialises domain/prompt via `self.ingestion`
+           (`deserialize_domain_prompt`) when the keys are present
+         - the permitted set is the union of `RepoContentResolver.meta_files`
+           across the domain resolvers (when `inherit_domain`) and the prompt
+           resolvers — the same rule `ExecutorServiceImpl._meta_catalogue`
+           applies; lift it to one shared helper rather than duplicating it
+         - strip `repo_name`, `domain` and `prompt` from the outbound body before
+           `_open_box`; the box does not read them and the entity graph is large
+         - context reaches the client through a parameter separate from tool
+           arguments
+         - when the selection is absent or deserialisation fails, `show` is not
+           advertised and the reason is logged; a turn with no catalogue cannot
+           honour the gate
+     [ ] content/backend/tooling/mcp_client.py: carry context out of band
+         - `call(name, arguments, context)`; context is never merged into
+           `arguments`, so a model cannot supply or widen its own permitted set
+     [ ] content/backend/tooling/tool_registry.py: declare the tool
+         - `SHOW = "show"`; parameters: `{ type: object, properties: { paths: {
+           type: "array", items: { type: "string" } } }, required: ["paths"],
+           additionalProperties: false }`
+         - module stays free of python-mcp imports, per its existing docstring
+     [ ] content/mcp_hello.py: implement and register `show`
+         - `show(paths, context) -> { status, files: { path: content },
+           errors: { path: reason } }`
+         - a path outside the catalogue is refused by name and states that the
+           permitted set is the current request's catalogue
+         - a path that exists but cannot be read contributes to `errors` and
+           never raises; the remaining paths in the same call still return
+         - an empty `paths` list is an error result, not an empty success
+         - add to `build_dispatch()` under the same name as the registry entry
+     [ ] content/test/tooling/mcp_hello_tests.py: cover the gate
+         - a path inside the catalogue returns its content
+         - a path outside the catalogue is refused, and names the file
+         - a batch containing one bad path still returns the good ones
+         - `arguments` cannot supply, replace, or widen the catalogue
+
+   notes:
+     - deliberate divergence from the old system: the tag path is all-or-nothing
+       per round — one path outside the catalogue discards every valid call, git
+       reads included (`ExecutorServiceImpl.execute`, the `if errs` return). A
+       batch `show` reports per path instead, since one call is not a round.
+     - `build_server()` registers tools with `server.tool()`, which derives the
+       wire schema from the function signature; `TOOL_SCHEMAS` is hand-written.
+       Keep the two in agreement for `show` — derive from the signature, or
+       assert agreement in the test.
+     - `domain`/`prompt` are now parsed twice per turn, once by the proxy and
+       once by `/api/ingest` against the same history. Accepted cost.
+     - deliberately absent: the read ledger and no-op detection. A repeated read
+       returns the content again.
+IIII. ImplementedC. Restore streaming for ordinary turns: buffer only turns that actually
+   call a tool (II.6)
+
+context: the defect, second pass. The first pass fixed the symptom it was
+  written for and left a worse one behind. proxy_gpu used to decide buffering
+  up front — tool channel active meant every turn, pure text included, drained
+  through _run_tool_rounds and flushed once. The lazy relay landed: pure-text
+  turns now stream incrementally with the handle up, which was the point.
+
+  But no tool-calling turn completed. _switch_on stored _emit_final's body,
+  which is a BufferedStream, in _continuation; _flush_continuation returned that
+  object from read(); _Handler._write took its hasattr(body, 'read') branch on
+  the outer stream and reached self.wfile.write(chunk) with a BufferedStream.
+  The handler thread died with "TypeError: a bytes-like object is required, not
+  'BufferedStream'". Because protocol_version stays HTTP/1.0 and end_headers()
+  flushes, the client had already received headers, so what it saw was a 200
+  with a truncated body — an assistant message that renders empty, not a hung
+  request. That failure accounted for the dead turn, and not for any
+  full-server halt.
+
+  Both sub-branches crashed and differed only in which read: a model that calls
+  a tool immediately (the hello_world case) crashed on the first read() from an
+  empty prefix, and one that emitted text first crashed on the second. Item B's
+  "content deltas that arrive with no tool call are relayed as they are today"
+  was honoured; "a model that calls immediately leaks nothing" was true of
+  content and false of the transport.
+
+context: [files read for shape; none edited by this item]
+  - content/web-ui/frontend/api-client.js
+  - content/web-ui/frontend/assistant-message.js
+
+changes:
+  [x] content/backend/controller.py: _switch_on hands back bytes, not
+      the _emit_final body
+    - landed as _as_bytes(), called at the one point the relay reads the
+      _finish_tool_rounds tuple. It drains read() when the body has one,
+      encodes when it is str, passes bytes through unchanged, and raises with
+      the type named for anything outside those three shapes
+    - _finish_tool_rounds grew no second return shape; its docstring states
+      that callers normalise through _as_bytes
+    - the empty-prefix fallback is the normalised continuation
+      (self._flush_continuation()), not the raw prefix, so the existing
+      reasoning about a b"" from the writer ending the response survives
+
+  [x] content/backend/controller.py: the relay's tool-call scan is line-buffered
+    - landed as _split_complete_lines() plus _LazyToolStream._pending. Reads
+      accumulate in _read_relayed() until a newline-terminated line exists, and
+      only complete lines are scanned, so a data: frame carrying tool_calls
+      that straddles two reads is detected rather than relayed as content
+    - the prefix remains a slice of the original bytes, so what the client
+      receives is byte for byte what the box sent
+    - StreamMonitor still reads delta.content only, per II.6's explicit
+      "do not touch". Detection lives in the controller and is not an
+      extension of the monitor
+
+  [x] content/backend/controller.py: the timeouts this path lacked are stated
+    - landed as BOX_TIMEOUT_SECONDS, passed to urlopen. Being a per-operation
+      socket timeout it also bounds _read_box_turn and _LineSource.readline, so
+      a box that goes quiet mid-stream is cut off rather than holding the
+      handler thread indefinitely
+    - TimeoutError around urlopen is classified through _classify_box_failure
+      alongside the URLError and HTTPError paths
+    - the ThreadingHTTPServer note is recorded at the constant: a hung handler
+      does not stop other requests, so a whole-server halt does not originate
+      here
+
+  [x] content/test/tooling/mcp_hello_tests.py: coverage
+    - a pure-text turn with the tool channel active streams incrementally
+      (multiple frames observed before end-of-stream), not one burst — the
+      first pass's case, retained
+    - a turn whose first delta carries a tool call completes: the client
+      receives the tool result and a final answer, and the handler thread raises
+      nothing. This is the case that returned a BufferedStream
+    - a tool-call frame split across two chunk reads is still detected and
+      executed. The harness could feed a misaligned boundary, so no rewrite was
+      needed: _MisalignedSSE slices by byte count rather than by frame, and
+      test_a_tool_call_frame_split_across_two_reads_is_still_detected asserts
+      the stub was read more than once so the boundary genuinely fell inside
+      the frame
+    - a box failure on a later round yields a body the writer can write,
+      asserted for both the bytes case (relayed HTTPError) and the str case
+      (the 502 from _classify_box_failure), and for the second sub-branch
+      (text first, call second, failure on round two)
+    - a read holding no complete line does not end the response
+    - the existing pure-text-with-tool-channel-active and unmodified-body-
+      with-no-handle tests still pass
+
+closing notes:
+  - resolved from the previous pass: the frontend appends rather than replaces,
+    so the two-burst continuation needs no frontend contract change.
+    assistant-message.js's onContent does this.content += String(token), and
+    api-client.js's processLine only calls onContent when
+    choices[0].delta.content is truthy
+  - _BoxTurn.flushed_parts arithmetic was checked while diagnosing and is
+    correct on both exits: the loop end and the bound-exhaustion break each
+    extend with turn.content_parts[turn.flushed_parts:] exactly once. Verified
+    again at review, together with the case the arithmetic does not cover
+    obviously: content riding on the tool-call frame itself is neither lost nor
+    doubled — it is skipped by the prefix and picked up by the drain
+  - the two residuals this item surfaced are not dropped. The do_POST guard,
+    which also covers the mid-stream timeout escape, and the HTTP/1.0 comment
+    on _write's stream branch, are recorded together as item III.D with the
+    decision made. Neither is carried forward as an open question
+  - the crash was silent to the client by construction: headers flush before
+    the first body read. Making a mid-turn handler failure surface as a stated
+    failure needs a guard around the route call in do_POST, which covers every
+    route — broader than this item, and therefore its own
+  - green at review: 216 tests, 1 failure and 1 error, both of them
+    library-presence assertions in item A's file and neither in a relay test.
+    Every test in this item passes
+
+
+A. Bring the hello_world MCP server onto the installed mcp major version, and
+   make the tool reachable without the library
+
+context: [read for shape; the first implementation of this channel is already
+on disk, so this amends it rather than creating it]
+  - content/backend/controller.py
+  - content/backend/tooling/mcp_client.py
+  - content/backend/tooling/tool_registry.py
+
+changes:
+  [x] content/mcp_hello.py: a channel-only ServerHandle
+    - landed: build_channel_handle(), ServerHandle.channel_only(), has_endpoint,
+      NO_ENDPOINT, and the None-guards on stop()/running()
+    - the NO_ENDPOINT correction landed with it: the comment now states that
+      None is the single signal that no endpoint exists, and that there is no
+      "endpoint unknown" state to distinguish it from. Comment and
+      has_endpoint agree; nothing outstanding here
+
+  [x] content/mcp_hello.py: build_server() and
+      python_mcp_available() target mcp 2.x
+    - landed: build_server() does
+      from mcp.server.mcpserver import MCPServer then MCPServer(SERVER_NAME);
+      the double call server.tool()(hello_world) is unchanged, which is the
+      correct shape in 2.x since tool() returns a decorator factory
+    - the probe now reads mcp.server.mcpserver, the same path build_server()
+      imports. mcp.server.fastmcp is imported nowhere in the tree
+
+  [x] content/clank-server.py: _start_mcp_server returns the
+      channel-only handle instead of None when the transport fails
+    - landed: three distinct log paths (endpoint plus channel / channel only /
+      no handle), the "listening on <url>" line gated on handle.url is not None,
+      and the module docstring rewritten to describe the two independently
+      failing halves. The "empty tool registry" wording is gone from this file
+
+  [x] content/Dockerfile: bound the mcp layer to a major version
+    - landed: the layer installs "mcp>=2,<3" in its own layer above COPY, with
+      the reasoning about both bounds and about the layer's position kept
+    - the comment correction landed: the clause now states that absence is
+      survivable because clank-server logs a stated reason and boots on with
+      the outbound box body sent unmodified, since availability gates on the
+      server handle and never on registry contents, and that TOOL_SCHEMAS is
+      module-level data that is never empty. The "boots with an empty
+      registry" wording is gone
+    - the pin, either bound, and the comment about the layer sitting above COPY
+      are unchanged, as directed
+
+  [x] content/test/tooling/mcp_hello_tests.py: verification
+    - landed and green: registry shape, the tool payload, the channel-only
+      handle end to end, injection gating on the handle rather than registry
+      contents, unmodified body with no handle, failure-as-ToolResult, the
+      tool-round bound, and the stated timeout
+    - landed and green: test_a_transport_that_fails_to_start_still_yields_a_
+      working_channel patches build_server to a stub object alongside
+      start_streamable_http, asserts build was called and the transport reached
+      once, and so fails for the reason its name claims. The OSError genuinely
+      originates in the transport
+    - landed: test_tool_is_used_as_a_decorator_factory rewritten as specified.
+      The dead wraps= block is deleted; a stub module is installed under
+      sys.modules["mcp.server.mcpserver"] whose MCPServer records its
+      constructor arguments and returns an object whose tool() returns a
+      decorator factory recording the function applied to it; the real
+      build_server() is called and the four assertions are made (constructed
+      once with SERVER_NAME, tool() called, the decorator applied to a function
+      named hello_world). Ungated and green on the bare checkout
+    - landed: the library-dependent assertions split, with the installed-package
+      assertions gated behind
+      @unittest.skipUnless(mcp_hello.python_mcp_available(), ...) on
+      test_the_installed_package_exposes_the_symbol_the_constructor_imports and
+      test_build_server_returns_a_registered_server_from_the_installed_library
+    - outstanding, see closing note 1: the same decorator also landed on
+      test_the_probe_and_the_constructor_target_the_same_module, whose body is
+      stub-only and which this item directs must never be skippable
+
+prerequisite: [RESOLVED, amended at review]
+  - the log's migration-guide text is the installed library's own, not ours.
+    mcp/server/fastmcp.py is a stub with no API whose body raises
+    ModuleNotFoundError(_MESSAGE, name=__name__); _start_mcp_server printed it
+    via f"{type(ex).__name__}: {ex}". No wrapper layer, no divergent tree
+  - the earlier note "Confirmed environment: mcp 2.4.1 at
+    /usr/lib/python3.14/site-packages, on system Python 3.14" described a tree
+    the test runner does not use. The suite executed at review ran under an
+    interpreter with no importable mcp, which is what made the two
+    library-dependent tests fail. The corrected position is that the suite must
+    be green either way, which is why the two assertions above are split rather
+    than merely gated: nothing load-bearing is skippable, and no conclusion in
+    this item depends on which interpreter runs it
+
+closing notes:
+  - 1. open at move, carried forward deliberately. The skip landed on the wrong
+      method. test_the_probe_and_the_constructor_target_the_same_module holds
+      the stub-based path-equality assertions — probe True with the stub
+      installed, probe False with it patched to None — and carries
+      @unittest.skipUnless(mcp_hello.python_mcp_available(), ...). Its body
+      touches no installed package, so the decorator is spurious, and the run
+      shows the cost: that method reports as skipped on the bare checkout. The
+      assertion this item directs must never be skippable, is therefore not
+      running in the environment the suite is normally run in.
+      The gate predicate is the function under test, so the failure is
+      self-referential: a probe broken in any way makes the test skip, which
+      removes the only evidence of the break. The file's own docstring says
+      "only the two assertions that need the installed package itself are
+      gated"; three methods carry the decorator, so docstring and code
+      disagree and the docstring matches this item.
+      Fix is one decorator deletion, no other method changes. The item was
+      moved with this outstanding by explicit owner decision, not because it
+      was verified
+  - 2. injection gating was verified correct while diagnosing: controller gates
+      on mcp_handle is not None, so the failure produced an ordinary turn with
+      no tools advertised and nothing silently dropped
+  - 3. the migration turned out to be two functions' import lines, which is
+      inside the bound this item assumed. The unknowns that made it uncertain —
+      tool() shape, run()'s transport kwarg, streamable_http_app()'s survival —
+      were resolved by reading the installed package rather than by inference
+  - 4. boot_topology_tests.py needed no edit, as predicted: mcp_handle on
+      ClankController.__init__ predates this change, so no constructor signature
+      moved
+  - 5. green at review: 217 tests, OK, skipped=4. Four skips are three library
+      gates of which one is spurious per note 1, plus the parked test-parity
+      skip. A green run with skips is the close condition this item set, and
+      note 1 is the reason that condition is not sufficient on its own
+
+
+D. Surface a stated failure for a mid-turn handler exception, and record the
+   HTTP/1.0 constraint on the stream branch
+
+context: split out of item C rather than absorbed there. Both bullets are
+  narrow, both live in clank-server.py, and the first one is the shape of the
+  gap that let the BufferedStream crash present as an empty answer instead of
+  a failure the client could see.
+  - content/clank-server.py (edited), content/backend/controller.py (read only)
+
+changes:
+  [x] content/clank-server.py: guard the route call in do_POST (and do_GET)
+    - landed as _Handler._route, wrapping entry(argument) and called by both
+      handlers in place of the direct route call. An escaping exception is
+      logged with its traceback and returned as
+      (500, "text/plain", <reason naming the route, exception type and message>)
+    - the route call runs before _write in both handlers, so the non-streaming
+      routes now get a stated status rather than a dropped connection
+    - the case the guard cannot cover — a body that raises while being read,
+      after end_headers() has flushed — is landed separately as
+      _Handler._relay_body, which guards the read loop, logs the reason, and
+      calls _terminate_stream. That writes an observable termination the client
+      can see: an SSE content frame plus data: [DONE] when the content type is
+      event-stream, a plain line otherwise. The status line is not changed,
+      which is correct because the headers are already out
+    - _terminate_stream's own write is guarded for the peer-gone case, and says
+      so rather than swallowing silently
+    - covers every route, as specified. BOX_TIMEOUT_SECONDS is unchanged and
+      this is not an extension of the timeout work
+
+  [x] content/clank-server.py: comment the HTTP/1.0 constraint in _write
+    - landed at the stream branch: it states that neither Content-Length nor
+      Transfer-Encoding is sent, that the client therefore reads until close,
+      and that this is sound only while protocol_version stays HTTP/1.0
+    - the consequence is recorded rather than implied: under HTTP/1.1 a
+      keep-alive response with no length and no chunked framing leaves every
+      reader waiting on an open connection, so bumping the version would hang
+      every streamed turn
+    - the comment classifies changing it as a transport change, not a fix, per
+      the closing note of the relay item
+
+closing notes:
+  - 1. residual at move, stated rather than absorbed: the guard is untested.
+      boot_topology_tests.py is where clank-server behaviour is asserted and
+      nothing there covers _route's 500, _relay_body's note, or
+      _terminate_stream's broken-pipe path. The bullets said "decide by
+      implementing", so this is not a directive violation, but this item's whole
+      subject is a failure that was previously invisible — without an assertion
+      the next refactor can silence it the same way it was silenced the first
+      time
+  - 2. residual at move: do_POST still has one line before the guard that can
+      escape — int(self.headers.get("Content-Length", 0)) raises ValueError on a
+      malformed header, producing precisely the dropped-connection outcome
+      _route exists to prevent. Outside this item's stated scope, which is
+      mid-turn failures, and recorded rather than fixed
+  - 3. item C's closing note asked for this comment and for the do_POST guard to
+      be surfaced rather than absorbed. Both are landed here with the decision
+      made, so neither is carried forward as an open question
+  - 4. neither bullet touched controller.py. The relay's own behaviour was
+      reviewed and closed with item C

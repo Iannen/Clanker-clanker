@@ -1,4 +1,28 @@
 #!/usr/bin/env -S python3 -B
+"""Clanker's HTTP entrypoint.
+
+Degradation of the MCP tool channel is survivable, and is logged as what it is.
+The channel has two halves that fail independently:
+
+- the streamable-http endpoint, which needs python-mcp and a bindable port. When
+  it cannot start, ``_start_mcp_server`` logs the reason and returns a
+  channel-only handle: there is no MCP endpoint, so external clients and
+  ``--http`` are unavailable, but the proxy still executes tool calls;
+- the in-process tool channel, which needs neither. When even that cannot be
+  built, no handle is returned and ``proxy_gpu`` sends the box body unmodified,
+  so an ordinary chat turn is unaffected.
+
+Neither failure empties the registry: ``tool_registry.TOOL_SCHEMAS`` is
+module-level data and is never consulted for availability. What a turn
+advertises gates on the handle alone.
+
+That differs deliberately from the bind-host and asset-canary refusals below,
+which SystemExit because serving in that shape is worse than not serving. A
+missing tool server only costs a tool.
+
+A failure part-way through a turn is handled on its own terms rather than by
+this degradation path: see ``_Handler._route`` and ``_Handler._relay_body``.
+"""
 
 import ipaddress
 import json
@@ -31,20 +55,22 @@ class _Handler(SimpleHTTPRequestHandler):
     def __init__(self, controller: ClankController, *args, **kwargs):
         self.controller = controller
         super().__init__(*args, directory=str(_FRONTEND_DIR), **kwargs)
-        
+
 
     def do_GET(self):
         parsed = urlsplit(self.path)
-        entry = ROUTES.get(("GET", parsed.path))
-        if entry:
-            params = dict(parse_qs(parsed.query))
-            status, ctype, body = entry(self.controller, params)
-            self._write(status, ctype, body)
-        else:
+        key = ("GET", parsed.path)
+        entry = ROUTES.get(key)
+        if not entry:
             super().do_GET()
+            return
+        params = dict(parse_qs(parsed.query))
+        status, ctype, body = self._route(entry, self.controller, params, key)
+        self._write(status, ctype, body)
 
     def do_POST(self):
-        entry = ROUTES.get(("POST", self.path))
+        key = ("POST", self.path)
+        entry = ROUTES.get(key)
         if not entry:
             self._write(404, "text/plain", "Not Found")
             return
@@ -59,8 +85,40 @@ class _Handler(SimpleHTTPRequestHandler):
             except json.JSONDecodeError as ex:
                 self._write(400, "text/plain", f"Malformed JSON body: {ex}")
                 return
-        status, ctype, resp = entry(self.controller, body)
+        # Two arguments: the POST wrapper already closes over the registered
+        # path as a default, so it is not passed again here.
+        status, ctype, resp = self._route(entry, self.controller, body, key)
+
         self._write(status, ctype, resp)
+
+    def _route(self, entry, controller, argument, key):
+        """Run a route, turning an escaping failure into a stated response.
+
+        An exception here unwinds out of ``do_GET``/``do_POST`` and kills the
+        handler thread. For the non-streaming routes that leaves the client with
+        a dropped connection and the only record a traceback in the server log;
+        for a route whose body is a stream, the status line may already be out,
+        and then the client sees a 200 with a truncated body.
+
+        The route call runs before ``_write`` in both handlers, so a failure
+        here can still be reported as a status. It cannot cover the other
+        failure this handler had, which is a body that raises while being read
+        — that is ``_relay_body``, and it cannot change the status line because
+        the headers are already flushed by then.
+        """
+        try:
+            return entry(controller, argument)
+        except Exception as ex:
+            sys.stderr.write(
+                f"Route {key[0]} {key[1]} failed: {type(ex).__name__}: {ex}\n"
+                + traceback.format_exc()
+            )
+            return (
+                500,
+                "text/plain",
+                f"Internal error handling {key[0]} {key[1]}: "
+                f"{type(ex).__name__}: {ex}",
+            )
 
 
     def _write(self, status: int, ctype: str, body):
@@ -68,10 +126,16 @@ class _Handler(SimpleHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-cache")
+            # Neither Content-Length nor Transfer-Encoding is sent, so the
+            # client cannot tell where the body ends and reads until the
+            # connection closes. That is only sound while protocol_version stays
+            # HTTP/1.0: under HTTP/1.1 a keep-alive response with no length and
+            # no chunked framing leaves every reader waiting on a connection
+            # that is still open, so bumping protocol_version would hang every
+            # streamed turn. Changing that is a transport change, not a fix, and
+            # the constraint is recorded here because nothing else states it.
             self.end_headers()
-            while chunk := body.read(1024):
-                self.wfile.write(chunk)
-                self.wfile.flush()
+            self._relay_body(body, ctype)
         elif isinstance(body, dict):
             encoded = json.dumps(body).encode("utf-8")
             self.send_response(status)
@@ -95,15 +159,83 @@ class _Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(encoded)
 
+    def _relay_body(self, body, ctype: str) -> None:
+        """Write a streamed body, and state the reason if it dies mid-turn.
+
+        The loop's ``body.read`` is the call that raises for a turn that stops
+        answering part-way through: ``_open_box`` guards ``urlopen`` with
+        ``BOX_TIMEOUT_SECONDS``, but the blocking reads behind it —
+        ``_read_box_turn`` and ``_LineSource.readline`` — raise straight out of
+        ``read()``. Before this guard the exception reached the handler thread
+        after ``end_headers()`` had flushed, so the client got a 200 with a
+        truncated body: an assistant message that renders empty, with the only
+        record a traceback here.
+
+        The status line cannot be changed at this point, so the stated outcome
+        is a termination the client can observe — an explanatory frame on the
+        same stream — plus the reason in the server log.
+
+        A client that navigates away mid-turn trips the same handler through a
+        broken pipe. That is not a server fault, but it is logged the same way,
+        because the log is where the difference is read rather than guessed.
+        """
+        try:
+            while chunk := body.read(1024):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except Exception as ex:
+            sys.stderr.write(
+                f"Response stream terminated early: {type(ex).__name__}: {ex}\n"
+                + traceback.format_exc()
+            )
+            self._terminate_stream(ctype, ex)
+
+    def _terminate_stream(self, ctype: str, ex: BaseException) -> None:
+        """Tell the client the turn ended, rather than letting it infer that.
+
+        Deliberately not a status change: the headers are out. The note rides
+        the response body, in the framing the content type already implies.
+        """
+        note = (
+            f"[clanker] Stream terminated before the answer completed: "
+            f"{type(ex).__name__}: {ex}. The reason is in the server log."
+        )
+        try:
+            if "event-stream" in ctype:
+                frame = "data: " + json.dumps(
+                    {"choices": [{"delta": {"content": "\n\n" + note + "\n"}}]}
+                )
+                self.wfile.write((frame + "\n\n" + "data: [DONE]\n\n").encode("utf-8"))
+            else:
+                self.wfile.write((note + "\n").encode("utf-8"))
+            self.wfile.flush()
+        except Exception as write_ex:
+            # The peer is already gone — a broken pipe or a reset. There is
+            # nothing left to inform, and the reason above is already logged.
+            sys.stderr.write(
+                f"Could not report the terminated stream to the client: "
+                f"{type(write_ex).__name__}: {write_ex}\n"
+            )
+
 
 class ClankServer(ThreadingHTTPServer):
-    def __init__(self, controller: ClankController, host: str = BIND_HOST, port: int = PORT):
+    def __init__(
+        self,
+        controller: ClankController,
+        host: str = BIND_HOST,
+        port: int = PORT,
+        mcp_handle=None,
+    ):
         super().__init__(
             (host, port),
             lambda *a, **kw: _Handler(controller, *a, **kw),
         )
         self.host = host
         self.port = port
+        # Stopped in run()'s finally block: main() starts the handle, so
+        # teardown belongs wherever the server's own teardown already lives.
+        # May be a channel-only handle, whose stop() is a no-op.
+        self.mcp_handle = mcp_handle
 
     def run(self):
         print(f"Clanker server listening on http://{self.host}:{self.port}")
@@ -112,6 +244,11 @@ class ClankServer(ThreadingHTTPServer):
         except KeyboardInterrupt:
             pass
         finally:
+            if self.mcp_handle is not None:
+                try:
+                    self.mcp_handle.stop()
+                except Exception as ex:
+                    print(f"MCP server did not stop cleanly: {type(ex).__name__}: {ex}")
             self.server_close()
 
 
@@ -224,6 +361,68 @@ def _assert_topology(code_root: Path, asset_root: Path, projects_root: Path) -> 
         )
 
 
+def _start_mcp_server():
+    """Start the hello_world MCP server. Never fatal on any path.
+
+    Returns a handle, or None. A handle is returned in three shapes, and each
+    logs a different thing because what still works differs:
+
+    - endpoint plus channel: python-mcp imported and the port bound;
+    - channel only, no endpoint: the endpoint half failed. External MCP clients
+      and ``--http`` are unavailable; the proxy still executes tool calls;
+    - None: the module itself could not be imported, so there is no dispatch
+      table and therefore no channel. ``proxy_gpu`` sends the box body
+      unmodified.
+
+    The registry is never reported as empty here, because it is not:
+    ``tool_registry.TOOL_SCHEMAS`` is module-level data. Availability gates on
+    the handle, and the log says so. Boot continues either way; see this
+    module's docstring for why that differs from the refusals above.
+    """
+    try:
+        import mcp_hello
+    except ImportError as ex:
+        # This is mcp_hello failing to import, not python-mcp: mcp_hello keeps
+        # the library import inside build_server. Without the module there is no
+        # dispatch table, so the channel is genuinely gone.
+        print(
+            "MCP server not started: mcp_hello could not be imported "
+            f"({ex}). No endpoint and no tool channel; the box body is sent "
+            "unmodified. Boot continuing."
+        )
+        return None
+
+    try:
+        server = mcp_hello.build_server()
+        handle = mcp_hello.start_streamable_http(server)
+    except Exception as ex:
+        reason = f"{type(ex).__name__}: {ex}"
+        try:
+            handle = mcp_hello.build_channel_handle()
+        except Exception as channel_ex:
+            print(
+                "MCP server not started: "
+                f"{reason}. The tool channel could not be built either "
+                f"({type(channel_ex).__name__}: {channel_ex}). No endpoint and "
+                "no tool channel; the box body is sent unmodified. Boot "
+                "continuing."
+            )
+            return None
+
+        print(
+            "MCP endpoint not started: "
+            f"{reason}. No endpoint — external MCP clients and --http are "
+            "unavailable — but the in-process tool channel still serves the "
+            "proxy. Boot continuing."
+        )
+        return handle
+
+    # Only claimed when there is actually a url to claim.
+    if handle.url is not None:
+        print(f"MCP server listening on {handle.url}.")
+    return handle
+
+
 def main() -> None:
     asset_root = _resolve_asset_root(_CODE_ROOT)
     projects_root = _resolve_projects_root(_CODE_ROOT)
@@ -240,13 +439,18 @@ def main() -> None:
     prompt_service = PromptServiceImpl(files=files_adapter)
     executor = ExecutorServiceImpl(files=files_adapter, cfg_ingestor=cfg_ingestor)
 
+    # Started before the controller is constructed so the handle can be handed
+    # in; the same handle is stopped by ClankServer.run()'s finally block.
+    mcp_handle = _start_mcp_server()
+
     controller = ClankController(
         prompt_service=prompt_service,
         ingestion=ingestion,
         executor=executor,
         gpu_box_url=GPU_BOX_URL,
+        mcp_handle=mcp_handle,
     )
-    server = ClankServer(controller)
+    server = ClankServer(controller, mcp_handle=mcp_handle)
     server.run()
 
 

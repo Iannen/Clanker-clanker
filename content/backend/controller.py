@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 from backend.core import engine_deps as d
 from backend.asset_ingestion.stream_monitor import StreamMonitor
+from backend.tooling import MCPClient, tool_registry
 
 ROUTES: dict[tuple[str, str], Callable] = {}
 
@@ -17,6 +18,39 @@ MODES: tuple[str, ...] = (
     "/api/mode/strata",
     "/api/mode/basalt",
 )
+
+# Tool rounds permitted in one turn. A model that keeps asking past this gets
+# the last response and a stated note: an unbounded loop against a box that
+# never stops requesting is an outage, not a feature.
+MAX_TOOL_ROUNDS = 5
+
+# Appended, verbatim, when the bound is exhausted rather than left silent.
+TOOL_ROUND_EXHAUSTION_NOTE = (
+    "\n\n[clanker] Stopped after "
+    f"{MAX_TOOL_ROUNDS} tool rounds: the model kept requesting tool calls. "
+    "The last response is shown as received."
+)
+
+# Stated timeout for every outbound call to the box, in seconds.
+#
+# This path had none. urlopen() with no timeout blocks for as long as the OS
+# keeps retrying, and the two readers downstream — _read_box_turn and
+# _LineSource.readline — block on the socket for the same reason. A box that
+# opens a stream and never terminates it therefore held a handler thread
+# indefinitely, with no traceback to explain the missing turn.
+#
+# One value covers all three because they are one interaction: the socket
+# timeout applies per blocking operation, so a box that is steadily producing
+# frames is not cut off, while a box that goes quiet mid-stream is.
+#
+# ThreadingHTTPServer means a hung handler does not stop other requests, so a
+# whole-server halt does not originate here.
+BOX_TIMEOUT_SECONDS = 60.0
+
+# Read size for the relay's internal buffering. The writer asks for whatever it
+# asks for; the relay may need several of those to accumulate a whole line, so
+# it reads at its own granularity and hands back complete lines.
+_RELAY_READ_SIZE = 65536
 
 # Markers that turn a URLError into "clanker is pointed at something that
 # cannot answer as itself" — a TLS handshake against the Tailscale name, or a
@@ -49,6 +83,570 @@ def _classify_box_failure(reason: str) -> str:
     )
 
 
+def inject_tool_definitions(body: dict | None, client: MCPClient | None) -> dict | None:
+    """A copy of ``body`` carrying the registry's declarations.
+
+    Returns ``body`` itself, unmodified, when there is nothing to inject: no
+    registry entries, no usable server handle, or no body. A missing MCP server
+    must never degrade an ordinary chat turn, so this never raises and never
+    replaces the caller's dict.
+    """
+    if body is None or client is None or not client.available:
+        return body
+    if tool_registry.is_empty():
+        return body
+
+    definitions = tool_registry.tool_definitions()
+    if not definitions:
+        return body
+
+    injected = dict(body)
+    injected["tools"] = definitions
+    return injected
+
+
+def _response_status(resp) -> int:
+    """The relayed status, falling back to 200 when the response carries none.
+
+    A status that is not an int is treated as absent rather than raised on:
+    the pass-through must not turn an unexpected response shape into a dropped
+    connection.
+    """
+    status = getattr(resp, "status", None)
+    if status is None:
+        status = getattr(resp, "code", None)
+    return status if isinstance(status, int) else 200
+
+
+def _response_content_type(resp) -> str:
+    """The relayed content type, falling back to text/event-stream when absent."""
+    headers = getattr(resp, "headers", None)
+    getter = getattr(headers, "get", None)
+    if getter is None:
+        return "text/event-stream"
+    return getter("Content-Type", "text/event-stream") or "text/event-stream"
+
+
+def _as_bytes(body) -> bytes:
+    """Normalise a tool-round continuation body to bytes.
+
+    ``_finish_tool_rounds`` has three return shapes and exactly one of them is
+    bytes:
+
+    - ``_emit_final`` returns a ``BufferedStream``, whose ``read()`` yields the
+      rendered SSE;
+    - a relayed ``HTTPError`` body is the bytes of ``err.read()``;
+    - the 502 from ``_classify_box_failure`` is ``str``.
+
+    Normalising here, at the one point the relay reads the tuple, keeps a second
+    return shape out of ``_finish_tool_rounds``. Leaving it unnormalised fails
+    in the writer rather than here: ``_Handler._write`` takes the stream branch
+    on the outer object and reaches ``wfile.write(chunk)`` with whatever came
+    back, so a ``BufferedStream`` or a ``str`` raises "a bytes-like object is
+    required" — after ``end_headers()`` has already flushed. The client then
+    sees a 200 with a truncated body, i.e. an empty answer, not an error.
+
+    Anything outside those three shapes is a programming error, so it raises
+    with the type named rather than being silently coerced.
+    """
+    read = getattr(body, "read", None)
+    if callable(read):
+        body = read()
+    if isinstance(body, bytes):
+        return body
+    if isinstance(body, str):
+        return body.encode("utf-8")
+    raise TypeError(
+        "a tool-round continuation body must be bytes, str, or expose read(); "
+        f"got {type(body).__name__}"
+    )
+
+
+def _merge_tool_call(target: dict[int, dict], fragment: dict) -> None:
+    """Fold one streamed tool_calls fragment into the call it belongs to.
+
+    Engines split a call across deltas: the id and function name arrive first,
+    the arguments arrive as many small pieces. Index is the only key that ties
+    them together.
+    """
+    if not isinstance(fragment, dict):
+        return
+    try:
+        index = int(fragment.get("index", 0))
+    except (TypeError, ValueError):
+        index = 0
+
+    entry = target.setdefault(index, {"id": "", "name": "", "arguments": ""})
+
+    call_id = fragment.get("id")
+    if call_id:
+        entry["id"] = call_id
+
+    function = fragment.get("function")
+    if not isinstance(function, dict):
+        return
+    if function.get("name"):
+        entry["name"] += function["name"]
+    arguments = function.get("arguments")
+    if isinstance(arguments, str):
+        entry["arguments"] += arguments
+
+
+def _parse_arguments(call: dict) -> dict:
+    """Tool arguments as a dict, tolerating an empty or malformed fragment."""
+    raw = call.get("arguments")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+class _BoxTurn:
+    """One response as seen by the proxy: content, reasoning and tool calls."""
+
+    def __init__(self):
+        self.content_parts: list[str] = []
+        self.reasoning_parts: list[str] = []
+        self.tool_calls: dict[int, dict] = {}
+        self.finish_reason: str | None = None
+        # How many leading content parts the client has already received. A
+        # turn read by the lazy relay path may start with one: its prelude was
+        # forwarded verbatim before the tool call was noticed, and re-emitting
+        # it in the continuation would put the same text in the one turn twice.
+        self.flushed_parts: int = 0
+
+    @property
+    def content(self) -> str:
+        return "".join(self.content_parts)
+
+    @property
+    def calls(self) -> list[dict]:
+        return [self.tool_calls[index] for index in sorted(self.tool_calls)]
+
+    def as_message(self) -> dict:
+        """The assistant message as issued.
+
+        Every content part, flushed ones included. The model has to see the
+        message it sent; whether the client already received part of it is a
+        transport question and belongs to ``flushed_parts``, not here.
+        """
+        message: dict[str, Any] = {"role": "assistant"}
+        message["content"] = self.content or None
+        if self.calls:
+            message["tool_calls"] = [
+                {
+                    "id": call["id"],
+                    "type": "function",
+                    "function": {
+                        "name": call["name"],
+                        "arguments": call["arguments"] or "{}",
+                    },
+                }
+                for call in self.calls
+            ]
+        return message
+
+
+def _frame(line: bytes) -> dict:
+    """The parsed payload of one SSE line, or {} when the line carries none.
+
+    Shared by the buffered reader and the relay's tool-call check so the two
+    cannot disagree about what counts as a frame.
+    """
+    text = line.decode("utf-8", errors="ignore").strip()
+    if not text.startswith("data:"):
+        return {}
+
+    payload = text[len("data:"):].strip()
+    if not payload or payload == "[DONE]":
+        return {}
+
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        return {}
+
+    return data if isinstance(data, dict) else {}
+
+
+def _choice_of(frame: dict) -> dict:
+    choices = frame.get("choices") or []
+    if not choices:
+        return {}
+    choice = choices[0]
+    return choice if isinstance(choice, dict) else {}
+
+
+def _delta_of(frame: dict) -> dict:
+    delta = _choice_of(frame).get("delta")
+    return delta if isinstance(delta, dict) else {}
+
+
+def _line_carries_tool_call(line: bytes) -> bool:
+    fragments = _delta_of(_frame(line)).get("tool_calls")
+    return isinstance(fragments, list) and bool(fragments)
+
+
+def _text_of(content: Any) -> str:
+    """Content as text, joining the list-of-parts form some engines stream."""
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    return content if isinstance(content, str) else ""
+
+
+def _content_of(data: bytes) -> str:
+    """The content text of one chunk of frames, joined as the reader joins it."""
+    parts = []
+    for line in data.splitlines():
+        text = _text_of(_delta_of(_frame(line)).get("content"))
+        if text:
+            parts.append(text)
+    return "".join(parts)
+
+
+def _split_complete_lines(data: bytes) -> tuple[bytes, bytes]:
+    """Split off the newline-terminated lines, holding the remainder.
+
+    ``resp.read(size)`` returns no line alignment, so a frame carrying
+    ``tool_calls`` can straddle two reads. Scanning each fragment on its own
+    finds the call in neither half: both halves fail to parse, the frames are
+    relayed as ordinary content, the turn reaches EOF, the switch never fires,
+    and the tool call is dropped without trace — an empty answer, and a second
+    independent route to the same symptom as the unnormalised continuation.
+
+    So the unit of detection is a complete line, not whatever the socket
+    buffered. ``StreamMonitor`` already applies this discipline via its own
+    ``line_buffer``; the relay now does too.
+    """
+    last = data.rfind(b"\n")
+    if last == -1:
+        return b"", data
+    return data[: last + 1], data[last + 1 :]
+
+
+def _split_at_first_tool_call(chunk: bytes) -> tuple[bytes, list[bytes]]:
+    """Split a chunk at the first frame carrying a tool call.
+
+    Returns (relayable prefix, lines from the tool-call frame onward). The
+    prefix is a slice of the original chunk rather than re-rendered frames, so
+    what the client receives is byte for byte what the box sent. The remainder
+    starts *at* the tool-call line: that frame must not be relayed, but it must
+    still be read, because it is the call this turn has to execute.
+
+    The second element is a **list** of lines, each already newline-terminated
+    by ``splitlines(keepends=True)``. Callers handing it to something expecting
+    bytes must join it first — see ``_switch_on``.
+
+    ``chunk`` is one relayed read, which may be a single line. It is not the
+    whole response, and not even everything relayed before the switch: the
+    relay's accumulated prelude lives in ``_LazyToolStream._relayed_parts``, not
+    in this chunk.
+
+    Callers must hand it newline-terminated lines only — see
+    ``_split_complete_lines``.
+    """
+    lines = chunk.splitlines(keepends=True)
+    total = 0
+    for index, line in enumerate(lines):
+        if _line_carries_tool_call(line):
+            return chunk[:total], lines[index:]
+        total += len(line)
+    return chunk, []
+
+
+def _read_box_turn(resp) -> _BoxTurn:
+    """Consume one SSE response from the box into a single turn.
+
+    Tool-call payloads are deliberately kept out of ``content``: they are not
+    text for the client to read, they are instructions to execute.
+
+    The reads here block on the socket; they are bounded by
+    ``BOX_TIMEOUT_SECONDS`` rather than unbounded.
+    """
+    turn = _BoxTurn()
+
+    while True:
+        line = resp.readline()
+        if not line:
+            break
+
+        frame = _frame(line)
+        if not frame:
+            continue
+
+        choice = _choice_of(frame)
+        delta = _delta_of(frame)
+
+        content = _text_of(delta.get("content"))
+        if content:
+            turn.content_parts.append(content)
+
+        reasoning = delta.get("reasoning_content")
+        if not reasoning:
+            reasoning = delta.get("reasoning")
+        if isinstance(reasoning, str) and reasoning:
+            turn.reasoning_parts.append(reasoning)
+
+        fragments = delta.get("tool_calls") or []
+        if isinstance(fragments, list):
+            for fragment in fragments:
+                _merge_tool_call(turn.tool_calls, fragment)
+
+        finish_reason = choice.get("finish_reason")
+        if isinstance(finish_reason, str) and finish_reason:
+            turn.finish_reason = finish_reason
+
+    return turn
+
+
+def _render_sse(chunks: list[dict]) -> bytes:
+    """Frames the client's SSE reader expects: one delta per chunk, then done."""
+    lines = ["data: " + json.dumps(chunk) for chunk in chunks]
+    lines.append("data: [DONE]")
+    return ("\n".join(lines) + "\n\n").encode("utf-8")
+
+
+def _content_chunk(text: str) -> dict:
+    return {"choices": [{"delta": {"content": text}}]}
+
+
+def _tool_call_frame(call_id: str, name: str, arguments: str) -> dict:
+    """A frame shaped the way a box streams a tool call: name and id first,
+    arguments in pieces."""
+    return {
+        "choices": [{
+            "delta": {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": arguments},
+                    }
+                ]
+            }
+        }]
+    }
+
+
+class BufferedStream:
+    """A whole response body handed to the writer in one read.
+
+    Used when a turn ran tool rounds: the client reads a single response body
+    to completion, so that turn arrives whole rather than incrementally.
+    """
+
+    def __init__(self, data: bytes):
+        self._data = data
+        self._sent = False
+
+    def read(self, size=-1) -> bytes:
+        if self._sent:
+            return b""
+        self._sent = True
+        return self._data
+
+
+class _LineSource:
+    """The remainder of one response: bytes already in hand, then the socket.
+
+    The relay reads by chunk and the tool reader reads by line. When the relay
+    switches it has already split part of a chunk, so it hands over the bytes
+    from the tool-call frame onward — including any unterminated tail beyond it.
+    This buffers across whatever read granularity the response offers, so the
+    rest of the first response is read exactly once, in order, and with no
+    dependence on a frame arriving in one piece.
+    """
+
+    def __init__(self, response, initial: bytes = b""):
+        self._response = response
+        self._pending = initial
+
+    def readline(self) -> bytes:
+        while b"\n" not in self._pending:
+            chunk = self._response.read(_RELAY_READ_SIZE)
+            if not chunk:
+                break
+            self._pending += chunk
+
+        if not self._pending:
+            return b""
+
+        head, sep, tail = self._pending.partition(b"\n")
+        self._pending = tail
+        return head + sep
+
+
+class _LazyToolStream:
+    """Relays a tool-active turn as it arrives, and buffers once it asks.
+
+    The buffering decision belongs to the response, not to the handle. An
+    earlier version buffered every turn whenever the tool channel was up, which
+    cost streaming for ordinary chat; this relays eagerly and switches only
+    when a frame carries a non-empty ``tool_calls``.
+
+    Detection is line-based: reads are accumulated until a newline-terminated
+    line exists, and only complete lines are scanned. A boundary that lands
+    mid-frame is therefore harmless rather than fatal. Two consequences follow
+    and are handled below — a single ``read()`` may return exactly one line, so
+    nothing downstream may assume it consumed everything the box had buffered;
+    and a turn that emits text before asking for a tool spans several reads, so
+    the prelude is accumulated rather than read off the final chunk.
+
+    On switch: the bytes already relayed stay relayed, the rest of the first
+    response is drained, the tool rounds run, and the final answer is emitted as
+    a continuation of the same turn. A model that calls a tool immediately — the
+    hello_world case — leaks nothing, because the switch lands on the first
+    frame. A model that emits text first has that text streamed and the answer
+    appended; that is the accepted cost of not changing the frontend's read
+    contract.
+
+    The continuation is normalised to bytes via ``_as_bytes`` before it is
+    handed to the writer, because the tool-round path's bodies are not all
+    bytes.
+
+    ``StreamMonitor`` still sees ``delta.content`` only. Tool-call detection
+    lives here, in the controller, rather than as an extension of the monitor:
+    the monitor's job is envelope close tags, and it has no business knowing
+    what a tool call looks like.
+    """
+
+    def __init__(self, controller, response, monitor, path: str, body: dict, messages: list):
+        self._controller = controller
+        self._response = response
+        self._monitor = monitor
+        self._path = path
+        self._body = body
+        self._messages = messages
+        self._switched = False
+        self._continuation: bytes | None = None
+        # Bytes read but not yet attributable to a complete line. Held until
+        # its terminator arrives; never scanned, never relayed.
+        self._pending = b""
+        # Content relayed so far, one entry per read that carried some. The
+        # client has seen all of it, so the continuation must not repeat any of
+        # it — and the model must see all of it in the assistant message, so it
+        # cannot be dropped either.
+        self._relayed_parts: list[str] = []
+
+    def read(self, size=-1) -> bytes:
+        if self._switched:
+            return self._flush_continuation()
+
+        data = self._read_relayed(size)
+        if not data:
+            self._switched = True
+            self._close_response()
+            return b""
+
+        complete, remainder = _split_complete_lines(data)
+        self._pending = remainder
+
+        if not complete:
+            # EOF on an unterminated tail. Nothing can be detected in a frame
+            # that never terminated, and holding the bytes back would end the
+            # response before the continuation — so relay what arrived. No tool
+            # round can follow, so the prelude is not consulted.
+            self._switched = True
+            self._close_response()
+            return data
+
+        if _split_at_first_tool_call(complete)[1]:
+            return self._switch_on(complete)
+
+        if self._monitor.process_chunk(complete):
+            print(f"Halting generation: detected {self._monitor.detected_tags}")
+            self._switched = True
+            self._close_response()
+            return complete
+
+        relayed = _content_of(complete)
+        if relayed:
+            self._relayed_parts.append(relayed)
+        return complete
+
+    def _read_relayed(self, size: int) -> bytes:
+        """Read until a whole line is buffered, or the box is done.
+
+        Looping here rather than returning early matters: the writer treats a
+        falsy chunk as end-of-response, so handing back b"" because this read
+        happened to hold no terminator would truncate the turn.
+        """
+        buffer = self._pending
+        while b"\n" not in buffer:
+            chunk = self._response.read(size)
+            if not chunk:
+                break
+            buffer += chunk
+        return buffer
+
+    def _switch_on(self, chunk: bytes) -> bytes:
+        """Stop relaying at the tool call, and take over the turn."""
+        prefix, tail = _split_at_first_tool_call(chunk)
+
+        turn = _BoxTurn()
+
+        # The prelude is every content byte relayed before the call, not just
+        # the ones in ``prefix``. The relay hands back one line at a time, so a
+        # model that emits text and then asks for a tool spans several reads,
+        # and the earlier ones are already gone from here. Deriving the prelude
+        # from this chunk alone produced an assistant message with no content —
+        # the model shown a message it never wrote, and its own text lost from
+        # the conversation the next round continues.
+        current = _content_of(prefix)
+        if current:
+            self._relayed_parts.append(current)
+        prelude = "".join(self._relayed_parts)
+        if prelude:
+            # The client has this text; the continuation must not repeat it.
+            # One joined part, so ``flushed_parts`` is one.
+            turn.content_parts.append(prelude)
+            turn.flushed_parts = 1
+
+        # ``tail`` starts at the tool-call frame, so that frame is read rather
+        # than relayed. It arrives as a list of newline-terminated lines from
+        # ``_split_at_first_tool_call``, so it is joined into bytes to match the
+        # buffer ``_LineSource`` expects; joining loses nothing because each
+        # line already carries its terminator. Any bytes of the frame after it
+        # that arrived in the same read are in ``self._pending``, which goes
+        # after — that is the order they were read in.
+        source = _LineSource(self._response, initial=b"".join(tail) + self._pending)
+        self._pending = b""
+
+        drained = _read_box_turn(source)
+        turn.content_parts.extend(drained.content_parts)
+        turn.reasoning_parts = drained.reasoning_parts
+        turn.tool_calls = drained.tool_calls
+        turn.finish_reason = drained.finish_reason
+
+        self._switched = True
+        self._close_response()
+        _status, _ctype, body = self._controller._finish_tool_rounds(
+            self._path, self._body, self._messages, turn
+        )
+        self._continuation = _as_bytes(body)
+
+        # An empty prefix must not yield b"": the writer reads until a falsy
+        # chunk, and that would end the response before the continuation.
+        return prefix if prefix else self._flush_continuation()
+
+    def _flush_continuation(self) -> bytes:
+        if self._continuation is None:
+            return b""
+        pending, self._continuation = self._continuation, None
+        return pending
+
+    def _close_response(self) -> None:
+        close = getattr(self._response, "close", None)
+        if close is not None:
+            close()
+
+
 def GET(path: str):
     def deco(fn):
         ROUTES[("GET", path)] = fn
@@ -74,28 +672,55 @@ class ManagedStream:
     def read(self, size=-1):
         if self._cut_off:
             return b""
-            
+
         chunk = self.response.read(size)
         if not chunk:
             self._cut_off = True
             self.response.close()
             return b""
-            
+
         if self.monitor.process_chunk(chunk):
             print(f"Halting generation: detected {self.monitor.detected_tags}")
             self._cut_off = True
             self.response.close()
             return chunk
-            
+
         return chunk
 
 
 class ClankController:
-    def __init__(self, prompt_service, ingestion, executor, gpu_box_url: str):
+    def __init__(
+        self,
+        prompt_service,
+        ingestion,
+        executor,
+        gpu_box_url: str,
+        mcp_handle=None,
+    ):
         self.prompt_service = prompt_service
         self.ingestion = ingestion
         self.executor = executor
         self.gpu_box_url = gpu_box_url
+        # Any object exposing .channel is enough; None keeps the tool path off.
+        self.mcp_handle = mcp_handle
+        self.mcp_client = (
+            MCPClient(getattr(mcp_handle, "channel", None))
+            if mcp_handle is not None
+            else None
+        )
+
+    @property
+    def tool_channel_active(self) -> bool:
+        """Whether this turn may advertise and execute tools.
+
+        Both halves are required. An empty registry means nothing to declare;
+        an unavailable handle means a declared tool could not be run.
+        """
+        return (
+            self.mcp_client is not None
+            and self.mcp_client.available
+            and not tool_registry.is_empty()
+        )
 
     @GET("/api/boot")
     def boot(self, params: dict) -> tuple[int, str, str | dict]:
@@ -112,7 +737,7 @@ class ClankController:
         repo_name = body.get("repo_name")
         if not repo_name:
             return (400, "text/plain", "Missing 'repo_name'")
-            
+
         result = self.ingestion.initialize_workspace(repo_name)
         return (200, "application/json", asdict(result))
 
@@ -137,7 +762,7 @@ class ClankController:
             repo_name, domain, prompt, tree, error_count = self.ingestion.process_message(body)
             call_result, updated_error_count = self.executor.execute(repo_name, domain, prompt, tree, error_count)
             harness_reply = self.prompt_service.generate_harness_reply(repo_name, call_result)
-            
+
         except Exception as ex:
             return (500, "text/plain", f"Ingest failed: {ex}")
 
@@ -150,8 +775,8 @@ class ClankController:
             "prompt": asdict(prompt) if prompt is not None else None,
         })
 
-    @POST("/v1/chat/completions")
-    def proxy_gpu(self, body: dict | None, path: str) -> tuple[int, str, Any]:
+    def _open_box(self, path: str, body: dict | None):
+        """One outbound request to the box. Returns (resp, None) or (None, failure)."""
         req_headers: dict[str, str] = {}
         data = None
         if body is not None:
@@ -166,34 +791,151 @@ class ClankController:
         )
 
         try:
-            resp = urllib.request.urlopen(req)
+            # Stated timeout: see BOX_TIMEOUT_SECONDS. The same value bounds the
+            # blocking reads on the response, so a box that opens a stream and
+            # never terminates it cannot hold this handler thread forever.
+            return urllib.request.urlopen(req, timeout=BOX_TIMEOUT_SECONDS), None
         except urllib.error.HTTPError as err:
             # The box answered. Relay its status and body verbatim rather than
             # letting the failure present as a dropped connection. err.read()
             # is bytes; the writer's bytes branch carries the length.
-            return (
+            return None, (
                 err.code,
                 err.headers.get("Content-Type", "application/json"),
                 err.read(),
             )
         except urllib.error.URLError as err:
             reason = getattr(err.reason, "strerror", None) or str(err.reason)
-            return (502, "text/plain", _classify_box_failure(reason))
+            return None, (502, "text/plain", _classify_box_failure(reason))
         except TimeoutError as err:
-            return (
+            return None, (
                 502,
                 "text/plain",
                 _classify_box_failure(f"timed out waiting for the box: {err}"),
             )
 
+    def _outbound(self, base_body: dict, messages: list) -> dict:
+        """The box body for a tool round: the caller's body, messages replaced."""
+        outbound = dict(base_body)
+        outbound["messages"] = messages
+        return outbound
+
+    def _finish_tool_rounds(
+        self, path: str, base_body: dict, messages: list, turn: _BoxTurn
+    ) -> tuple[int, str, Any]:
+        """Run the tool rounds starting from a response that has already been read.
+
+        Every iteration either ends with a turn carrying no tool call, or
+        appends the assistant message as issued plus one tool-role message per
+        call and calls the box again. A failed execution appends the failure
+        text and continues — the model decides what to do next, and the turn is
+        not aborted. When the bound is exhausted the last response is emitted
+        with a stated note.
+
+        Content accumulates across rounds. The rounds are one assistant turn as
+        the client sees it, so text the model emitted before asking for a tool
+        is not discarded by the answer that follows it. Content parts already
+        flushed are skipped rather than dropped: the model still receives them
+        in the assistant message, and the client still has them in the stream.
+
+        The third element of the tuple is not necessarily bytes — a
+        ``BufferedStream`` from ``_emit_final``, bytes from a relayed
+        ``HTTPError``, ``str`` from the 502. Callers normalise through
+        ``_as_bytes`` rather than this function growing a second shape.
+
+        Takes ``turn`` as an argument so the relay path can hand over the first
+        response it read itself, rather than opening the box a second time.
+        """
+        emitted = _BoxTurn()
+        rounds = 0
+
+        while turn.calls:
+            rounds += 1
+            if rounds > MAX_TOOL_ROUNDS:
+                break
+
+            emitted.content_parts.extend(turn.content_parts[turn.flushed_parts:])
+            messages.append(turn.as_message())
+            for call in turn.calls:
+                result = self.mcp_client.call(call["name"], _parse_arguments(call))
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call["id"],
+                    "content": result.as_tool_content(),
+                })
+
+            resp, failure = self._open_box(path, self._outbound(base_body, messages))
+            if failure is not None:
+                return failure
+            try:
+                turn = _read_box_turn(resp)
+            finally:
+                close = getattr(resp, "close", None)
+                if close is not None:
+                    close()
+
+        # The final round's text belongs to the same turn whether the loop
+        # ended on an answer or on the bound.
+        emitted.content_parts.extend(turn.content_parts[turn.flushed_parts:])
+
+        note = TOOL_ROUND_EXHAUSTION_NOTE if turn.calls else None
+        return self._emit_final(emitted, note=note)
+
+    def _emit_final(self, turn: _BoxTurn, note: str | None) -> tuple[int, str, Any]:
+        chunks = [_content_chunk(part) for part in turn.content_parts if part]
+        if note:
+            chunks.append(_content_chunk(note))
+        if not chunks:
+            chunks.append(_content_chunk(""))
+        return (200, "text/event-stream", BufferedStream(_render_sse(chunks)))
+
+    @POST("/v1/chat/completions")
+    def proxy_gpu(self, body: dict | None, path: str) -> tuple[int, str, Any]:
+        # No body, or no tool channel: the pure pass-through below. This keeps
+        # an ordinary chat turn byte-identical when MCP is absent.
+        if body is None or not self.tool_channel_active:
+            resp, failure = self._open_box(path, body)
+            if failure is not None:
+                return failure
+
+            monitor = StreamMonitor()
+            managed_stream = ManagedStream(resp, monitor)
+            # Status and content type are read defensively: an absent MCP
+            # server must not degrade an ordinary chat turn, so an unexpected
+            # response shape is relayed with a fallback rather than raised on.
+            return (
+                _response_status(resp),
+                _response_content_type(resp),
+                managed_stream,
+            )
+
+        # Tools are declared, so a tool call may still arrive — but that is no
+        # reason to buffer the whole turn. The response is relayed as it arrives
+        # and only a turn that actually asks for a tool is taken over, so
+        # pure-text chat keeps streaming with the MCP handle up.
+        outbound = inject_tool_definitions(body, self.mcp_client)
+        messages = outbound.get("messages")
+        if not isinstance(messages, list):
+            return (400, "text/plain", "Tool rounds require a 'messages' list in the request body.")
+
+        resp, failure = self._open_box(path, outbound)
+        if failure is not None:
+            return failure
+
         monitor = StreamMonitor()
-        managed_stream = ManagedStream(resp, monitor)
-        
-        return (resp.status, resp.headers.get("Content-Type", "text/plain"), managed_stream)
+        return (
+            _response_status(resp),
+            _response_content_type(resp),
+            _LazyToolStream(self, resp, monitor, path, outbound, list(messages)),
+        )
 
 
 # One registration per declared mode, so a new mode is added to MODES alone.
 # Unknown /api/mode/<name> paths are not registered here and therefore miss
 # ROUTES, where do_POST already answers them with 404.
+#
+# Every mode path fans out to proxy_gpu, and proxy_gpu merges the registry's
+# schema list into the outbound body, so this one registration point covers
+# tool injection on /v1/chat/completions and on all four /api/mode/* routes.
 for _mode_path in MODES:
     POST(_mode_path)(ClankController.proxy_gpu)
