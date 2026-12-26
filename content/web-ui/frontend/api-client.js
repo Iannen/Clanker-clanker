@@ -96,7 +96,11 @@ export class ApiClient {
         return this.#post(path, {}, 'mode');
     }
 
-    async streamChatCompletion({ messages, max_tokens, onContent, onReasoning, onPrefill, onPerformanceTimings } = {}) {
+    // `onTurnEntries` receives the ordered sequence this turn produced:
+    // assistant entries and tool results in arrival order. A box that never
+    // sends either delta field yields an empty array, so an ordinary chat turn
+    // is unaffected and the caller falls back to the text aggregate.
+    async streamChatCompletion({ messages, max_tokens, onContent, onReasoning, onPrefill, onPerformanceTimings, onTurnEntries } = {}) {
         // No model field is sent: the box resolves an omitted model to
         // "default". Pinning one here would override that for every caller.
         const response = await fetch('/v1/chat/completions', {
@@ -130,6 +134,36 @@ export class ApiClient {
         let buffer = '';
         let timings = null;
 
+        // --- tool sequence assembly ---
+        // Ordered, and the caller's history is built from it rather than from
+        // the text aggregate: one turn that goes text, call A, text, call B,
+        // answer is five messages, and no single assistant message can carry
+        // both results without losing where each text block sat.
+        const entries = [];
+        // index -> the call being folded. Engines split a call across deltas,
+        // so index is the only key that ties the pieces together — the same
+        // rule the proxy applies server-side in _merge_tool_call.
+        let callSlots = new Map();
+        // The assistant entry currently collecting. Null outside a sequence:
+        // plain text with no preceding tool result is the aggregate's business,
+        // not the sequence's.
+        let openAssistant = null;
+
+        const openAssistantEntry = () => {
+            openAssistant = { kind: 'assistant', content: '', tool_calls: [] };
+            entries.push(openAssistant);
+            callSlots = new Map();
+        };
+
+        // A content frame belongs to the sequence only once the sequence has
+        // something to be after — that is, after a tool result. Until then it
+        // is streamed text and nothing else.
+        const continuesSequence = () => entries.at(-1)?.kind === 'tool';
+
+        // One frame in, one delta field of it read. The tool-call and
+        // tool-result branches each finish the frame, so they return rather
+        // than falling through to the content branch below — `continue` is not
+        // available here, this being a callback and not a loop.
         const processLine = (line) => {
             if (!line.startsWith('data: ')) return;
 
@@ -159,10 +193,70 @@ export class ApiClient {
                     onReasoning(reasoningToken);
                 }
 
+                const fragments = Array.isArray(delta.tool_calls) ? delta.tool_calls : null;
+
+                if (fragments && fragments.length) {
+                    // An assembled call. Its content is the round's whole text
+                    // and belongs to the entry, not to the display aggregate:
+                    // anything already streamed was forwarded when it arrived.
+                    if (!openAssistant || entries.at(-1) !== openAssistant) {
+                        openAssistantEntry();
+                    }
+
+                    const entryText = toDeltaString(delta.content);
+                    if (entryText) openAssistant.content = entryText;
+
+                    for (const fragment of fragments) {
+                        if (!fragment || typeof fragment !== 'object') continue;
+
+                        const index = Number.isInteger(fragment.index) ? fragment.index : 0;
+                        let call = callSlots.get(index);
+                        if (!call) {
+                            call = { id: '', name: '', arguments: '' };
+                            callSlots.set(index, call);
+                            openAssistant.tool_calls.push(call);
+                        }
+
+                        if (fragment.id) call.id = fragment.id;
+
+                        const fn = fragment.function;
+                        if (fn && typeof fn === 'object') {
+                            if (typeof fn.name === 'string') call.name += fn.name;
+                            if (typeof fn.arguments === 'string') call.arguments += fn.arguments;
+                        }
+                    }
+
+                    return;
+                }
+
+                const results = Array.isArray(delta.tool_results) ? delta.tool_results : null;
+                if (results && results.length) {
+                    for (const result of results) {
+                        if (!result || typeof result !== 'object') continue;
+                        entries.push({
+                            kind: 'tool',
+                            tool_call_id: result.tool_call_id ?? '',
+                            name: result.name ?? '',
+                            content: toDeltaString(result.content)
+                        });
+                    }
+                    openAssistant = null;
+                    return;
+                }
+
                 const token = toDeltaString(delta.content);
 
                 if (token) {
                     onContent(token);
+
+                    if (!openAssistant || entries.at(-1) !== openAssistant) {
+                        openAssistant = null;
+                        if (continuesSequence()) {
+                            openAssistantEntry();
+                        }
+                    }
+
+                    if (openAssistant) openAssistant.content += token;
                 }
             } catch {}
         };
@@ -185,6 +279,8 @@ export class ApiClient {
         }
 
         if (buffer) processLine(buffer);
+
+        if (onTurnEntries) onTurnEntries(entries);
 
         if (timings) onPerformanceTimings(timings);
     }

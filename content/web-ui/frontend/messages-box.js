@@ -172,10 +172,63 @@ class MessagesBox extends EzUI {
 
     scrollToBottom() { this.wrapper.scrollTop = this.wrapper.scrollHeight; }
 
+    // One bubble is not one message. A turn that went text, call A, text,
+    // call B, answer is five entries on the wire and five messages here: the
+    // sequence a bubble holds is flattened in arrival order, and the bubble's
+    // own text is used only when the turn produced no sequence at all.
     getHistory() {
-        return this.#messages
-            .filter(message => !(message.tagName === 'ASSISTANT-MESSAGE' && message.content === ''))
-            .map(message => ({ role: message.tagName === 'ASSISTANT-MESSAGE' ? 'assistant' : 'user', content: message.content }));
+        const history = [];
+
+        for (const message of this.#messages) {
+            const isAssistant = message.tagName === 'ASSISTANT-MESSAGE';
+
+            if (isAssistant) {
+                const entries = Array.isArray(message.entries) ? message.entries : [];
+
+                if (entries.length > 0) {
+                    for (const entry of entries) {
+                        if (!entry) continue;
+
+                        if (entry.kind === 'tool') {
+                            history.push({
+                                role: 'tool',
+                                tool_call_id: entry.tool_call_id ?? '',
+                                content: entry.content ?? ''
+                            });
+                            continue;
+                        }
+
+                        const assistant = { role: 'assistant', content: entry.content || null };
+                        const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+                        if (calls.length > 0) {
+                            assistant.tool_calls = calls.map(call => ({
+                                id: call.id ?? '',
+                                type: 'function',
+                                function: {
+                                    name: call.name ?? '',
+                                    arguments: call.arguments || '{}'
+                                }
+                            }));
+                        }
+                        history.push(assistant);
+                    }
+                    continue;
+                }
+            }
+
+            // Dropped when genuinely empty. An assistant message carrying
+            // entries is structurally valid even with no text — it is the
+            // message that asked for the tool — and the branch above is why it
+            // survives rather than being filtered out here.
+            if (isAssistant && message.content === '') continue;
+
+            history.push({
+                role: isAssistant ? 'assistant' : 'user',
+                content: message.content
+            });
+        }
+
+        return history;
     }
 }
 

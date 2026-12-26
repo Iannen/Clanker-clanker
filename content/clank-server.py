@@ -2,15 +2,19 @@
 """Clanker's HTTP entrypoint.
 
 Degradation of the MCP tool channel is survivable, and is logged as what it is.
-The channel has two halves that fail independently:
+The channel has three halves that fail or degrade independently:
 
 - the streamable-http endpoint, which needs python-mcp and a bindable port. When
   it cannot start, ``_start_mcp_server`` logs the reason and returns a
   channel-only handle: there is no MCP endpoint, so external clients and
   ``--http`` are unavailable, but the proxy still executes tool calls;
-- the in-process tool channel, which needs neither. When even that cannot be
-  built, no handle is returned and ``proxy_gpu`` sends the box body unmodified,
-  so an ordinary chat turn is unaffected.
+- the disk adapter the ``show`` tool reads through. It is built in ``main()``
+  and handed to ``_start_mcp_server``, which is constructed before that call.
+  Without an adapter the channel degrades to ``hello_world`` only rather than
+  advertising a tool with nothing to read from;
+- the in-process tool channel itself, which needs neither library nor tree.
+  When even that cannot be built, no handle is returned and ``proxy_gpu`` sends
+  the box body unmodified, so an ordinary chat turn is unaffected.
 
 Neither failure empties the registry: ``tool_registry.TOOL_SCHEMAS`` is
 module-level data and is never consulted for availability. What a turn
@@ -361,8 +365,11 @@ def _assert_topology(code_root: Path, asset_root: Path, projects_root: Path) -> 
         )
 
 
-def _start_mcp_server():
-    """Start the hello_world MCP server. Never fatal on any path.
+def _start_mcp_server(disk_adapter=None):
+    """Start the MCP server. Never fatal on any path.
+
+    ``disk_adapter`` is the adapter built in ``main()``. The ``show`` tool reads
+    through it; every handle route below binds it before anything is built.
 
     Returns a handle, or None. A handle is returned in three shapes, and each
     logs a different thing because what still works differs:
@@ -373,6 +380,10 @@ def _start_mcp_server():
     - None: the module itself could not be imported, so there is no dispatch
       table and therefore no channel. ``proxy_gpu`` sends the box body
       unmodified.
+
+    A missing ``disk_adapter`` is the fourth case and is not fatal either: the
+    channel degrades to ``hello_world`` only, because ``show`` has no tree to
+    read from and must not be advertised as callable.
 
     The registry is never reported as empty here, because it is not:
     ``tool_registry.TOOL_SCHEMAS`` is module-level data. Availability gates on
@@ -392,13 +403,22 @@ def _start_mcp_server():
         )
         return None
 
+    if disk_adapter is not None:
+        mcp_hello.bind_disk_adapter(disk_adapter)
+    else:
+        print(
+            "MCP tool channel degraded: no disk adapter was passed to "
+            "_start_mcp_server, so 'show' is not served. Boot continuing with "
+            "'hello_world' only."
+        )
+
     try:
-        server = mcp_hello.build_server()
+        server = mcp_hello.build_server(disk_adapter=disk_adapter)
         handle = mcp_hello.start_streamable_http(server)
     except Exception as ex:
         reason = f"{type(ex).__name__}: {ex}"
         try:
-            handle = mcp_hello.build_channel_handle()
+            handle = mcp_hello.build_channel_handle(disk_adapter=disk_adapter)
         except Exception as channel_ex:
             print(
                 "MCP server not started: "
@@ -441,7 +461,9 @@ def main() -> None:
 
     # Started before the controller is constructed so the handle can be handed
     # in; the same handle is stopped by ClankServer.run()'s finally block.
-    mcp_handle = _start_mcp_server()
+    # files_adapter is built above, so the MCP tool channel can be handed the
+    # same tree every other service reads.
+    mcp_handle = _start_mcp_server(files_adapter)
 
     controller = ClankController(
         prompt_service=prompt_service,

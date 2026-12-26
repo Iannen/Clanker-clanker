@@ -94,80 +94,396 @@ II. Blueprints
 ```
 
 III. Slated for implementation
-A. Constrain the MCP `show` tool to the request's meta catalogue (II.6)
+A. Add a `show` tool to the MCP channel (II.6)
 
    The MCP channel currently declares one tool, `hello_world`: no arguments,
-   fixed output. This adds `show`, which reads repository files in batches and
-   refuses any path outside the permitted set. The permitted set is derived
-   server-side from the domain/prompt entities of the current request — never
-   from the model, and never from the client.
+   fixed output, no ambient state. This adds `show`, which takes a repository
+   name and a project-relative path and returns that file's contents. The model
+   supplies the repository name, so the rendered prompt must name the selected
+   project — today it does not, and this item adds it.
 
    context:
-     - <show path="content/backend/executor/executor_service.py"/>
-     - <show path="content/backend/asset_ingestion/ingestion_service.py"/>
      - <show path="content/mcp_hello.py"/>
      - <show path="content/backend/tooling/tool_registry.py"/>
      - <show path="content/backend/tooling/mcp_client.py"/>
+     - <show path="content/backend/adapters/disk_adapter.py"/>
+     - <show path="content/backend/core/core/entities.py"/>
+     - <show path="content/clank-server.py"/>
 
    changes:
-     [ ] content/web-ui/frontend/api-client.js: send the selection on completions
-         - `streamChatCompletion` accepts `repo_name`, `domain`, `prompt` and
-           includes all three in the request body
-         - omitted entirely when no prompt has been selected, rather than sent
-           as nulls — the backend distinguishes absent from present
-     [ ] content/web-ui/frontend/clanker-app.js: pass the selection through
-         - `#handleViaApi` forwards the same `getConversation()` selection object
-           it already passes to `#ingestContent`, so both paths see one source
-     [ ] content/backend/controller.py: derive the catalogue per turn
-         - `proxy_gpu` deserialises domain/prompt via `self.ingestion`
-           (`deserialize_domain_prompt`) when the keys are present
-         - the permitted set is the union of `RepoContentResolver.meta_files`
-           across the domain resolvers (when `inherit_domain`) and the prompt
-           resolvers — the same rule `ExecutorServiceImpl._meta_catalogue`
-           applies; lift it to one shared helper rather than duplicating it
-         - strip `repo_name`, `domain` and `prompt` from the outbound body before
-           `_open_box`; the box does not read them and the entity graph is large
-         - context reaches the client through a parameter separate from tool
-           arguments
-         - when the selection is absent or deserialisation fails, `show` is not
-           advertised and the reason is logged; a turn with no catalogue cannot
-           honour the gate
-     [ ] content/backend/tooling/mcp_client.py: carry context out of band
-         - `call(name, arguments, context)`; context is never merged into
-           `arguments`, so a model cannot supply or widen its own permitted set
-     [ ] content/backend/tooling/tool_registry.py: declare the tool
-         - `SHOW = "show"`; parameters: `{ type: object, properties: { paths: {
-           type: "array", items: { type: "string" } } }, required: ["paths"],
-           additionalProperties: false }`
+     [x] content/backend/render_pipeline/render_service.py: name the project in the render
+         - `_res_repo_content` emits the selected project's name at the head of
+           the repository section, so a model-supplied repository argument is
+           grounded in something the model can read
+         - the name comes from the `repo_name` parameter this method already
+           receives; nothing new is fetched
+         - `prompt.layout` already declares the `§ repository §` anchor this
+           fills, so no layout change is required
+     [x] content/backend/tooling/tool_registry.py: declare the tool
+         - `SHOW = "show"`; properties `repo_name` and `path`, both required
+           strings; `additionalProperties: false`
+         - the description states that `path` is project-relative and attaches to
+           `repo_name`, and that `repo_name` must be one of the projects the
+           render named
          - module stays free of python-mcp imports, per its existing docstring
-     [ ] content/mcp_hello.py: implement and register `show`
-         - `show(paths, context) -> { status, files: { path: content },
-           errors: { path: reason } }`
-         - a path outside the catalogue is refused by name and states that the
-           permitted set is the current request's catalogue
-         - a path that exists but cannot be read contributes to `errors` and
-           never raises; the remaining paths in the same call still return
-         - an empty `paths` list is an error result, not an empty success
-         - add to `build_dispatch()` under the same name as the registry entry
-     [ ] content/test/tooling/mcp_hello_tests.py: cover the gate
-         - a path inside the catalogue returns its content
-         - a path outside the catalogue is refused, and names the file
-         - a batch containing one bad path still returns the good ones
-         - `arguments` cannot supply, replace, or widen the catalogue
+     [x] content/mcp_hello.py: implement and register `show`
+         - `show(repo_name, path) -> { status, path, content }`, or a stated
+           failure; one path per call
+         - resolve order is validate both arguments, then containment, then read.
+           Containment is checked before resolution, so a `..` component is
+           refused rather than resolved out of the projects root
+         - `repo_name` must be a member of `get_project_directories()`; anything
+           else is refused by name. That is the guard `get_project_root` already
+           applies, so membership cannot drift from the selectable set
+         - a missing or unreadable file is a stated per-call failure, not an
+           exception; `MCPClient` already turns a raise into a failed result
+         - refuses when no disk adapter is bound, rather than falling back to
+           the projects or asset root
+         - the module gains a bound disk adapter. It imports nothing but the
+           registry today, and `build_dispatch()` returns `{HELLO_WORLD: hello_world}`
+         - one list of tools names every tool, and `build_server` and `build_dispatch`
+           both iterate it. As the code stands, `build_server` registers only
+           `hello_world` while `build_dispatch` would serve both, so the MCP endpoint
+           would serve a different tool set from the proxy
+     [x] content/clank-server.py: bind the adapter to the channel
+         - `_start_mcp_server` receives the disk adapter built in `main()` and
+           passes it into the handle. It is constructed before the call, so no
+           ordering change is needed
+         - a missing adapter degrades to `hello_world` only, on the existing
+           non-fatal path
+     [x] content/test/tooling/mcp_hello_tests.py: cover it
+         - a valid repository and path return that file's content
+         - a repository outside `get_project_directories()` is refused and named
+         - a path escaping the projects root is refused, and resolution never
+           happened
+         - a missing file is a stated failure rather than a raised exception
+         - no bound adapter refuses
+         - `build_server` and `build_dispatch` expose the same tool names
 
    notes:
-     - deliberate divergence from the old system: the tag path is all-or-nothing
-       per round — one path outside the catalogue discards every valid call, git
-       reads included (`ExecutorServiceImpl.execute`, the `if errs` return). A
-       batch `show` reports per path instead, since one call is not a round.
-     - `build_server()` registers tools with `server.tool()`, which derives the
-       wire schema from the function signature; `TOOL_SCHEMAS` is hand-written.
-       Keep the two in agreement for `show` — derive from the signature, or
-       assert agreement in the test.
-     - `domain`/`prompt` are now parsed twice per turn, once by the proxy and
-       once by `/api/ingest` against the same history. Accepted cost.
-     - deliberately absent: the read ledger and no-op detection. A repeated read
-       returns the content again.
+     - the permitted surface is any path under any project in the projects root.
+       The existing `<show>` tag refuses anything outside the current request's
+       resolver catalogue; this tool does not reproduce that gate. Recorded as an
+       accepted widening for the transition, not an oversight.
+     - one path per call, so reading five files costs five of the five rounds
+       `MAX_TOOL_ROUNDS` allows.
+     - `build_server()` registers via `server.tool()`, which derives the wire
+       schema from the function signature, while `TOOL_SCHEMAS` is hand-written.
+       Keep them in agreement. For `hello_world` the two cannot disagree, but for
+       a two-string-argument tool they can.
+     - deliberately absent: the catalogue gate, the read ledger, no-op detection,
+       batching, and any per-turn context channel. The repository name is a
+       model-supplied argument, not something the server decides.
+
+B. Persist tool rounds in the conversation history [(II.6)]
+
+   A tool round is executed and answered inside one HTTP request and then
+   discarded. `ClankController._finish_tool_rounds` builds its round list as a
+   local variable: it appends the assistant message carrying `tool_calls`, then
+   one `role: "tool"` message per call, and re-sends that list to the box each
+   round. The model sees the tool output while the round runs. The next request
+   does not, because its `messages` array is not a continuation of that list —
+   it is rebuilt from the DOM in `clanker-app.js` `#handleViaApi` as
+   `[...base, ...messagesBox.getHistory()]`, and `getHistory()` maps every
+   message element to `{role, content}` and nothing else. `tool_calls` is not a
+   field on the message model and there is no tool-role message kind, so the
+   assistant message that requested a tool arrives at the box as plain text and
+   every result is absent.
+
+   This is a disclosure gap, not a translation gap. The wire shape is OpenAI
+   chat completions, in which `assistant.tool_calls` and `role: "tool"` with
+   `tool_call_id` are native, and `_BoxTurn.as_message()` already emits exactly
+   that. Nothing in the system withholds the data except the two halves below.
+
+   Two consequences the fix cannot leave behind. A turn that goes "text, call A,
+   text, call B, final answer" must reach the box as five messages — assistant,
+   tool, assistant, tool, assistant — because content written between two rounds
+   cannot be merged into one assistant message; a single `tool_calls` array on
+   one assistant message would place both results under the first call and lose
+   each text block's position. And `getHistory()` filters out any
+   `ASSISTANT-MESSAGE` whose `content` is empty, so a turn that is only a tool
+   call vanishes from history entirely and the model sees the user prompt
+   answered by nothing.
+
+   context:
+     - <show path="content/backend/asset_ingestion/stream_monitor.py"/>
+     - <show path="content/web-ui/frontend/user-message.js"/>
+
+   changes:
+     [x] content/backend/controller.py: emit what the relay currently swallows
+        - `_LazyToolStream` relays eagerly and switches only on a frame carrying
+          a non-empty `tool_calls`; those frames are read, not relayed. Re-emit
+          them on the continuation. `_tool_call_frame` already builds the shape,
+          id, name and arguments included, so `tool_call_id` correlation survives
+          to the client
+        - `_finish_tool_rounds` gains a collector. Per round it appends the
+          assistant entries and one tool entry per call, and returns them so the
+          caller can render them
+        - tool results ride as `tool_results` on the frame's `delta`:
+          `[{tool_call_id, name, content}]`. There is no existing wire convention
+          for this — engines stream tool calls, results are client-constructed,
+          which is why nothing carries them today. `_render_sse` already accepts
+          a list of chunk dicts, so this is a sibling of `_content_chunk`, not a
+          new event type
+        - on the bound: the loop currently breaks at `rounds > MAX_TOOL_ROUNDS`
+          before appending that round's assistant message and results, so the
+          last call reaches the client with no matching result — a malformed
+          history rather than an incomplete one. Emit the tool frames, then a
+          tool result whose content states the bound was reached and the call
+          was not executed
+        - `turn.as_message()` carries content and `tool_calls` but not
+          `reasoning_parts`; leave that alone here, it is item C
+     [x] content/web-ui/frontend/api-client.js: read the withheld fields
+        - `processLine` reads `delta.content` and `delta.reasoning*` and drops
+          everything else. Add branches for `delta.tool_calls` and
+          `delta.tool_results`, wired to new callbacks
+        - fold streamed tool-call fragments by `index`, the same rule
+          `_merge_tool_call` applies server-side: id and name arrive first,
+          arguments arrive in many pieces
+        - `streamChatCompletion` takes an `onTurnEntries` callback and passes the
+          collected sequence to the caller. A box that never sends either field
+          leaves this path unchanged, so an ordinary chat turn is unaffected
+     [x] content/web-ui/frontend/assistant-message.js: hold the ordered sequence
+        - add `entries = []`, ordered: `{kind: 'assistant', content, tool_calls}`
+          and `{kind: 'tool', tool_call_id, name, content}`, appended in arrival
+          order through the new callbacks
+        - `content` stays a pure text aggregate. It is what `#ingestContent`
+          feeds the file-tool parser, and it must never contain call-shaped text
+          or the ingest parser reads it
+        - reasoning is unaffected and stays as it is
+     [x] content/web-ui/frontend/messages-box.js: flatten entries into history
+        - `getHistory()` stops mapping one DOM element to one message and instead
+          emits every message's entries in order, so one bubble per turn still
+          yields the five-message sequence above
+        - drop the `content === ''` filter for an assistant message that carries
+          entries, which is structurally valid and must not disappear. Keep it
+          for a genuinely empty message
+     [x] content/web-ui/frontend/clanker-app.js: feed the sequence through
+        - `#handleViaApi` passes `onTurnEntries` into `streamChatCompletion` and
+          leaves `sentChars` and the prefill math alone
+        - `fullHistory` is unchanged in construction; it is `getHistory()` that
+          now yields more
+     [ ] content/test/tooling/mcp_hello_tests.py: re-aim the swallowing assertions
+        - at least five tests assert tool payloads are absent from the emitted
+          text, which is the behaviour this item changes:
+          `test_a_turn_whose_first_delta_carries_a_tool_call_buffers_from_that_delta`,
+          `test_text_before_a_tool_call_is_streamed_and_the_answer_appended`,
+          `test_a_split_prelude_and_tool_call_reaches_the_model_once`,
+          `test_a_tool_call_frame_split_across_two_reads_is_still_detected`,
+          `test_the_emitted_turn_carries_only_final_content`
+        - each proves the frame was detected rather than relayed as content, and
+          stays worth proving, but "not in the text" no longer expresses that.
+          Re-aim on shape: the call is absent from `delta.content` and present as
+          a tool frame with a matching `tool_results` entry
+        - add coverage for what is new: the reconstructed sequence round-trips
+          through `getHistory()`, an assistant entry carrying only `tool_calls`
+          and no content survives the filter, and a call at the bound arrives
+          with a result stating it was not executed
+        - unrelated to this item but in the same file:
+          `test_a_refusal_is_not_an_exception_so_the_turn_continues` constructs
+          `InProcessChannel(build_dispatch=self.adapter)`, and the parameter is
+          named `dispatch`, so the call raises TypeError; `TestServerBuild` is an
+          empty class holding a docstring only
+
+   notes:
+     - the `_LazyToolStream` docstring treats the frontend's read contract as
+       something to preserve. That is a self-imposed constraint rather than a
+       limit in the code, and this item breaks it deliberately: the relay still
+       detects and switches exactly as now, it only stops eating the frames on
+       the way out.
+     - the file-tool path is untouched and stays untouched. `/api/ingest` writes
+       the harness reply back as a `user-message`, so that result survives by
+       being laundered through a user role. That is why the file tools appear to
+       persist and the MCP ones do not. Whether that laundering should also become
+       a proper tool exchange is a separate question and is not decided here.
+     - no session id and no server-side transcript are introduced. The client's
+       message array is already the conversation; this makes it whole rather than
+       adding a second source of truth for the same list.
+
+C. Send the reasoning the proxy already collects [(II.6)]
+
+   `_read_box_turn` appends `delta.reasoning_content` and `delta.reasoning` to
+   `turn.reasoning_parts`. Nothing reads them. They are never relayed to the
+   client, and `_BoxTurn.as_message()` does not include them, so a box that
+   reasons produces reasoning the user never sees and the model never sees again.
+
+   context:
+     - <show path="content/backend/asset_ingestion/stream_monitor.py"/>
+
+   changes:
+     [x] content/backend/controller.py: emit reasoning on the continuation
+        - `_emit_final` builds its chunks from `content_parts` only. Add the
+          reasoning parts as `delta.reasoning_content` frames, which
+          `api-client.js` `processLine` already routes to `onReasoning`
+        - reasoning already streamed on the relayed prelude must not be repeated;
+          `_LazyToolStream` tracks what it relayed for content via
+          `_relayed_parts` and `flushed_parts`, and reasoning needs the same
+          treatment rather than a second mechanism
+        - whether the model should receive its own reasoning back in
+          `as_message()` is a separate question. Emitting it to the client
+          requires no answer to that; sending it to the box does
+
+   notes:
+     - `StreamMonitor` reads `delta.content` only and its job is envelope close
+       tags; it must not start tracking reasoning.
+
+D. Bind request context to the MCP tool channel
+
+   Two execution paths exist and they carry different data. `/api/ingest` resolves
+   repo_name, domain and prompt from the request body via `IngestionServiceImpl.
+   deserialize_domain_prompt` and passes all three to `ExecutorServiceImpl.execute`,
+   so the executor has the assembled resolver config the document-family tools act
+   on. The completions path resolves nothing: `ClankController.proxy_gpu` reads
+   `body["messages"]` only, and `_finish_tool_rounds` dispatches
+   `self.mcp_client.call(call["name"], _parse_arguments(call))` with no repository,
+   domain or prompt in scope.
+
+   This is why the MCP `show` tool takes `repo_name` as a model-supplied argument: it
+   is the only source available on that path. It is not a design available to a tool
+   whose behaviour is defined by config the render was assembled from.
+
+   The document tools are such tools. `doc_name` resolves by matching `File.name`
+   across `MultiDocResolver.files.files` and returns that file's already-tokenized
+   `File.path`; `section_header` resolves against a `TruncationSpec` whose `from_line`
+   and `up_to` are regex strings applied to the document's lines. Neither exists
+   anywhere in a completions request today, so `doc_edit` and `section_edit` cannot be
+   served by the channel until this lands. This item carries the mechanism only; the
+   tools themselves are a later item.
+
+   context:
+     - <show path="content/backend/asset_ingestion/ingestion_service.py"/>
+     - <show path="content/backend/tooling/tool_registry.py"/>
+     - <show path="content/mcp_hello.py"/>
+     - <show path="content/web-ui/frontend/messages-box.js"/>
+
+   changes:
+     [ ] content/web-ui/frontend/api-client.js: send the context on the completions call
+         - `streamChatCompletion` builds its body inline from a fixed field list —
+           `messages`, `stream: true`, `return_progress: true`, and `max_tokens` when
+           defined. There is no pass-through bag, so this is a signature change and an
+           explicit addition, not a new field falling out of an existing spread
+         - accept `repo_name`, `domain` and `prompt` in the destructured parameter and
+           add each to the body when supplied. Omit absent ones rather than sending
+           nulls: `deserialize_domain_prompt` distinguishes an absent key from a present
+           one, and a null arrives as present
+         - follow the null-tolerance already established in `ingestFileChanges`, which
+           destructures `selection ?? {}` with per-key defaults specifically because
+           `messagesBox.getConversation()` yields null until a `prompt-selected` has
+           fired. The same null is reachable here
+
+     [ ] content/web-ui/frontend/clanker-app.js: pass the values it already holds
+         - `#handleViaApi` already calls `this.messagesBox.getConversation()` twice — for
+           the `base` message, and after `streamChatCompletion` returns as the `selection`
+           argument to `#ingestContent`. The values are in hand at completions time; no
+           new state is needed. `messages-box.js` `setConversation({ repo_name, domain,
+           prompt, basemsg })` is where they come from
+         - pass them into the existing `streamChatCompletion` call. Leave `sentChars`, the
+           `fullHistory` construction and the `onTurnEntries` wiring alone
+
+     [ ] content/backend/controller.py: resolve it, strip it, keep it out of the box
+         - `proxy_gpu` gains the resolution, before `inject_tool_definitions` runs,
+           because tool availability depends on the result
+         - resolve with `self.ingestion.deserialize_domain_prompt(body)`. It requires only
+           the `domain` and `prompt` keys, reads `repo_name` with `.get`, and raises
+           `ValueError` on parse failure with the collected complaints. It is the same call
+           `process_message` makes; nothing ingestion-specific prevents reuse here
+         - a failure is not an error response. Parse failure, absent keys, or a non-dict
+           body all degrade to no context and the turn proceeds as today. This matches the
+           discipline `inject_tool_definitions` already applies: never raise, never degrade
+           an ordinary chat turn
+         - strip the three keys before the body reaches `_open_box`. `_open_box` serialises
+           whatever body it is handed, so an unstripped key travels outbound to the GPU Box,
+           whose spec does not declare these fields
+         - strip once, at the top, and pass the stripped copy as `base_body`. `_LazyToolStream`
+           forwards `base_body` and `_finish_tool_rounds` rebuilds from it via `_outbound`, so
+           one strip covers the first call and every tool-round continuation, and `_outbound`
+           needs no change
+         - `repo_name` may legitimately be absent while domain and prompt are present, since
+           `deserialize_domain_prompt` reads it with `.get`. The all-or-nothing convention
+           `process_message` enforces on its own body keys does not apply here: nothing on
+           this path needs the repository
+         - `ClankController.__init__` builds `MCPClient` once, for the process lifetime, and
+           holds it in `self.mcp_client`. The resolved context must reach the call, so either
+           the channel is constructed per turn or `MCPClient.call` grows a context argument.
+           Per-turn construction leaves `MCPClient`'s stated contract — `channel` is any
+           object exposing `call_tool(name, arguments)` — untouched and is preferred, but it
+           means `self.mcp_client` stops being an instance attribute
+
+     [ ] content/backend/controller.py + content/backend/tooling/tool_registry.py: declare
+       only what can run
+         - `tool_definitions()` returns every `TOOL_SCHEMAS` entry unconditionally and
+           `inject_tool_definitions` passes that list straight through, so a tool that
+           refuses without context would be advertised to a model that cannot run it
+         - the injected list needs filtering against what the current request can serve.
+           `mcp_hello.active_tools()` is the existing precedent for the shape: `show` drops
+           out when no disk adapter is bound
+         - this changes an asserted behaviour. `TestInjectionSite.
+           test_the_outbound_body_carries_the_declaration` compares the injected names to
+           `tool_registry.tool_definitions()` directly, and no existing test supplies
+           context, so filtering makes that equality false for every one of them. That test
+           must be re-aimed at the filtered set rather than left passing by accident
+         - until a context-dependent tool is declared this is a no-op in behaviour. Land the
+           filtering anyway, or the first such tool arrives with the defect already baked in
+
+     [ ] content/test/tooling/mcp_hello_tests.py: cover the path
+         - this is the suite that drives `proxy_gpu`, via `_StubSSE`, `_tool_frame`,
+           `_everything`, `_emitted_text` and the `_controller` helper. The server test module
+           is unrelated: it execs `clank-server.py` source to cover boot-time refusals
+         - `_controller` constructs `ClankController` with `ingestion=None`, since no existing
+           test reaches the ingestion collaborator. Context resolution calls
+           `self.ingestion.deserialize_domain_prompt`, so either that helper gains an
+           ingestion parameter or the new tests build their own controller. A stub recording
+           what it was asked to deserialise is enough — this item is about the call reaching
+           the collaborator, not about `Numap` parsing, which is already covered by
+           `/api/render-prompt`
+         - a completions request carrying the three keys reaches tool dispatch with resolved
+           domain and prompt
+         - the three keys are absent from the body the box receives, on the first call and on
+           a tool-round continuation. The existing pattern for this is
+           `json.loads(open_box.call_args[0][0].data.decode("utf-8"))` in `TestInjectionSite`
+         - a body with `domain` but no `prompt` degrades to no context and still answers the
+           turn
+         - unparseable `domain` degrades the same way rather than returning 500
+         - a request with no context behaves as today: the body the box receives is
+           unmodified apart from the injected tool list
+         - `_StubChannel` records `(name, arguments)` only, so a context-reaching assertion
+           needs a channel that records what the dispatch received, or must assert through a
+           tool that reports it
+         - a context-dependent declaration is absent from the injected list when no context is
+           bound, and present when one is
+         - re-aim `test_the_outbound_body_carries_the_declaration` on the filtered set, per the
+           controller bullet above
+
+   notes:
+     - the dicts on the wire are `asdict()` output from `/api/ingest` and
+       `/api/render-prompt`, and `deserialize_domain_prompt` parses them back through
+       `Numap`. That round trip is already exercised by `/api/render-prompt`, so the
+       serialisation is not new ground — only the destination is
+     - `Prompt.read_ledger` is per-request and does not persist: `/api/ingest` re-parses
+       domain and prompt from the body every call, so the ledger starts empty each time.
+       Deserialising a second `Prompt` here does not change that, and nothing should be built
+       on the ledger surviving across requests
+     - the streamable-http MCP endpoint has no request and therefore no context, so it can
+       never call a context-dependent tool. `mcp_hello`'s single `TOOLS` list exists so the
+       endpoint and the proxy cannot serve different tool sets, so that eventual asymmetry
+       between declared and reachable needs an explicit answer when a context-dependent tool
+       is declared. Not answered here
+     - the body transform the document tools will need is already reachable:
+       `Parser._clean_for_persistence_text` is a `@staticmethod` taking text alone, and
+       `DocEdit`/`SectionEdit` declare no `transitions`, so their body always arrives as a
+       single string child and `to_persist()` reduces to that one call. Carrying it forward is
+       a promotion to a module-level name, not a reimplementation. The trailing newline
+       applied at splice time lives in `executor_service` and not in the parser, so a later
+       tool must reproduce both halves or diverge from the tag path
+     - write commentary for a reader who has not read the surrounding code, not for one who
+       has. Several files here carry long prose passages explaining why a shape is what it is,
+       including passages that restate the reasoning already recorded in this backlog. Do not
+       treat that density as the local style to match: state the non-obvious constraint once,
+       at the definition it constrains, and leave the rest out. Where a change makes an
+       existing passage false or redundant, rewrite or remove it rather than adding a second
+       passage beside it
+     - deliberately absent: the document tools themselves, any change to `MCPClient`'s public
+       contract beyond what per-turn construction requires, and any confirmation gating
 IIII. ImplementedC. Restore streaming for ordinary turns: buffer only turns that actually
    call a tool (II.6)
 

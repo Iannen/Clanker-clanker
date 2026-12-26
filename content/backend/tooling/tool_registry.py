@@ -6,6 +6,12 @@ run. The injection side (what the model is told it may call) and the execution
 side (what the proxy dispatches) both read from this module and nowhere else,
 so a tool cannot be declared to the model in one shape and dispatched in
 another.
+
+The declarations are hand-written. ``build_server`` in ``mcp_hello`` registers
+via ``server.tool()``, which derives the wire schema from the function
+signature instead. For ``hello_world`` the two cannot disagree, but for a tool
+taking named string arguments they can, so the pair is kept in agreement by
+the tests in ``content/test/tooling/mcp_hello_tests.py``.
 """
 
 from __future__ import annotations
@@ -13,9 +19,9 @@ from __future__ import annotations
 from typing import Any
 
 HELLO_WORLD = "hello_world"
+SHOW = "show"
 
-# name -> declaration. `parameters` is a JSON Schema object; hello_world takes
-# no arguments, so the schema is an empty property set that also refuses
+# name -> declaration. `parameters` is a JSON Schema object; both tools refuse
 # unknown keys.
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     HELLO_WORLD: {
@@ -28,6 +34,41 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "parameters": {
             "type": "object",
             "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    SHOW: {
+        "name": SHOW,
+        "description": (
+            "Reads one file and returns its contents. `path` is "
+            "project-relative and attaches to `repo_name`, so it is resolved "
+            "against that repository's directory and nothing else. `repo_name` "
+            "must be one of the projects named in the repository section of "
+            "the render; any other value is refused by name. Exactly one path "
+            "per call. A path escaping the repository is refused rather than "
+            "resolved, and a missing or unreadable file is reported as a "
+            "stated failure rather than raised."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository the path attaches to. Must be one of "
+                        "the projects the render named."
+                    ),
+                },
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Project-relative path of the file to read. Resolved "
+                        "against repo_name; must not be absolute and must not "
+                        "contain '..'."
+                    ),
+                },
+            },
+            "required": ["repo_name", "path"],
             "additionalProperties": False,
         },
     },

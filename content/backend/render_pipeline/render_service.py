@@ -337,7 +337,12 @@ class PromptServiceImpl(d.PromptService):
         return {resolver.anchor: "\n\n".join(fragments)}
 
     def _res_repo_content(self, resolver: e.RepoContentResolver, repo_name: str) -> dict[str, str]:
-        fragments = []
+        # The name goes first, so a model that reads the repository section can
+        # see which project it is looking at. Nothing new is fetched: this is the
+        # same repo_name the paths below are built from, and the MCP `show` tool
+        # takes the repository as a model-supplied argument that has to be
+        # grounded in something the model can read.
+        fragments = [f"repository: {repo_name}"]
         projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
 
         for p in resolver.user_selected_files:

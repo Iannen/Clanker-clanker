@@ -97,7 +97,7 @@ class ClankerApp extends EzUI {
         { target: 'keyboardBar', event: 'kb-bar-toggle', handler: () => {
             this.#toggleKeyboardBar();
         } },
-        { target: 'keyboardBar', event: 'prompt-copied', handler: () => {
+        { target: 'keyboardBar', event: 'prompt-copied', handler: (e) => {
             this.toast.show('📋 Prompt copied to clipboard');
         } },
         { target: 'keyboardBar', event: 'kb-bar-error', handler: (e) => {
@@ -229,6 +229,11 @@ class ClankerApp extends EzUI {
                     onReasoning: (reasoningToken) => assistantMsg.onReasoning(reasoningToken),
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),
                     onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
+                    // The sequence, not the aggregate. `sentChars` and the
+                    // prefill math stay off fullHistory as they were; this only
+                    // gives the bubble something richer than {role, content} to
+                    // hand back on the next request.
+                    onTurnEntries: (entries) => assistantMsg.onTurnEntries(entries),
                 });
 
                 const data = await this.#ingestContent(assistantMsg.content, this.messagesBox.getConversation(), errorCount);

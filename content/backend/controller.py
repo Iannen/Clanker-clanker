@@ -31,6 +31,16 @@ TOOL_ROUND_EXHAUSTION_NOTE = (
     "The last response is shown as received."
 )
 
+# The per-call result written when the bound was reached before a call could
+# run. Emitted rather than omitted: an assistant message carrying a tool_call
+# with no matching role: "tool" reply is a malformed history, and the next
+# request would be rejected by the box rather than answered. One per call,
+# since correlation is per id.
+TOOL_ROUND_UNEXECUTED_NOTE = (
+    "[clanker] The tool-round bound was reached before this call could be "
+    "executed. It was not run, so there is no result."
+)
+
 # Stated timeout for every outbound call to the box, in seconds.
 #
 # This path had none. urlopen() with no timeout blocks for as long as the OS
@@ -217,10 +227,19 @@ class _BoxTurn:
         # forwarded verbatim before the tool call was noticed, and re-emitting
         # it in the continuation would put the same text in the one turn twice.
         self.flushed_parts: int = 0
+        # The same, for reasoning: how many leading reasoning parts were
+        # streamed live by the relay. Counted in parts rather than characters
+        # because the relay accumulates one part per read that carried some,
+        # which is the granularity it can attribute.
+        self.flushed_reasoning: int = 0
 
     @property
     def content(self) -> str:
         return "".join(self.content_parts)
+
+    @property
+    def reasoning(self) -> str:
+        return "".join(self.reasoning_parts)
 
     @property
     def calls(self) -> list[dict]:
@@ -304,6 +323,26 @@ def _content_of(data: bytes) -> str:
     parts = []
     for line in data.splitlines():
         text = _text_of(_delta_of(_frame(line)).get("content"))
+        if text:
+            parts.append(text)
+    return "".join(parts)
+
+
+def _reasoning_of(data: bytes) -> str:
+    """The reasoning text of one chunk of frames.
+
+    The relay tracks reasoning for exactly the reason it tracks content: what
+    it forwarded live cannot be forwarded again in the continuation. Both
+    spellings engines use are read here and in ``_read_box_turn``, which is why
+    this is a helper rather than an inline expression.
+    """
+    parts = []
+    for line in data.splitlines():
+        delta = _delta_of(_frame(line))
+        reasoning = delta.get("reasoning_content")
+        if not reasoning:
+            reasoning = delta.get("reasoning")
+        text = _text_of(reasoning)
         if text:
             parts.append(text)
     return "".join(parts)
@@ -415,6 +454,16 @@ def _content_chunk(text: str) -> dict:
     return {"choices": [{"delta": {"content": text}}]}
 
 
+def _reasoning_chunk(text: str) -> dict:
+    """Reasoning as the client already knows how to read it.
+
+    ``api-client.js`` routes ``delta.reasoning_content`` to ``onReasoning``;
+    nothing new is needed on the far side for the proxy's own reasoning to
+    reach the user.
+    """
+    return {"choices": [{"delta": {"reasoning_content": text}}]}
+
+
 def _tool_call_frame(call_id: str, name: str, arguments: str) -> dict:
     """A frame shaped the way a box streams a tool call: name and id first,
     arguments in pieces."""
@@ -429,6 +478,62 @@ def _tool_call_frame(call_id: str, name: str, arguments: str) -> dict:
                         "function": {"name": name, "arguments": arguments},
                     }
                 ]
+            }
+        }]
+    }
+
+
+def _assistant_entry_chunk(entry: dict) -> dict:
+    """One assistant entry as the client folds it into its turn sequence.
+
+    Two things travel in this frame, and they are read differently on the far
+    side:
+
+    - ``tool_calls``, one fragment per call with its own ``index``, folded by
+      index exactly as ``_merge_tool_call`` folds a streamed call;
+    - ``content``, the round's **full** text, including anything the relay
+      already streamed live. It belongs to the entry, not to the display
+      aggregate: the prelude was forwarded byte for byte when it arrived, so
+      sending it as a content chunk again would show it twice in one bubble.
+
+    The text the client has not yet seen is sent separately, as an ordinary
+    content chunk, immediately before this frame.
+    """
+    delta: dict[str, Any] = {
+        "tool_calls": [
+            {
+                "index": index,
+                "id": call["id"],
+                "type": "function",
+                "function": {
+                    "name": call["name"],
+                    "arguments": call["arguments"] or "{}",
+                },
+            }
+            for index, call in enumerate(entry["tool_calls"])
+        ]
+    }
+    content = entry.get("content") or ""
+    if content:
+        delta["content"] = content
+    return {"choices": [{"delta": delta}]}
+
+
+def _tool_result_chunk(entry: dict) -> dict:
+    """One executed call's result, correlated by id.
+
+    ``tool_results`` on the delta is a sibling of ``content``, not a new event
+    type: the client's reader already tolerates unknown delta fields, and an
+    ordinary chat turn never sends one.
+    """
+    return {
+        "choices": [{
+            "delta": {
+                "tool_results": [{
+                    "tool_call_id": entry["tool_call_id"],
+                    "name": entry["name"],
+                    "content": entry.get("content") or "",
+                }]
             }
         }]
     }
@@ -506,6 +611,11 @@ class _LazyToolStream:
     appended; that is the accepted cost of not changing the frontend's read
     contract.
 
+    What the relay forwarded live is recorded — content in ``_relayed_parts``,
+    reasoning in ``_relayed_reasoning_parts`` — and handed over as flushed so
+    the continuation does not repeat it. The model still receives all of it in
+    the assistant message; flushing is about the client's screen only.
+
     The continuation is normalised to bytes via ``_as_bytes`` before it is
     handed to the writer, because the tool-round path's bodies are not all
     bytes.
@@ -533,6 +643,9 @@ class _LazyToolStream:
         # it — and the model must see all of it in the assistant message, so it
         # cannot be dropped either.
         self._relayed_parts: list[str] = []
+        # The same record for reasoning, at the same granularity: one entry per
+        # relayed read that carried some.
+        self._relayed_reasoning_parts: list[str] = []
 
     def read(self, size=-1) -> bytes:
         if self._switched:
@@ -568,6 +681,9 @@ class _LazyToolStream:
         relayed = _content_of(complete)
         if relayed:
             self._relayed_parts.append(relayed)
+        reasoned = _reasoning_of(complete)
+        if reasoned:
+            self._relayed_reasoning_parts.append(reasoned)
         return complete
 
     def _read_relayed(self, size: int) -> bytes:
@@ -608,6 +724,12 @@ class _LazyToolStream:
             turn.content_parts.append(prelude)
             turn.flushed_parts = 1
 
+        # Reasoning before the call is recorded the same way, and handed over as
+        # flushed for the same reason: the client already has it on screen.
+        current_reasoning = _reasoning_of(prefix)
+        if current_reasoning:
+            self._relayed_reasoning_parts.append(current_reasoning)
+
         # ``tail`` starts at the tool-call frame, so that frame is read rather
         # than relayed. It arrives as a list of newline-terminated lines from
         # ``_split_at_first_tool_call``, so it is joined into bytes to match the
@@ -620,7 +742,8 @@ class _LazyToolStream:
 
         drained = _read_box_turn(source)
         turn.content_parts.extend(drained.content_parts)
-        turn.reasoning_parts = drained.reasoning_parts
+        turn.reasoning_parts = self._relayed_reasoning_parts + drained.reasoning_parts
+        turn.flushed_reasoning = len(self._relayed_reasoning_parts)
         turn.tool_calls = drained.tool_calls
         turn.finish_reason = drained.finish_reason
 
@@ -680,7 +803,7 @@ class ManagedStream:
             return b""
 
         if self.monitor.process_chunk(chunk):
-            print(f"Halting generation: detected {self.monitor.detected_tags}")
+            print(f"Halting generation: detected {self._monitor.detected_tags}")
             self._cut_off = True
             self.response.close()
             return chunk
@@ -837,6 +960,18 @@ class ClankController:
         is not discarded by the answer that follows it. Content parts already
         flushed are skipped rather than dropped: the model still receives them
         in the assistant message, and the client still has them in the stream.
+        Reasoning is treated identically, via ``flushed_reasoning``, rather than
+        by a second mechanism.
+
+        Alongside the messages the box receives, this builds the ordered
+        sequence the client receives: one assistant entry per round and one tool
+        entry per call, in arrival order. Text written between two rounds
+        therefore cannot be merged into one assistant message.
+
+        The sequence is rendered here rather than returned. The tuple is read by
+        ``_as_bytes``, which takes the third element and nothing else, so a
+        fourth would either be ignored or break every caller; the caller that
+        needs the frames gets them as SSE, which is the only thing it can act on.
 
         The third element of the tuple is not necessarily bytes — a
         ``BufferedStream`` from ``_emit_final``, bytes from a relayed
@@ -847,21 +982,43 @@ class ClankController:
         response it read itself, rather than opening the box a second time.
         """
         emitted = _BoxTurn()
+        entries: list[dict] = []
         rounds = 0
 
         while turn.calls:
-            rounds += 1
-            if rounds > MAX_TOOL_ROUNDS:
+            # Tested before incrementing, so the bound means "at most
+            # MAX_TOOL_ROUNDS executed rounds" and the break below is the only
+            # way out with calls still outstanding.
+            if rounds >= MAX_TOOL_ROUNDS:
                 break
+            rounds += 1
 
             emitted.content_parts.extend(turn.content_parts[turn.flushed_parts:])
+            emitted.reasoning_parts.extend(turn.reasoning_parts[turn.flushed_reasoning:])
+
+            entries.append({
+                "kind": "assistant",
+                # The round's whole text, flushed parts included: the client's
+                # history has to match what the model wrote, not what it still
+                # had to see. What the client has not seen travels separately.
+                "content": turn.content,
+                "display": "".join(turn.content_parts[turn.flushed_parts:]),
+                "tool_calls": turn.calls,
+            })
             messages.append(turn.as_message())
             for call in turn.calls:
                 result = self.mcp_client.call(call["name"], _parse_arguments(call))
+                content = result.as_tool_content()
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call["id"],
-                    "content": result.as_tool_content(),
+                    "content": content,
+                })
+                entries.append({
+                    "kind": "tool",
+                    "tool_call_id": call["id"],
+                    "name": call["name"],
+                    "content": content,
                 })
 
             resp, failure = self._open_box(path, self._outbound(base_body, messages))
@@ -877,12 +1034,70 @@ class ClankController:
         # The final round's text belongs to the same turn whether the loop
         # ended on an answer or on the bound.
         emitted.content_parts.extend(turn.content_parts[turn.flushed_parts:])
+        emitted.reasoning_parts.extend(turn.reasoning_parts[turn.flushed_reasoning:])
 
-        note = TOOL_ROUND_EXHAUSTION_NOTE if turn.calls else None
-        return self._emit_final(emitted, note=note)
+        if turn.calls:
+            # The bound was reached with calls outstanding. Those calls are
+            # emitted as frames — the model asked for them and the client is
+            # entitled to see what it asked for — and each is answered with a
+            # stated per-call result, because an unanswered tool_call is a
+            # malformed history rather than an incomplete one.
+            entries.append({
+                "kind": "assistant",
+                "content": turn.content,
+                "display": "".join(turn.content_parts[turn.flushed_parts:]),
+                "tool_calls": turn.calls,
+            })
+            for call in turn.calls:
+                entries.append({
+                    "kind": "tool",
+                    "tool_call_id": call["id"],
+                    "name": call["name"],
+                    "content": TOOL_ROUND_UNEXECUTED_NOTE,
+                })
+            note = TOOL_ROUND_EXHAUSTION_NOTE
+        else:
+            # An answer with nothing outstanding. No frame is emitted for it:
+            # the display chunk below is what the client reads, and it opens the
+            # entry itself when the sequence is already mid-turn.
+            entries.append({
+                "kind": "assistant",
+                "content": turn.content,
+                "display": "".join(turn.content_parts[turn.flushed_parts:]),
+                "tool_calls": [],
+            })
+            note = None
 
-    def _emit_final(self, turn: _BoxTurn, note: str | None) -> tuple[int, str, Any]:
-        chunks = [_content_chunk(part) for part in turn.content_parts if part]
+        return self._emit_final(emitted, note=note, entries=entries)
+
+    def _emit_final(
+        self,
+        turn: _BoxTurn,
+        note: str | None,
+        entries: list[dict] | None = None,
+    ) -> tuple[int, str, Any]:
+        chunks: list[dict] = []
+
+        # Reasoning first: it precedes the text it produced. Parts already
+        # streamed by the relay are not in ``emitted``, so this cannot repeat
+        # them.
+        reasoning = turn.reasoning
+        if reasoning:
+            chunks.append(_reasoning_chunk(reasoning))
+
+        if entries is None:
+            chunks.extend(_content_chunk(part) for part in turn.content_parts if part)
+        else:
+            for entry in entries:
+                if entry["kind"] == "tool":
+                    chunks.append(_tool_result_chunk(entry))
+                    continue
+                display = entry.get("display") or ""
+                if display:
+                    chunks.append(_content_chunk(display))
+                if entry["tool_calls"]:
+                    chunks.append(_assistant_entry_chunk(entry))
+
         if note:
             chunks.append(_content_chunk(note))
         if not chunks:

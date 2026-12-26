@@ -1,4 +1,4 @@
-"""Behavioural coverage for the hello_world tool channel.
+"""Behavioural coverage for the tool channel.
 
 Six things are load-bearing here, and each is asserted rather than assumed:
 
@@ -47,12 +47,25 @@ the probe reads, what ``build_server`` constructs and how it registers — and
 runs in every environment. Only the two assertions that need the installed
 package itself are gated, and they are gated with a stated skip rather than
 absorbed into a try/except, because a silent pass proves nothing.
+
+The ``show`` tests are the one place a real tree is touched: a temporary
+projects root holding two real repositories, read through the real
+``LinuxDiskAdapter``. A stub adapter would prove the call shape and nothing
+about containment, which is the part worth covering.
+
+A tool round now reaches the client as frames rather than as absent bytes: one
+assistant entry frame per round carrying its calls, and one result frame per
+call. Assertions about a call therefore read the frame shape, and assertions
+about what the user reads as prose go through ``_display_text``, which excludes
+the entry frames. "Not present anywhere in the body" is no longer a claim any
+test makes, because the call is meant to be in the body.
 """
 
 import importlib.util
 import io
 import json
 import sys
+import tempfile
 import unittest
 import urllib.error
 from datetime import datetime
@@ -61,6 +74,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from backend.adapters import LinuxDiskAdapter
 from backend.controller import (
     BOX_TIMEOUT_SECONDS,
     MAX_TOOL_ROUNDS,
@@ -220,17 +234,17 @@ def _controller(channel=None, mcp=True) -> ClankController:
     )
 
 
-def _drain(stream) -> list[dict]:
-    """The parsed frames of a whole-response body, read in one pass.
+def _frames_in(raw) -> list[dict]:
+    """The parsed frames of an SSE body, given bytes or text.
 
-    Valid for a body that arrives whole — a ``BufferedStream``, or a relay that
-    has already switched and is emitting its continuation. Not valid for a turn
-    still being relayed, where the first ``read()`` may return a single line.
-    Use ``_everything`` when the shape is unknown.
+    Takes the body rather than a stream because one turn has to be read once
+    and then examined for several things at once — the display text, the call
+    frame and its result all come out of the same bytes.
     """
-    data = stream.read().decode("utf-8")
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="ignore")
     frames = []
-    for line in data.split("\n"):
+    for line in raw.split("\n"):
         if not line.startswith("data: "):
             continue
         payload = line[len("data: "):].strip()
@@ -240,14 +254,78 @@ def _drain(stream) -> list[dict]:
     return frames
 
 
-def _emitted_text(stream) -> str:
+def _drain(stream) -> list[dict]:
+    """The parsed frames of a whole-response body, read in one pass.
+
+    Valid for a body that arrives whole — a ``BufferedStream``, or a relay that
+    has already switched and is emitting its continuation. Not valid for a turn
+    still being relayed, where the first ``read()`` may return a single line.
+    Use ``_everything`` when the shape is unknown.
+    """
+    return _frames_in(stream.read())
+
+
+def _text_of(value) -> str:
+    """One delta field as text, joining the list-of-parts form some engines stream."""
+    if isinstance(value, list):
+        return "".join(
+            part.get("text", "") if isinstance(part, dict) else str(part)
+            for part in value
+        )
+    return value if isinstance(value, str) else ""
+
+
+def _content_text(frames: list[dict]) -> str:
+    """Every ``content`` field in a body, assistant entry frames included."""
     return "".join(
-        part.get("text", "")
-        if isinstance(part, dict)
-        else str(part)
-        for frame in _drain(stream)
-        for part in [frame["choices"][0]["delta"]["content"]]
+        _text_of(frame["choices"][0]["delta"].get("content", "")) for frame in frames
     )
+
+
+def _display_text(frames: list[dict]) -> str:
+    """The text the client renders as prose.
+
+    An assistant entry frame also carries its round's whole text, flushed parts
+    included, because that is the sequence the client folds into its history.
+    That text is not display text — the content chunk beside it is — so
+    counting it would report a flushed prelude twice for one appearance.
+
+    Frames carrying ``tool_calls`` are the entry frames, and are the ones
+    excluded.
+    """
+    return "".join(
+        _text_of(frame["choices"][0]["delta"].get("content", ""))
+        for frame in frames
+        if not frame["choices"][0]["delta"].get("tool_calls")
+    )
+
+
+def _entry_content(frames: list[dict]) -> str:
+    """The content of the assistant entry frames alone."""
+    return "".join(
+        _text_of(frame["choices"][0]["delta"].get("content", ""))
+        for frame in frames
+        if frame["choices"][0]["delta"].get("tool_calls")
+    )
+
+
+def _deltas(frames: list[dict], field: str) -> list:
+    """Every entry under one delta field, in arrival order."""
+    found = []
+    for frame in frames:
+        value = frame["choices"][0]["delta"].get(field)
+        if value:
+            found.extend(value)
+    return found
+
+
+def _emitted_text(stream) -> str:
+    """The content text of a whole-response body.
+
+    Read by field rather than by index: a turn that ran a tool emits call and
+    result frames, and those carry no ``content`` key at all.
+    """
+    return _content_text(_drain(stream))
 
 
 def _everything(stream) -> bytes:
@@ -283,15 +361,52 @@ def _reads_until_done(stream) -> list[bytes]:
     return reads
 
 
+def _registered_tool_names() -> list[str]:
+    """What ``build_server`` actually registers, through a stub library.
+
+    The stub stands in for python-mcp, so this runs wherever the suite runs. It
+    records what ``tool()`` was applied to, which is the registration claim
+    under test.
+    """
+    decorated: list[object] = []
+
+    class _StubMCPServer:
+        def tool(self):
+            def decorate(fn):
+                decorated.append(fn)
+                return fn
+
+            return decorate
+
+    with mock.patch.dict(
+        "sys.modules",
+        {"mcp.server.mcpserver": SimpleNamespace(MCPServer=lambda name: _StubMCPServer())},
+    ):
+        mcp_hello.build_server()
+    return [fn.__name__ for fn in decorated]
+
+
 class TestRegistry(unittest.TestCase):
 
     def test_hello_world_is_declared_with_no_parameters(self):
-        definitions = tool_registry.tool_definitions()
-        self.assertEqual([entry["function"]["name"] for entry in definitions], ["hello_world"])
-
-        parameters = definitions[0]["function"]["parameters"]
+        parameters = tool_registry.lookup("hello_world")["parameters"]
         self.assertEqual(parameters["properties"], {})
         self.assertFalse(parameters["additionalProperties"])
+
+    def test_show_is_declared_with_two_required_string_arguments(self):
+        parameters = tool_registry.lookup("show")["parameters"]
+        self.assertEqual(sorted(parameters["properties"]), ["path", "repo_name"])
+        self.assertEqual(
+            {name: spec["type"] for name, spec in parameters["properties"].items()},
+            {"repo_name": "string", "path": "string"},
+        )
+        self.assertEqual(sorted(parameters["required"]), ["path", "repo_name"])
+        self.assertFalse(parameters["additionalProperties"])
+
+    def test_the_show_description_states_what_path_attaches_to(self):
+        description = tool_registry.lookup("show")["description"]
+        self.assertIn("project-relative", description)
+        self.assertIn("repo_name", description)
 
     def test_the_declaration_shape_is_the_one_a_completions_request_expects(self):
         for entry in tool_registry.tool_definitions():
@@ -301,6 +416,7 @@ class TestRegistry(unittest.TestCase):
 
     def test_lookup_resolves_a_declared_name_and_refuses_an_unknown_one(self):
         self.assertIsNotNone(tool_registry.lookup("hello_world"))
+        self.assertIsNotNone(tool_registry.lookup("show"))
         self.assertIsNone(tool_registry.lookup("no_such_tool"))
 
     def test_the_registry_imports_without_python_mcp(self):
@@ -389,26 +505,153 @@ class TestHelloWorldTool(unittest.TestCase):
         )
 
 
-class TestServerBuild(unittest.TestCase):
-    """The library half of the module, which the channel tests never import.
+class TestShowTool(unittest.TestCase):
+    """``show``, over a real tree read through the real adapter.
 
-    ``build_server`` is the only statement in this module that names python-mcp,
-    so these are the assertions that keep the import line, the constructor call
-    and the decorator shape honest against the installed major version.
-
-    A stub module is installed in ``sys.modules`` rather than the library
-    imported, so the shape assertion runs in every environment. Only the
-    assertion about the installed package itself is gated.
+    The adapter surface used is the two methods ``get_project_root`` already
+    guards on membership of ``get_project_directories``. A stub would prove the
+    call shape; these need containment, so the root is a temporary directory
+    holding two real repositories and one file outside both.
     """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.projects_root = root / "projects"
+        self.asset_root = root / "assets"
+        (self.projects_root / "alpha" / "notes").mkdir(parents=True)
+        (self.projects_root / "beta").mkdir(parents=True)
+        (self.asset_root).mkdir(parents=True)
+
+        (self.projects_root / "alpha" / "notes" / "plan.md").write_text(
+            "the plan", encoding="utf-8"
+        )
+        (self.projects_root / "beta" / "only.txt").write_text("beta only", encoding="utf-8")
+        (self.projects_root / "outside.txt").write_text("outside", encoding="utf-8")
+        self.outside = self.projects_root / "outside.txt"
+
+        self.adapter = LinuxDiskAdapter(
+            asset_root=self.asset_root, projects_root=self.projects_root
+        )
+        self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
+        self.addCleanup(self._tmp.cleanup)
+        mcp_hello.bind_disk_adapter(self.adapter)
+
+    def test_a_valid_repository_and_path_return_that_files_content(self):
+        result = mcp_hello.show("alpha", "notes/plan.md")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["repo_name"], "alpha")
+        self.assertEqual(result["path"], "notes/plan.md")
+        self.assertEqual(result["content"], "the plan")
+
+    def test_a_repository_outside_the_project_list_is_refused_and_named(self):
+        result = mcp_hello.show("no_such_repo", "notes/plan.md")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("no_such_repo", result["error"])
+        # The refusal names the accepted set, so a wrong guess is self-correcting.
+        self.assertIn("alpha", result["error"])
+        self.assertIn("beta", result["error"])
+
+    def test_a_path_escaping_the_projects_root_is_refused(self):
+        # The target exists and is readable, so a refusal here is containment
+        # rather than absence.
+        result = mcp_hello.show("alpha", "../outside.txt")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("..", result["error"])
+        self.assertNotIn("content", result)
+
+    def test_resolution_never_happens_for_an_escaping_path(self):
+        """Refused before the read, not after it.
+
+        ``get_file_contents``-style resolution of ``..`` would land on a file
+        that exists. The read must not have been attempted at all.
+        """
+        with mock.patch.object(Path, "read_text") as read_text:
+            result = mcp_hello.show("alpha", "../outside.txt")
+
+        self.assertEqual(result["status"], "error")
+        read_text.assert_not_called()
+        self.assertTrue(self.outside.is_file())
+
+    def test_an_absolute_path_is_refused_rather_than_joined(self):
+        result = mcp_hello.show("alpha", str(self.outside))
+        self.assertEqual(result["status"], "error")
+        self.assertIn("project-relative", result["error"])
+
+    def test_a_missing_file_is_a_stated_failure_rather_than_a_raise(self):
+        result = mcp_hello.show("alpha", "notes/absent.md")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("notes/absent.md", result["error"])
+
+    def test_a_directory_is_a_stated_failure_not_a_raise(self):
+        result = mcp_hello.show("alpha", "notes")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("directory", result["error"])
+
+    def test_empty_arguments_are_refused_by_name(self):
+        self.assertIn("repo_name", mcp_hello.show("", "notes/plan.md")["error"])
+        self.assertIn("path", mcp_hello.show("alpha", "")["error"])
+
+    def test_no_bound_adapter_refuses_rather_than_falling_back(self):
+        mcp_hello.bind_disk_adapter(None)
+        result = mcp_hello.show("alpha", "notes/plan.md")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("no disk adapter", result["error"])
+
+    def test_show_reaches_the_model_through_the_client(self):
+        # The client takes the handle's channel: ``call_tool`` is the surface it
+        # expects, and a handle exposes nothing of its own.
+        handle = mcp_hello.build_channel_handle(self.adapter)
+        client = MCPClient(handle.channel)
+        result = client.call("show", {"repo_name": "beta", "path": "only.txt"})
+        self.assertTrue(result.ok)
+        self.assertEqual(result.payload["content"], "beta only")
+
+    def test_a_refusal_is_not_an_exception_so_the_turn_continues(self):
+        # MCPClient absorbs a raise into a failure; a stated return is the
+        # shape the model reads. Both must reach the proxy as a value.
+        client = MCPClient(
+            mcp_hello.InProcessChannel(mcp_hello.build_dispatch(self.adapter))
+        )
+        result = client.call("show", {"repo_name": "alpha", "path": "../outside.txt"})
+        self.assertTrue(result.ok)
+        self.assertEqual(result.payload["status"], "error")
+
+
+class TestToolSetAgreement(unittest.TestCase):
+    """The endpoint and the proxy must serve the same tools.
+
+    ``build_server`` registers via ``server.tool()``, which derives the wire
+    schema from the function signature, while ``TOOL_SCHEMAS`` is hand-written.
+    For a one-argument-pair tool the two can disagree, so agreement is asserted
+    rather than assumed.
+    """
+
+    def tearDown(self):
+        self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
+
+    def test_build_server_and_build_dispatch_expose_the_same_tool_names(self):
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+        self.assertEqual(
+            sorted(_registered_tool_names()),
+            sorted(mcp_hello.build_dispatch()),
+        )
+        self.assertEqual(
+            sorted(mcp_hello.build_dispatch()),
+            sorted(tool_registry.TOOL_SCHEMAS),
+        )
+
+    def test_without_an_adapter_the_channel_serves_hello_world_only(self):
+        mcp_hello.bind_disk_adapter(None)
+        self.assertEqual(_registered_tool_names(), ["hello_world"])
+        self.assertEqual(sorted(mcp_hello.build_dispatch()), ["hello_world"])
 
     def test_tool_is_used_as_a_decorator_factory(self):
         """The registration line, asserted through the real ``build_server``.
 
         In 2.x ``server.tool()`` returns a decorator factory rather than a
-        decorator, so the double call is the shape that registers. The stub
-        records what ``build_server`` actually does: what it constructed, with
-        what argument, and what ``tool()`` was applied to. A future major that
-        collapses the two calls registers nothing and fails here.
+        decorator, so the double call is the shape that registers. A future
+        major that collapses the two calls registers nothing and fails here.
 
         Not gated: the stub stands in for the library, so this runs wherever the
         suite runs. It asserts on our registration line, not on the package.
@@ -438,8 +681,9 @@ class TestServerBuild(unittest.TestCase):
 
         self.assertIsInstance(server, _StubMCPServer)
         self.assertEqual(constructed, [mcp_hello.SERVER_NAME])
-        self.assertEqual(len(tool_calls), 1)
-        self.assertEqual([fn.__name__ for fn in decorated], ["hello_world"])
+        expected = [name for name, _fn in mcp_hello.active_tools()]
+        self.assertEqual(len(tool_calls), len(expected))
+        self.assertEqual([fn.__name__ for fn in decorated], expected)
 
     @unittest.skipUnless(
         mcp_hello.python_mcp_available(),
@@ -453,6 +697,26 @@ class TestServerBuild(unittest.TestCase):
         something that registers.
         """
         self.assertIsNotNone(mcp_hello.build_server())
+
+
+class _FakeAdapter:
+    """Just enough adapter for the tool-set assertions, which read no file."""
+
+    def get_project_directories(self) -> list[str]:
+        return ["alpha", "beta"]
+
+    def get_project_root(self, repo_name: str) -> str:
+        return f"/tmp/{repo_name}"
+
+
+class TestServerBuild(unittest.TestCase):
+    """The library half of the module, which the channel tests never import.
+
+    ``build_server`` is the only statement in this module that names python-mcp,
+    so these are the assertions that keep the import line, the constructor call
+    and the decorator shape honest against the installed major version. Registration
+    shape and set agreement live in ``TestToolSetAgreement``.
+    """
 
 
 class TestChannelOnlyHandle(unittest.TestCase):
@@ -547,7 +811,7 @@ class TestTransportFailureKeepsTheChannel(unittest.TestCase):
         ) as serve:
             handle = clank_server._start_mcp_server()
 
-        build.assert_called_once_with()
+        build.assert_called_once()
         serve.assert_called_once()
         self.assertEqual(len(served_with), 1)
 
@@ -571,7 +835,7 @@ class TestTransportFailureKeepsTheChannel(unittest.TestCase):
         ) as serve:
             handle = clank_server._start_mcp_server()
 
-        build.assert_called_once_with()
+        build.assert_called_once()
         # The transport is never reached: the build fails before it. This is the
         # path the test above must not accidentally take.
         serve.assert_not_called()
@@ -600,6 +864,48 @@ class TestTransportFailureKeepsTheChannel(unittest.TestCase):
 
         self.assertIsNone(handle)
 
+    def test_the_disk_adapter_is_handed_to_the_channel_that_is_served(self):
+        """Both handle routes receive the adapter, so neither drops ``show``."""
+        clank_server = _clank_server_module()
+        adapter = _FakeAdapter()
+
+        with mock.patch.object(
+            mcp_hello, "build_server", return_value=SimpleNamespace(name="stub")
+        ), mock.patch.object(
+            mcp_hello, "start_streamable_http"
+        ) as serve:
+            serve.return_value = mcp_hello.ServerHandle.channel_only()
+            handle = clank_server._start_mcp_server(adapter)
+
+        self.assertIs(mcp_hello.get_disk_adapter(), adapter)
+        self.assertIn("show", mcp_hello.build_dispatch())
+
+        mcp_hello.bind_disk_adapter(None)
+        with mock.patch.object(
+            mcp_hello, "build_server", side_effect=OSError("no library")
+        ), mock.patch.object(
+            mcp_hello, "build_channel_handle", wraps=mcp_hello.build_channel_handle
+        ) as build_handle:
+            clank_server._start_mcp_server(adapter)
+
+        build_handle.assert_called_once_with(disk_adapter=adapter)
+
+    def test_a_missing_adapter_degrades_to_hello_world_only(self):
+        clank_server = _clank_server_module()
+
+        with mock.patch.object(
+            mcp_hello, "build_server", return_value=SimpleNamespace(name="stub")
+        ) as build, mock.patch.object(
+            mcp_hello, "start_streamable_http"
+        ) as serve:
+            serve.return_value = mcp_hello.ServerHandle.channel_only()
+            handle = clank_server._start_mcp_server(None)
+
+        self.assertIsNone(mcp_hello.get_disk_adapter())
+        build.assert_called_once_with(disk_adapter=None)
+        self.assertIsNotNone(handle)
+        self.assertEqual(sorted(mcp_hello.build_dispatch()), ["hello_world"])
+
 
 class TestInjectionSite(unittest.TestCase):
 
@@ -618,7 +924,7 @@ class TestInjectionSite(unittest.TestCase):
         sent = json.loads(open_box.call_args[0][0].data.decode("utf-8"))
         self.assertEqual(
             [entry["function"]["name"] for entry in sent["tools"]],
-            ["hello_world"],
+            [entry["function"]["name"] for entry in tool_registry.tool_definitions()],
         )
 
     def test_every_mode_path_injects_too(self):
@@ -648,10 +954,11 @@ class TestInjectionSite(unittest.TestCase):
         advertise a tool nothing could run.
         """
         self.assertFalse(tool_registry.is_empty())
-        self.assertEqual(
-            [entry["function"]["name"] for entry in tool_registry.tool_definitions()],
-            ["hello_world"],
-        )
+        declared = [
+            entry["function"]["name"] for entry in tool_registry.tool_definitions()
+        ]
+        self.assertIn("hello_world", declared)
+        self.assertIn("show", declared)
 
         controller = _controller()  # registry populated, handle absent
         self.assertFalse(controller.tool_channel_active)
@@ -820,8 +1127,21 @@ class TestLazyBuffering(unittest.TestCase):
         # Nothing was relayed: the switch landed on the first frame, so the
         # client sees a single body carrying the answer.
         self.assertIn("final answer", text)
-        self.assertNotIn("hello_world", text)
-        self.assertNotIn("call_1", text)
+
+        # Asserted on shape rather than on absence from the bytes. The call now
+        # travels to the client as a tool frame with a matching result, so its
+        # name is in the body by design. What must not happen is it arriving as
+        # content — call-shaped text in the reader's prose is the defect these
+        # assertions were written to catch, and absence cannot express it once
+        # the call is meant to be there.
+        frames = _frames_in(text)
+        calls = _deltas(frames, "tool_calls")
+        self.assertEqual([call["function"]["name"] for call in calls], ["hello_world"])
+        self.assertEqual(
+            [result["tool_call_id"] for result in _deltas(frames, "tool_results")],
+            ["call_1"],
+        )
+        self.assertEqual(_display_text(frames), "final answer")
 
     def test_text_before_a_tool_call_is_streamed_and_the_answer_appended(self):
         """The accepted leak, asserted rather than left implicit.
@@ -854,11 +1174,16 @@ class TestLazyBuffering(unittest.TestCase):
             self.assertNotIn(b"call_1", relayed)
             self.assertNotIn(b"hello_world", relayed)
 
-            everything = _everything(stream).decode("utf-8")
+            frames = _frames_in(_everything(stream))
 
         self.assertEqual(status, 200)
-        self.assertIn("done", everything)
-        self.assertNotIn("checking", everything)
+        self.assertEqual(_display_text(frames), "done")
+        # The prelude was flushed before the switch, so emitting it as display
+        # text again is the duplicate this test exists to catch. It is still in
+        # the assistant entry, which carries the sequence the client folds into
+        # its history and the model wrote the text.
+        self.assertNotIn("checking", _display_text(frames))
+        self.assertIn("checking", _entry_content(frames))
         self.assertEqual(channel.calls, [("hello_world", {})])
 
     def test_the_relayed_prelude_reaches_the_model_with_the_assistant_message(self):
@@ -939,9 +1264,18 @@ class TestRelayFraming(unittest.TestCase):
         self.assertEqual(open_box.call_count, 2)
 
         self.assertIn("final answer", text)
-        # The call was detected rather than relayed as content.
-        self.assertNotIn("call_1", text)
-        self.assertNotIn("hello_world", text)
+
+        # The call was detected rather than relayed as content: it arrives as a
+        # tool frame correlated with its result, and never as content text.
+        frames = _frames_in(text)
+        calls = _deltas(frames, "tool_calls")
+        self.assertEqual([call["id"] for call in calls], ["call_1"])
+        self.assertEqual([call["function"]["name"] for call in calls], ["hello_world"])
+        self.assertEqual(
+            [result["tool_call_id"] for result in _deltas(frames, "tool_results")],
+            ["call_1"],
+        )
+        self.assertEqual(_display_text(frames), "final answer")
 
     def test_a_split_prelude_and_tool_call_reaches_the_model_once(self):
         """A prelude flushed before the switch must not be re-emitted after it.
@@ -975,12 +1309,12 @@ class TestRelayFraming(unittest.TestCase):
         second = json.loads(open_box.call_args[0][0].data.decode("utf-8"))
         self.assertEqual(second["messages"][1]["content"], "checking ")
 
-        # The client saw it once. The continuation renders content parts from
-        # ``flushed_parts`` onward, so a regression here shows up as the same
-        # text arriving twice in one turn.
-        self.assertEqual(everything.count(b"checking "), 1)
-        self.assertIn(b"done", everything)
-        self.assertNotIn(b"call_1", everything)
+        # The client saw the prelude once as display text, then the answer. The
+        # continuation renders content parts from ``flushed_parts`` onward, so a
+        # regression shows up as the same text arriving twice in one turn.
+        frames = _frames_in(everything)
+        self.assertEqual(_display_text(frames), "checking done")
+        self.assertIn("checking", _entry_content(frames))
 
     def test_a_pure_text_turn_survives_a_boundary_with_no_terminator_yet(self):
         """A read holding no complete line must not end the response.
@@ -1133,12 +1467,17 @@ class TestToolRoundLoop(unittest.TestCase):
 
         # Both halves: the relayed prefix carries the prelude, the continuation
         # carries the answer.
-        text = everything.decode("utf-8")
-        self.assertIn("checking ", text)
-        self.assertIn("done", text)
-        # Tool-call payloads are not surfaced as content text.
-        self.assertNotIn("hello_world", text)
-        self.assertNotIn("call_1", text)
+        frames = _frames_in(everything)
+        self.assertIn("checking ", everything.decode("utf-8"))
+        self.assertEqual(_display_text(frames), "checking done")
+
+        # Tool-call payloads are not surfaced as content text: they arrive as a
+        # call frame with its matching result, so the reader never folds
+        # call-shaped text into the prose it displays.
+        self.assertEqual(
+            _deltas(frames, "tool_calls")[0]["function"]["name"], "hello_world"
+        )
+        self.assertEqual(_deltas(frames, "tool_results")[0]["tool_call_id"], "call_1")
 
     def test_the_bound_is_honoured_when_the_model_keeps_asking(self):
         controller = _controller(_StubChannel())

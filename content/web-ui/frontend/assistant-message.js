@@ -56,7 +56,12 @@ class AssistantMessage extends EzUI {
         content: '', 
         reasoning: '', 
         prefillData: null,
-        timings: null
+        timings: null,
+        // The ordered sequence this turn produced, in arrival order:
+        // {kind:'assistant', content, tool_calls} and
+        // {kind:'tool', tool_call_id, name, content}. Empty when the turn
+        // asked for no tool, and getHistory() then falls back to `content`.
+        entries: []
     };
 
     refs = {contentBody: '.content-section .content-body',};
@@ -100,6 +105,20 @@ class AssistantMessage extends EzUI {
         if (!this.#contentStart) this.#contentStart = performance.now();
         if (this.#phase !== 'final') this.#phase = 'content';
         this.content += String(token);
+        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
+    }
+
+    // The sequence arrives as a whole, once the stream ends. `content` stays a
+    // pure text aggregate: it is what the file-tool parser reads, so nothing
+    // call-shaped is ever merged into it, and nothing here writes back to it.
+    onTurnEntries(entries) {
+        if (!Array.isArray(entries) || entries.length === 0) return;
+
+        for (const entry of entries) {
+            if (!entry || (entry.kind !== 'assistant' && entry.kind !== 'tool')) continue;
+            this.entries.push(entry);
+        }
+
         this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
     }
 
