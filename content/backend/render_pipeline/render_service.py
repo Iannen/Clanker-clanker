@@ -15,6 +15,14 @@ TYPE_ORDER: list[type] = [
 ]
 
 
+# Caps on how much a single read may put into the harness reply. A diff patch in
+# particular can be arbitrarily large, and an uncapped one is a context blow-up
+# rather than a useful answer. Truncation is always stated in the output, never
+# applied silently.
+MAX_LISTED_FILES = 60
+MAX_PATCH_LINES = 400
+
+
 def _resolver_rank(r: e.Resolver) -> int:
     for i, cls in enumerate(TYPE_ORDER):
         if isinstance(r, cls):
@@ -25,6 +33,137 @@ def _resolver_rank(r: e.Resolver) -> int:
 def _to_snake_case(name: str) -> str:
     s1 = re.sub(r'(.)([A-Z][a-z]+)', r'\1_\2', name)
     return re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', s1).lower()
+
+
+def _git_tool_name(node) -> str:
+    return _to_snake_case(type(node).__name__)
+
+
+def _list_or_none(items: tuple[str, ...], cap: int = MAX_LISTED_FILES) -> list[str]:
+    """Render a path tuple, saying so when it was capped."""
+    listed = list(items[:cap])
+    if len(items) > cap:
+        listed.append(f"… and {len(items) - cap} more")
+    return listed
+
+
+def _format_paths(label: str, items: tuple[str, ...]) -> str:
+    return f"{label}: {', '.join(_list_or_none(items))}" if items else f"{label}: (none)"
+
+
+def _format_git_failure(node) -> str:
+    """A read that did not produce a result.
+
+    Busy is reported separately and without retry: the executor did not retry, and
+    saying so prevents the model from reading the absence of an answer as a clean
+    reading.
+    """
+    lines = [f"{_git_tool_name(node)}: {node.error}"]
+    if node.busy:
+        lines.append(
+            "another operation appears to hold this repository. The read was not retried, "
+            "so this is not a reading of the repository — re-issue the call once the other "
+            "operation has finished."
+        )
+    if node.hint:
+        lines.append(f"note: {node.hint}")
+    return "\n".join(lines)
+
+
+def _format_git_status(node) -> str:
+    status = node.git_result
+    lines = [f"<{_git_tool_name(node)}>"]
+    lines.append(f"branch: {status.current_branch if status.current_branch else '(detached head)'}")
+    lines.append(f"dirty: {'yes' if status.is_dirty else 'no'}")
+    lines.append(f"main: {'present' if status.has_main else 'absent'}")
+    lines.append(f"dev: {'present' if status.has_dev else 'absent'}")
+    if status.has_main and status.has_dev:
+        lines.append(f"dev_ahead: {status.dev_ahead}")
+        lines.append(f"dev_behind: {status.dev_behind}")
+    lines.append(_format_paths("changed_files", status.changed_files))
+    lines.append(_format_paths("untracked_files", status.untracked_files))
+    lines.append(
+        f"in_progress_op: {status.in_progress_op}"
+        if status.in_progress_op
+        else "in_progress_op: none"
+    )
+    lines.append(f"</{_git_tool_name(node)}>")
+    return "\n".join(lines)
+
+
+def _format_git_branches(node) -> str:
+    names = node.git_result
+    lines = [f"<{_git_tool_name(node)}>"]
+    if names:
+        lines.append(_format_paths("branches", names))
+    else:
+        lines.append("branches: (none) — no local branches match, or the repository has no commits yet")
+    lines.append(f"</{_git_tool_name(node)}>")
+    return "\n".join(lines)
+
+
+def _format_git_diff(node) -> str:
+    report = node.git_result
+    tool = _git_tool_name(node)
+    lines = [f"<{tool}>"]
+    # base and target are echoed as the caller supplied them, not as resolved SHAs,
+    # so the reply is checkable against what was asked for.
+    lines.append(f"base: {report.base}")
+    lines.append(f"target: {report.target}")
+    lines.append(_format_paths("changed_files", report.files))
+    if report.patch is not None:
+        patch_lines = report.patch.splitlines()
+        shown = patch_lines[:MAX_PATCH_LINES]
+        lines.append("patch:")
+        lines.extend(shown)
+        if len(patch_lines) > MAX_PATCH_LINES:
+            lines.append(f"… patch truncated: {len(patch_lines) - MAX_PATCH_LINES} of {len(patch_lines)} lines omitted")
+    else:
+        lines.append("patch: (not requested — set patch=\"true\" for the full diff)")
+    lines.append(f"</{tool}>")
+    return "\n".join(lines)
+
+
+def _format_git_preflight(node) -> str:
+    """Format a merge or rebase prediction.
+
+    Three things must survive into the text. can_apply is a recommendation and is
+    true on every return path, so it cannot be presented as a gate on its own.
+    An empty conflicting_files next to a hint means conflicts were never simulated,
+    which is the opposite of a clean reading and must never be phrased as one. And
+    the prediction applied nothing, which the tag name alone does not say.
+    """
+    report = node.git_result
+    tool = _git_tool_name(node)
+    lines = [f"<{tool}>"]
+    lines.append(
+        "prediction only: this call reads git state and applies nothing — "
+        "no merge and no rebase was performed"
+    )
+    lines.append(
+        f"can_apply: {report.can_apply} "
+        "(recommendation, not a guarantee; conflicting_files and the note below must also be read)"
+    )
+
+    if report.conflicting_files:
+        lines.append(_format_paths("conflicting_files", report.conflicting_files))
+    elif report.hint is not None:
+        lines.append(
+            "conflicting_files: not determined — conflicts were not simulated, so an empty "
+            "list here is not a clean result"
+        )
+    else:
+        lines.append(
+            "conflicting_files: (none predicted from a simulated merge; nothing was applied)"
+        )
+
+    if report.overlapping_files:
+        lines.append(_format_paths("overlapping_files", report.overlapping_files))
+    if report.hint is not None:
+        lines.append(f"note: {report.hint}")
+
+    lines.append(f"</{tool}>")
+    return "\n".join(lines)
 
 
 @dataclass
@@ -94,6 +233,23 @@ class PromptServiceImpl(d.PromptService):
                     parts.append(f"doc_edit '{node.doc_name}': document successfully edited.")
                 case mod.SectionEdit():
                     parts.append(f"section_edit '{node.doc_name}' (section '{node.section_header}'): section successfully edited.")
+                case mod.GitReadNode():
+                    if node.error is not None:
+                        parts.append(_format_git_failure(node))
+                    elif not node.executed:
+                        parts.append(f"{_git_tool_name(node)}: the read was not executed.")
+                    else:
+                        match node:
+                            case mod.GitStatus():
+                                parts.append(_format_git_status(node))
+                            case mod.GitBranches():
+                                parts.append(_format_git_branches(node))
+                            case mod.GitDiff():
+                                parts.append(_format_git_diff(node))
+                            case mod.GitCanMerge() | mod.GitCanRebase():
+                                parts.append(_format_git_preflight(node))
+                            case _:
+                                parts.append(f"{_git_tool_name(node)}: read completed.")
 
         for node in res.no_ops:
             match node:
@@ -181,13 +337,13 @@ class PromptServiceImpl(d.PromptService):
         return {resolver.anchor: "\n\n".join(fragments)}
 
     def _res_repo_content(self, resolver: e.RepoContentResolver, repo_name: str) -> dict[str, str]:
-        blocks: list[str] = []
+        fragments = []
         projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"
 
         for p in resolver.user_selected_files:
             try:
                 content = self.files.get_file_contents(f"{projects_base}/{p}").rstrip()
-                blocks.append(self._format_full_file(p, content))
+                fragments.append(self._format_full_file(p, content))
             except UnicodeDecodeError:
                 pass
 
@@ -195,13 +351,13 @@ class PromptServiceImpl(d.PromptService):
             try:
                 content = self.files.get_file_contents(f"{projects_base}/{p}")
                 line_count = len(content.splitlines())
-                blocks.append(
+                fragments.append(
                     e.Delims.SELF_CLOSE_LOC_TMPL.format(verb="file_meta", path=p, loc=line_count)
                 )
             except UnicodeDecodeError:
                 pass
 
-        return {resolver.anchor: "\n".join(blocks)}
+        return {resolver.anchor: "\n".join(fragments)}
 
     @staticmethod
     def _format_full_file(path: str, content: str) -> str:

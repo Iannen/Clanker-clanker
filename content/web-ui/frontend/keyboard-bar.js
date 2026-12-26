@@ -96,15 +96,6 @@ class KeyboardBar extends EzUI {
 
     #busy = false;
     #projects = [];
-    basemsg = null;
-
-    getSelected() { 
-        return { 
-            repo_name: this.selectedRepo?.name, 
-            domain: this.selectedDomain, 
-            prompt: this.selectedPrompt 
-        }; 
-    }
 
     setProjects(bootMap) {
         this.#projects = Object.entries(bootMap || {}).map(([name, result]) => ({
@@ -120,22 +111,11 @@ class KeyboardBar extends EzUI {
         this.previewDomain = null;
         this.previewPrompt = null;
         this.previewRendered = null;
-        this.basemsg = null;
-        this.#refreshAllStates();
-    }
-
-    async setSelected(data) {
-        if (!data) return;
-
-        this.selectedRepo = this.#projects.find(p => p.name === data.repo_name) || null;
-        this.selectedDomain = data.domain ?? null;
-        this.selectedPrompt = data.prompt ?? null;
-        
         this.#refreshAllStates();
     }
 
     #selectionLabel(repo, dom, prompt, rendered) {
-        if (!repo && !dom && !prompt) return 'Nothing selected';
+        if (!repo) return 'Nothing selected';
         if (!dom) return `Repo: ${repo.name}, no domain selected`;
         if (!prompt) return `Repo: ${repo.name}, Domain: ${dom.name}, no prompt selected`;
         if (!rendered) return `Repo: ${repo.name}, Domain: ${dom.name}, Prompt: ${prompt.name} (rendering...)`;
@@ -168,10 +148,10 @@ class KeyboardBar extends EzUI {
 
     #onKeydown(event) {
         if (event.ctrlKey && event.key === 'Enter') {
-            if (!this.basemsg) return;
+            if (!this.previewRendered) return;
             event.stopPropagation();
             event.preventDefault();
-            navigator.clipboard.writeText(this.basemsg.content)
+            navigator.clipboard.writeText(this.previewRendered.text)
                 .then(() => this.dispatchEvent(new CustomEvent('prompt-copied')))
                 .catch(() => this.dispatchEvent(new CustomEvent('kb-bar-error', { detail: '❌ Failed to copy to clipboard' })));
             return;
@@ -202,8 +182,14 @@ class KeyboardBar extends EzUI {
             this.selectedDomain = this.previewDomain;
             this.selectedPrompt = this.previewPrompt;
             this.selectedRendered = this.previewRendered;
-            this.basemsg = { role: 'user', content: this.previewRendered.text };
-            this.dispatchEvent(new CustomEvent('prompt-selected'));
+            this.dispatchEvent(new CustomEvent('prompt-selected', {
+                detail: {
+                    repo_name: this.previewRepo.name,
+                    domain: this.previewDomain,
+                    prompt: this.previewPrompt,
+                    basemsg: { role: 'user', content: this.previewRendered.text },
+                }
+            }));
             return;
         }
 

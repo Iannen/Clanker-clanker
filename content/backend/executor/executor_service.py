@@ -2,12 +2,32 @@ import hashlib
 import subprocess
 from importlib import import_module
 
-from backend.stdlib import dataclass, StrEnum, Any
+from backend.stdlib import dataclass, StrEnum, Any, Path
 from backend.core import entities as e
 from backend.core import engine_deps as d
+from backend.executor.git_ops import GitCliReader
 from backend.render_pipeline.content_shaper import PromptContentShaper, SectionGeometryError
 
 TEST_TIMEOUT_SECONDS = 10
+
+# Module-level so every dispatch site reaches the parser through one name. The
+# local assignments inside handle_path_tcs and execute re-bind it to the same
+# module; a method cannot see another method's local.
+mod = import_module("backend.asset_ingestion.assistant_message_parser")
+
+# Lock-collision markers in git's own diagnostics. Reads are not retried: a retry
+# loop would need the write side's lock discipline, and RepoBusyError lives in the
+# repository-root git_cmds.py against an unrelated GitOpsError, so it cannot be
+# imported here. What the executor does instead is name the condition to the model
+# so it can re-issue deliberately. GitCliReader sets GIT_OPTIONAL_LOCKS=0, which
+# keeps `git status` from taking index.lock in the first place; these markers are
+# for the reads that still can collide, and for writes from a concurrent request.
+_BUSY_MARKERS = (
+    "index.lock",
+    "another git process",
+    "cannot lock ref",
+    "could not lock ref",
+)
 
 
 @dataclass
@@ -121,8 +141,78 @@ class ExecutorServiceImpl(d.ExecutorService):
             )
         return None, sectioned[0]
 
+    # ── read-side git dispatch ─────────────────────────────────────────
+
+    def _dispatch_git_read(self, node: Any, repo_name: str) -> None:
+        """Run one read-side git tag against the selected repository.
+
+        Failures land on the node rather than in CallResult.errors. The round was
+        structurally sound; what failed was the read, and the all-or-nothing
+        invariant would otherwise discard every other call in the round for one
+        unreadable ref.
+
+        Ref validation is deliberately absent here. The guard lives in git_ops.py
+        and nowhere else: pre-sanitising in the executor would give two places to
+        keep the pattern in step, and the second one would drift.
+        """
+        node.executed = True
+
+        if not repo_name:
+            node.error = "no repository is selected, so there is no project root to read git state from"
+            return
+
+        try:
+            root = self.files.get_project_root(repo_name)
+        except Exception as ex:
+            node.error = f"the project root for '{repo_name}' could not be resolved: {ex}"
+            return
+
+        root_path = Path(root)
+        # The executor owns this validation. The reader is responsible for reading
+        # git state, not for deciding the path it was handed is legitimate.
+        if not root_path.is_dir():
+            node.error = f"the project root '{root}' is not a directory, so git cannot be read there"
+            return
+
+        reader = GitCliReader(root_path)
+
+        try:
+            match node:
+                case mod.GitStatus():
+                    node.git_result = reader.status()
+                case mod.GitBranches():
+                    prefix = node.prefix.strip()
+                    node.git_result = reader.list_branches(prefix=prefix if prefix else None)
+                case mod.GitDiff():
+                    patch_flag = node.patch.strip()
+                    if patch_flag not in ("true", "false", ""):
+                        node.error = (
+                            f"patch must be 'true' or 'false', got '{patch_flag}'"
+                        )
+                        return
+                    node.git_result = reader.diff(
+                        node.base.strip(),
+                        node.target.strip(),
+                        include_patch=(patch_flag == "true"),
+                    )
+                case mod.GitCanMerge():
+                    node.git_result = reader.can_merge(node.child.strip(), node.parent.strip())
+                case mod.GitCanRebase():
+                    node.git_result = reader.can_rebase(node.child.strip(), node.parent.strip())
+                case _:
+                    node.error = f"{type(node).__name__} is not a dispatched read"
+                    return
+        except d.GitOpsError as ex:
+            node.busy = any(marker in str(ex).lower() for marker in _BUSY_MARKERS)
+            node.error = str(ex)
+            node.hint = ex.hint
+        except Exception as ex:
+            # Not a git diagnostic and not an anticipated failure. Reported as a
+            # node failure rather than raised: one unreadable repository must not
+            # take down a request the rest of which was valid.
+            node.error = f"the read could not be completed: {ex}"
+
     def handle_path_tcs(self, path_tcs: list[Any], catalogue: set[str], ledger: dict[str, str], valids: list[Any], no_ops: list[Any], errs: list[Any], repo_name: str) -> None:
-        mod = import_module("backend.asset_ingestion.assistant_message_parser")
         seen_shows: set[str] = set()
 
         for node in path_tcs:
@@ -171,12 +261,12 @@ class ExecutorServiceImpl(d.ExecutorService):
                         valids.append(node)
 
     def execute(self, repo_name: str, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any, error_count: int) -> tuple[d.CallResult, int]:
-        mod = import_module("backend.asset_ingestion.assistant_message_parser")
-        
         path_tcs = [*tree.get(mod.Create), *tree.get(mod.Show), *tree.get(mod.Update), *tree.get(mod.Delete)]
         doc_edits = tree.get(mod.DocEdit)
         section_edits = tree.get(mod.SectionEdit)
         run_tests = tree.get(mod.RunTests)
+        # One lookup: every read-side tag subclasses GitReadNode.
+        git_reads = tree.get(mod.GitReadNode)
 
         valids: list[Any] = []
         no_ops: list[Any] = []
@@ -191,6 +281,9 @@ class ExecutorServiceImpl(d.ExecutorService):
         self.handle_path_tcs(path_tcs, catalogue, ledger, valids, no_ops, errs, repo_name)
 
         valids.extend(run_tests)
+        # Read-side tags carry no project path, so there is no catalogue to check
+        # them against and nothing to reject before execution.
+        valids.extend(git_reads)
 
         document_edit_errors: list[str] = []
         errored_nodes: set[int] = set()
@@ -254,7 +347,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 no_ops=[],
             ), error_count + 1
 
-        has_nodes = bool(path_tcs or doc_edits or section_edits or run_tests)
+        has_nodes = bool(path_tcs or doc_edits or section_edits or run_tests or git_reads)
         has_valids = bool(valids)
 
         if has_nodes and not has_valids:
@@ -338,6 +431,8 @@ class ExecutorServiceImpl(d.ExecutorService):
                         node.test_output = f"Failed to run tests: {ex}"
                     
                     node.executed = True
+                case mod.GitReadNode():
+                    self._dispatch_git_read(node, repo_name)
 
         groups_exec: dict[str, list[tuple[Any, str, str, tuple[int, int]]]] = {}
         for node, tool_name, section in doc_edit_params:
