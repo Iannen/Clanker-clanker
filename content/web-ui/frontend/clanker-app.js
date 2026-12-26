@@ -86,11 +86,12 @@ class ClankerApp extends EzUI {
         { target: 'inputBox', event: 'manual-mode-change', handler: (e) => {
             this.manualMode = Boolean(e.detail);
         } },
-        { target: 'keyboardBar', event: 'prompt-selected', handler: () => {
+        { target: 'keyboardBar', event: 'prompt-selected', handler: (e) => {
+            this.messagesBox.clear();
+            this.messagesBox.setConversation(e.detail);
             this.keyboardBar.collapsed = true;
             this.messagesBox.hidden = false;
             this.inputBox.hidden = false;
-            this.messagesBox.clear();
             this.inputBox.focused = true
         } },
         { target: 'keyboardBar', event: 'kb-bar-toggle', handler: () => {
@@ -175,8 +176,7 @@ class ClankerApp extends EzUI {
         }
 
         try {
-            const data = await this.#ingestContent(msg.content, this.keyboardBar.getSelected(), 0);
-            await this.keyboardBar.setSelected(data);
+            const data = await this.#ingestContent(msg.content, this.messagesBox.getConversation(), 0);
 
             if (!data?.harness_reply) {
                 this.toast.show('No tool calls in message');
@@ -196,7 +196,7 @@ class ClankerApp extends EzUI {
         harnessReply.open = false;
         harnessReply.content = 'no harness reply';
 
-        const data = await this.#ingestContent(prompt, this.keyboardBar.getSelected(), 0);
+        const data = await this.#ingestContent(prompt, this.messagesBox.getConversation(), 0);
         if (data?.harness_reply) harnessReply.content = data.harness_reply;
 
         try {
@@ -218,7 +218,7 @@ class ClankerApp extends EzUI {
                 assistantMsg = document.createElement('assistant-message');
 
                 this.messagesBox.addMessages(userMsg, assistantMsg);
-                const base = this.keyboardBar.basemsg;
+                const base = this.messagesBox.getConversation()?.basemsg ?? null;
                 const fullHistory = [...(base ? [base] : []), ...this.messagesBox.getHistory()];
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
                 assistantMsg.sentChars = totalChars;
@@ -231,8 +231,7 @@ class ClankerApp extends EzUI {
                     onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
                 });
 
-                const data = await this.#ingestContent(assistantMsg.content, this.keyboardBar.getSelected(), errorCount);
-                await this.keyboardBar.setSelected(data);
+                const data = await this.#ingestContent(assistantMsg.content, this.messagesBox.getConversation(), errorCount);
 
                 errorCount = data?.error_count ?? 0;
                 if (errorCount >= 3) break;

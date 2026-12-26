@@ -1,61 +1,24 @@
 I. Scratchpad
 # landing zone
 
-- stream monitor sniff for looping in reason / content. 
-
-- tool ideas
-  - 'append to' tool: makes migrations much easier on the reviewer
-  - show doc / doc_section tool
-  - grep tool 
-  - git tool 
-  - implement tool & review tools: lets planner engage the other flows on my behalf
-
-- apply command that on merge to main can update to run main
-
-- autoadd loop should not cause scroll lock or anything of the sort
-
-- tool description compilation in renderservice
-  - gather and inject in one location, file extension to detect them, and differentiate envelopment tc decription (tool_calls), which holds intro prose, from other tool calls
-  - the compilation becomes 'eval the outer tool_calls envelopment into existence (only has intro prose)'. then for each other tool call, append the children to the envelopment
-
-- documents (like the backlog sections) might be given a static meta-tag representation with `<show>` tool call functionality so they can be lazily loaded instead of pre-delivered
-
-- manual mode ~32k browser/UI input ceiling
-  - add char counts to `<file_meta>` and guide `<show>` batching under a safe budget below 32k, with harness validation/partial handoff in manual mode (deliver what fits, report deferred items for next turn)
-  - hard ceiling remains any single file exceeding the per-turn handoff limit (needs chunked/partial reads or file splitting)
-
-- move the four unused ui/btn layouts (ui.layout, btn_active, btn_hl, btn_inactive) to the old system archive, and remove their references (ClankerAssets.layouts enum members in entities.py) from the new codebase.
+- create tool must add the new file to meta catalogue
 
 - section II format allows super dense items, which is useful for compressing a whole design into a few lines but makes an item hard to scan.
 
 - section III members can carry a full reference implementation and unambiguous 'do this' instructions, so they read as execution-ready specs rather than design notes.
 
-- container needs the git binary for git related toolcalls
-
-- move basemsg from kb bar to inputbox. so a msgbox, perhaps it can be the full context? it can hold the basemsg, the msgs, ref to selected prompt and all that. then we can have several of them and they can be independent of eachother.
-
-
-
 # low value
-
-Provider model:
-- Reframe "inference agents" as providers; find the right provider model for the system
-- Public (copy/paste GUI): user pastes prompts into Gemini-like UIs and copies replies back; no API, free tier
-- For-profit 1..n: anything speaking /v1/chat/completions (OpenAI API shape); user supplies base_url + api_key (or none for local); default shape, most providers fit
-- GPU box (sidecar project): encapsulates all inference engines; exposes a models endpoint; desktop / no-desktop modes to get as much VRAM as possible; auth/model detail carried in a gitignored file, kept safe
 
 # medium value
 
-create tool must add the new file to meta catalogue
-
-Promptable/persisted backlog items
-- Model a backlog and backlog items as entities, with items dispatched to an implementing LLM as prompts.
-- Then files to work on already settled -> get to work implementing
 
 # high value
-- need to implement that num tool calls validation
-- need renderservice to provide better feedback in toolcall failure situations
+
 II. Blueprints
+1. Implement mcp server
+  - implement a mcp server, to inject toolcalls and do the execution of them.
+  - possibly retain current system for manual mode?
+
 2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
 - why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
 - done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
@@ -83,9 +46,15 @@ II. Blueprints
   - backend unit tests
   - frontend e2e via Playwright against a real backend with a mocked provider
 
-5. Implement the six-tier context compaction strategy
+4. Implement the six-tier context compaction strategy
 - why: as agent sessions grow long, raw conversation history exceeds context windows. Standard truncation loses critical macro goals or active working set state. A deterministic, tiered memory architecture is required to maintain functional context across multi-turn sessions without blowing up token limits.
 - where: prompt rendering / context assembly pipeline
+
+5. Implement agents and subagents
+  the agents sandbox:
+  - a number of filesets, each with a number of branches. these make up 
+  - a number of documents / sections 
+  the tools of the agent are scoped to the sandbox
 
 ```
 `<system_instructions>` (Static)
@@ -103,6 +72,5 @@ II. Blueprints
 ```
 
 III. Slated for implementation
-#empty
+— empty —
 IIII. Implemented
-

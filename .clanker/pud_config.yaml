@@ -9,8 +9,6 @@ pud_filesets:
       - .clanker/pud_config.yaml
       - compose.yaml
       - git_cmds.py
-    excludes:
-      - content/a__old_tui
   
 pud_domains:
   web-clank:

@@ -56,9 +56,17 @@ export class ApiClient {
         }, 'render');
     }
 
-    async ingestFileChanges(content, { repo_name = null, domain = null, prompt = null } = {}, errorCount = 0) {
-        const payload = { 
-            content, 
+    // `selection` is taken undecorated: a parameter default only applies to
+    // undefined, but messagesBox.getConversation() yields null until a
+    // 'prompt-selected' has fired — which has not happened after boot, where
+    // the keyboard bar is still collapsed. Destructuring in the body lets
+    // `?? {}` absorb both cases, and the per-key defaults below then express
+    // the all-nulls payload the backend accepts.
+    async ingestFileChanges(content, selection, errorCount = 0) {
+        const { repo_name = null, domain = null, prompt = null } = selection ?? {};
+
+        const payload = {
+            content,
             error_count: errorCount,
             repo_name,
             domain,

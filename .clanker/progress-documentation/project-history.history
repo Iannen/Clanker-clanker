@@ -2955,3 +2955,70 @@ XI: RUN THE CONTAINER AS THE HOST UID SO GIT CAN OPERATE ON THE MOUNT
     container-side floor check at boot would address the underlying concern
     without taking on version maintenance, and is the likely resolution if it
     ever matters.
+
+XII: CONVERSATION STATE CONSOLIDATED INTO MESSAGES-BOX
+    Purpose: Conversation and selection state had no single owner across three
+    frontend modules. keyboard-bar held transcript, selection and preview state
+    that belonged to the conversation, clanker-app prepended a base message and
+    read the selected trio back out of keyboard-bar, and messages-box rendered
+    records it did not hold. Two sources of truth for one selection, neither
+    of them the component the user actually interacts with.
+    Actions: Ownership moved to messages-box in one pass, with the trio and base
+    message following the conversation state rather than preceding it.
+    - transcript[] of data-only records, index-aligned with the private
+      #messages element list, plus selectedIndex, data and run, now live on
+      messages-box; welcomeHidden, scrollLock and the selection classes stay
+      there as viewport state.
+    - setConversation({ repo_name, domain, prompt, basemsg }) writes all four in
+      one atomic assignment with basemsg normalised to ?? null, so there is no
+      order in which fields may be written and no window where trio and base
+      message disagree. clear() nulls the conversation and leaves
+      welcomeHidden = false; setConversation does not call clear(), callers
+      sequence the two.
+    - keyboard-bar reduced to a pure selector: it assigns the preview* fields
+      for row highlighting and header status text, then dispatches
+      prompt-selected with { repo_name, domain, prompt, basemsg }. Enter still
+      requires all four, so the emitted trio is never partially null. setSelected
+      and getSelected removed — no second source of truth remains.
+    - clanker-app holds conversations[] with activeIndex and a conversation
+      getter, and routes prompt-selected: clear() first, then setConversation(),
+      which is the order that survives clear() nulling the conversation.
+    - fullHistory is conversation.getHistory() alone; the
+      `const base = this.keyboardBar.basemsg` prepend is gone and sentChars is
+      derived from it. The two `await this.keyboardBar.setSelected(data)` calls
+      deleted — data is consumed for harness_reply and error_count only.
+    - trio shape preserved verbatim; domain and prompt stored exactly as given
+      from the boot map, nothing resolved against disk, renamed or promoted.
+    - input-box's manualMode field removed with ClankerApp.manualMode the single
+      owner; toggleReasoning() added to user-message so Ctrl+1 on the selectable
+      seeding message at index 0 cannot throw.
+    - api-client.js ingestFileChanges(content, selection, errorCount = 0) takes
+      the selection undecorated and destructures in the body as
+      `const { repo_name = null, domain = null, prompt = null } = selection ?? {}`.
+    Reflection: One owner, one shape, no second source of truth. Three findings
+    worth keeping.
+    - The null case is the migration's first consequence, not an independent
+      defect: getConversation() returns null until a prompt-selected has fired,
+      and after boot the keyboard bar is collapsed and nothing has been
+      selected. ingestFileChanges destructured its selection parameter, and a
+      parameter default applies only to undefined, so null threw
+      `TypeError: Cannot destructure property 'repo_name' of ... as it is null`.
+      The backend was never at fault — process_message only raises when some,
+      but not all, of repo_name/domain/prompt are set, so the all-explicit-nulls
+      payload is valid and no submit guard was added, since that would change
+      working behaviour. Guarded at the boundary rather than at the three
+      #ingestContent call sites; doing both would leave two guards for one
+      defect.
+    - The three ownership edits land together, so clanker-app never reads
+      messagesBox.getConversation() before keyboard-bar emits the detail. Exactly
+      one <messages-box> is declared and referenced once, so prompt-selected
+      routes to it directly; per-box targeting becomes necessary only if more
+      than one box is instantiated.
+    - Test gate 167 passed, 1 skipped, flat across the whole item. That gate
+      covers content/backend only and has no coverage of
+      content/web-ui/frontend, so it never exercised any of this. Not claimed as
+      verified: selecting a real trio — project key, domain key, prompt key,
+      waiting for the render, Enter, submit — and confirming the values reach
+      the backend rather than the all-nulls fallback. A guard written too broadly
+      passes all three no-selection cases (boot then Enter, Alt+Enter on a
+      selected message, manual mode then Enter) and breaks this one silently.

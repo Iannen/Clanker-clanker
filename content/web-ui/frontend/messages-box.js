@@ -100,10 +100,17 @@ class MessagesBox extends EzUI {
 
     #messages = [];
     #selectedMsg = null;
+    #conversation = null;
 
     hasMessages() { return this.#messages.length > 0; }
 
     getSelectedMsg() { return this.#selectedMsg; }
+
+    setConversation({ repo_name, domain, prompt, basemsg }) {
+        this.#conversation = { repo_name, domain, prompt, basemsg: basemsg ?? null };
+    }
+
+    getConversation() { return this.#conversation; }
 
     clear() {
         for (const message of this.#messages) {
@@ -111,6 +118,8 @@ class MessagesBox extends EzUI {
         }
         this.#messages = [];
         this.#selectedMsg = null;
+        this.#conversation = null;
+        this.scrollLock = false;
         this.welcomeHidden = false;
     }
 

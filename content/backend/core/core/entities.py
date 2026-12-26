@@ -153,11 +153,7 @@ class ClankerAssets:
         DOC_PROJECT_HISTORY = SHR_DOC_TEMPL + "project-history.template"
 
     class layouts(StrEnum):
-        UI = SHR_LAYOUTS + "ui.layout"
         PROMPT = SHR_LAYOUTS + "prompt.layout"
-        BTN_ACTIVE = SHR_LAYOUTS + "btn_active.layout"
-        BTN_HL = SHR_LAYOUTS + "btn_hl.layout"
-        BTN_INACTIVE = SHR_LAYOUTS + "btn_inactive.layout"
 
 class PudAssets:
     class Configs(StrEnum):
