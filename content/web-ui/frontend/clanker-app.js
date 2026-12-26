@@ -65,6 +65,17 @@ class ClankerApp extends EzUI {
             this.messagesBox.getSelectedMsg()?.toggleContent();
             return;
         }
+
+        // The tools summary in assistant-message.js advertises this shortcut by
+        // name, so the binding has to exist here: `toggleTools()` had no caller
+        // anywhere in the tree, which left the interface claiming a key that
+        // did nothing. The optional call matches the two cases above — a
+        // selected message is the only thing that can toggle a section.
+        if (event.ctrlKey && event.key === '3') {
+            event.preventDefault();
+            this.messagesBox.getSelectedMsg()?.toggleTools();
+            return;
+        }
     };
 
     listeners = [
@@ -223,8 +234,17 @@ class ClankerApp extends EzUI {
                 const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
                 assistantMsg.sentChars = totalChars;
 
+                // The request config is in hand here already — it is the same
+                // conversation the `base` message above and the ingest call
+                // below read — so the completions call carries it rather than
+                // leaving the backend to resolve nothing.
+                const conversation = this.messagesBox.getConversation() ?? {};
+
                 await apiClient.streamChatCompletion({
                     messages: fullHistory,
+                    repo_name: conversation.repo_name,
+                    domain: conversation.domain,
+                    prompt: conversation.prompt,
                     onContent: (token) => assistantMsg.onContent(token),
                     onReasoning: (reasoningToken) => assistantMsg.onReasoning(reasoningToken),
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),

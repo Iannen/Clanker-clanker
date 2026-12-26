@@ -9,34 +9,40 @@ another.
 
 The declarations are hand-written. ``build_server`` in ``mcp_hello`` registers
 via ``server.tool()``, which derives the wire schema from the function
-signature instead. For ``hello_world`` the two cannot disagree, but for a tool
-taking named string arguments they can, so the pair is kept in agreement by
-the tests in ``content/test/tooling/mcp_hello_tests.py``.
+signature instead. For a tool taking no arguments the two cannot disagree, but
+for a tool taking named string arguments — and for one carrying an optional
+argument, where the hand-written ``required`` list is the thing that can drift —
+they can. So the pair is kept in agreement by the tests in
+``content/test/tooling/mcp_hello_tests.py``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
-HELLO_WORLD = "hello_world"
 SHOW = "show"
+SECTION_EDIT = "section_edit"
 
-# name -> declaration. `parameters` is a JSON Schema object; both tools refuse
+# Repository discovery and read-side git. Six tools, all of them needing a tree
+# rather than render config: the repository is a model-supplied argument, so
+# none of these declares ``requires_context``.
+REPO_LIST = "get_repos"
+GIT_STATUS = "git_status"
+GIT_DIFF = "git_diff"
+GIT_BRANCHES = "git_branches"
+GIT_CAN_MERGE = "git_can_merge"
+GIT_CAN_REBASE = "git_can_rebase"
+
+# name -> declaration. `parameters` is a JSON Schema object; every tool refuses
 # unknown keys.
+#
+# A declaration may carry ``requires_context: True``. That marks a tool whose
+# behaviour is defined by config the render was assembled from, which a
+# completions request supplies in its body rather than in the tool arguments,
+# so the tool can only run on a request that carries that config. The filtering
+# it drives therefore removes it from what such a request is shown.
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
-    HELLO_WORLD: {
-        "name": HELLO_WORLD,
-        "description": (
-            "Returns a fixed acknowledgement: status \"ok\", the message "
-            "\"hello world\", and the current local time as an ISO-8601 "
-            "string. Takes no arguments."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
-    },
     SHOW: {
         "name": SHOW,
         "description": (
@@ -72,22 +78,280 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
     },
+    SECTION_EDIT: {
+        "name": SECTION_EDIT,
+        "description": (
+            "Replaces the body of one named section of one rendered document. "
+            "`doc_name` must be a document the render declared, and "
+            "`section_header` must be one of the sections that document "
+            "declares; any other value is refused, and the refusal names the "
+            "sections that do exist. The document is resolved from the render, "
+            "so no path or repository argument is taken. The section marker "
+            "line lies outside the replacement region and must not be "
+            "repeated in `content`: `content` is the body only. Empty content "
+            "clears the section body rather than leaving a stray newline. "
+            "Nothing is written unless the document, the section and the "
+            "section's region all resolve."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "doc_name": {
+                    "type": "string",
+                    "description": (
+                        "The document to edit, as the render declared it."
+                    ),
+                },
+                "section_header": {
+                    "type": "string",
+                    "description": (
+                        "The section within that document to replace. Must be "
+                        "one the document declares."
+                    ),
+                },
+                "content": {
+                    "type": "string",
+                    "description": (
+                        "The replacement body. The section marker line is "
+                        "excluded from the replacement region and must not be "
+                        "repeated here."
+                    ),
+                },
+            },
+            "required": ["doc_name", "section_header", "content"],
+            "additionalProperties": False,
+        },
+        # The first declaration to set it: which sections a document has, and
+        # where in it they sit, are defined by the render's domain and prompt.
+        "requires_context": True,
+    },
+    REPO_LIST: {
+        "name": REPO_LIST,
+        "description": (
+            "Lists the repositories the render names — one entry each, with "
+            "whether the path is a git repository and the current branch "
+            "where it is readable. A directory that is not a git repository "
+            "is reported as such rather than refused. Takes no arguments. This "
+            "is the way to ground a `repo_name` before passing one to the git "
+            "tools."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    GIT_STATUS: {
+        "name": GIT_STATUS,
+        "description": (
+            "Reads one repository's working state: the branch that is checked "
+            "out, whether it is dirty, the presence of `main` and `dev`, how "
+            "far `dev` is ahead of and behind `main`, and the changed and "
+            "untracked paths. Takes no ref, because it describes whatever is "
+            "checked out right now — a ref argument would describe a "
+            "different thing and is refused. Read-only: nothing is applied."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository to read. Must be one of the projects "
+                        "the render named."
+                    ),
+                },
+            },
+            "required": ["repo_name"],
+            "additionalProperties": False,
+        },
+    },
+    GIT_DIFF: {
+        "name": GIT_DIFF,
+        "description": (
+            "Compares two refs in one repository and reports the paths that "
+            "differ between them. `base` and `target` are the two refs "
+            "compared, in that order, and both are required; each is resolved "
+            "to a commit before anything is read. `patch` is optional and "
+            "defaults to false, in which case only the changed paths are "
+            "returned. A patch is capped and any truncation is stated in the "
+            "output rather than applied silently. Read-only: nothing is "
+            "applied."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository the two refs are compared in."
+                    ),
+                },
+                "base": {
+                    "type": "string",
+                    "description": (
+                        "The ref acted on as the base of the comparison — the "
+                        "side the target is measured against."
+                    ),
+                },
+                "target": {
+                    "type": "string",
+                    "description": (
+                        "The ref measured against base."
+                    ),
+                },
+                "patch": {
+                    "type": "boolean",
+                    "description": (
+                        "Whether to include the diff body. Defaults to false."
+                    ),
+                },
+            },
+            "required": ["repo_name", "base", "target"],
+            "additionalProperties": False,
+        },
+    },
+    GIT_BRANCHES: {
+        "name": GIT_BRANCHES,
+        "description": (
+            "Lists the local branches of one repository. `prefix` is optional "
+            "and is a filter matched against branch names — not a ref to "
+            "compare, and not a target. Local branches only: remote-tracking "
+            "refs are not listed. Read-only: nothing is applied."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository whose local branches are listed."
+                    ),
+                },
+                "prefix": {
+                    "type": "string",
+                    "description": (
+                        "Optional filter: only branches whose name starts "
+                        "with this are listed. Omit it to list every local "
+                        "branch."
+                    ),
+                },
+            },
+            "required": ["repo_name"],
+            "additionalProperties": False,
+        },
+    },
+    GIT_CAN_MERGE: {
+        "name": GIT_CAN_MERGE,
+        "description": (
+            "Predicts whether `child` would merge into `parent`. Both refs are "
+            "required and are the two being compared: `parent` is the side "
+            "receiving and `child` the side brought in, and the overlap is "
+            "computed between each and their merge base. A prediction only — "
+            "no merge is performed and nothing is applied. Read `hint` before "
+            "trusting the result: an empty `conflicting_files` beside a "
+            "non-empty hint means conflicts were not simulated, which is not "
+            "the same as a clean merge."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository both refs belong to."
+                    ),
+                },
+                "child": {
+                    "type": "string",
+                    "description": "The ref being brought in.",
+                },
+                "parent": {
+                    "type": "string",
+                    "description": "The ref that would receive it.",
+                },
+            },
+            "required": ["repo_name", "child", "parent"],
+            "additionalProperties": False,
+        },
+    },
+    GIT_CAN_REBASE: {
+        "name": GIT_CAN_REBASE,
+        "description": (
+            "Predicts whether `child` would rebase onto `parent`. Both refs "
+            "are required and are the two being compared. The prediction is "
+            "declined rather than approximated, and says so in `hint` on every "
+            "call: a merge can be clean while its rebase conflicts and vice "
+            "versa, so a merge-derived answer would mislead. No rebase is "
+            "performed and nothing is applied."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository both refs belong to."
+                    ),
+                },
+                "child": {
+                    "type": "string",
+                    "description": "The ref that would be replayed.",
+                },
+                "parent": {
+                    "type": "string",
+                    "description": "The ref replayed onto.",
+                },
+            },
+            "required": ["repo_name", "child", "parent"],
+            "additionalProperties": False,
+        },
+    },
 }
 
 
-def tool_definitions() -> list[dict[str, Any]]:
-    """The declaration list in the shape a completions request expects."""
+def _declaration(schema: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": schema["name"],
+            "description": schema["description"],
+            "parameters": schema["parameters"],
+        },
+    }
+
+
+def tool_definitions(names: Iterable[str] | None = None) -> list[dict[str, Any]]:
+    """The declaration list in the shape a completions request expects.
+
+    ``names`` restricts the list; None means every declared tool. The filter
+    exists because this list is what the model is told it may call, and a tool
+    that refuses without a resolved request context would be advertised to a
+    request that cannot supply one.
+    """
+    if names is None:
+        return [_declaration(schema) for schema in TOOL_SCHEMAS.values()]
     return [
-        {
-            "type": "function",
-            "function": {
-                "name": schema["name"],
-                "description": schema["description"],
-                "parameters": schema["parameters"],
-            },
-        }
-        for schema in TOOL_SCHEMAS.values()
+        _declaration(TOOL_SCHEMAS[name])
+        for name in names
+        if name in TOOL_SCHEMAS
     ]
+
+
+def requires_context(name: str) -> bool:
+    """Whether ``name`` can only run on a request carrying config context.
+
+    An undeclared name is not context-dependent: the caller is filtering a list
+    it is about to build, and a name it does not have cannot be refused on
+    this ground.
+    """
+    schema = TOOL_SCHEMAS.get(name)
+    return bool(schema) and bool(schema.get("requires_context", False))
+
+
+def context_dependent_names() -> list[str]:
+    """The declared tools that need a resolved request context."""
+    return [name for name in TOOL_SCHEMAS if requires_context(name)]
 
 
 def lookup(name: str) -> dict[str, Any] | None:

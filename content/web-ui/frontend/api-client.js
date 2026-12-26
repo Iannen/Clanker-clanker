@@ -10,6 +10,19 @@ const MODE_PATHS = {
     basalt: '/api/mode/basalt'
 };
 
+// The request config a context-dependent tool is defined by. Omitted rather
+// than sent as null: the backend's deserialize_domain_prompt distinguishes an
+// absent key from a present one, so a null arrives as present. The same null
+// reaches here as in ingestFileChanges, because getConversation() yields null
+// until a 'prompt-selected' has fired.
+const requestContextFields = (repo_name, domain, prompt) => {
+    const fields = {};
+    if (repo_name != null) fields.repo_name = repo_name;
+    if (domain != null) fields.domain = domain;
+    if (prompt != null) fields.prompt = prompt;
+    return fields;
+};
+
 export class ApiClient {
     async #post(endpoint, options = {}, origin) {
         const response = await fetch(endpoint, {
@@ -96,11 +109,13 @@ export class ApiClient {
         return this.#post(path, {}, 'mode');
     }
 
-    // `onTurnEntries` receives the ordered sequence this turn produced:
-    // assistant entries and tool results in arrival order. A box that never
-    // sends either delta field yields an empty array, so an ordinary chat turn
-    // is unaffected and the caller falls back to the text aggregate.
-    async streamChatCompletion({ messages, max_tokens, onContent, onReasoning, onPrefill, onPerformanceTimings, onTurnEntries } = {}) {
+    // `repo_name`, `domain` and `prompt` are the request config, carried on the
+    // completions call so the backend can resolve the context a document-family
+    // tool needs. `onTurnEntries` receives the ordered sequence this turn
+    // produced: assistant entries and tool results in arrival order. A box that
+    // never sends either delta field yields an empty array, so an ordinary chat
+    // turn is unaffected and the caller falls back to the text aggregate.
+    async streamChatCompletion({ messages, max_tokens, repo_name, domain, prompt, onContent, onReasoning, onPrefill, onPerformanceTimings, onTurnEntries } = {}) {
         // No model field is sent: the box resolves an omitted model to
         // "default". Pinning one here would override that for every caller.
         const response = await fetch('/v1/chat/completions', {
@@ -115,7 +130,8 @@ export class ApiClient {
                 // and consumers tolerate unknown delta fields. Engines may
                 // ignore it, so onPrefill may simply never fire.
                 return_progress: true,
-                ...(max_tokens !== undefined ? { max_tokens: max_tokens } : {})
+                ...(max_tokens !== undefined ? { max_tokens: max_tokens } : {}),
+                ...requestContextFields(repo_name, domain, prompt)
             })
         });
         if (!response.ok) throw new Error('stream: Server error: ' + response.statusText);

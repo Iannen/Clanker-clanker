@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from backend.core import engine_deps as d
 from backend.asset_ingestion.stream_monitor import StreamMonitor
-from backend.tooling import MCPClient, tool_registry
+from backend.tooling import MCPClient, request_context, tool_registry
 
 ROUTES: dict[tuple[str, str], Callable] = {}
 
@@ -18,6 +18,12 @@ MODES: tuple[str, ...] = (
     "/api/mode/strata",
     "/api/mode/basalt",
 )
+
+# The completions body keys carrying the request config: the repository a call
+# attaches to and the domain/prompt pair a document-family tool is defined by.
+# They belong to this proxy, not to the GPU Box — the box's spec declares none
+# of them — so they are resolved and then stripped before anything goes out.
+CONTEXT_KEYS: tuple[str, ...] = ("repo_name", "domain", "prompt")
 
 # Tool rounds permitted in one turn. A model that keeps asking past this gets
 # the last response and a stated note: an unbounded loop against a box that
@@ -93,8 +99,42 @@ def _classify_box_failure(reason: str) -> str:
     )
 
 
-def inject_tool_definitions(body: dict | None, client: MCPClient | None) -> dict | None:
-    """A copy of ``body`` carrying the registry's declarations.
+def _strip_context(body: dict | None) -> tuple[dict | None, bool]:
+    """A copy of ``body`` without the request-config keys, and whether any rode along.
+
+    One strip covers the first box call and every tool-round continuation,
+    because ``_outbound`` rebuilds from this copy. The flag is separate from the
+    resulting dict: an empty result is what an ordinary chat turn looks like too.
+    """
+    if not isinstance(body, dict):
+        return body, False
+    if not any(key in body for key in CONTEXT_KEYS):
+        return body, False
+    stripped = {key: value for key, value in body.items() if key not in CONTEXT_KEYS}
+    return stripped, True
+
+
+def runnable_tool_names(context: dict | None) -> list[str]:
+    """The declared tools this request can serve, filtered by what it carries.
+
+    A tool declared ``requires_context`` behaves as defined by config the render
+    was assembled from, which only arrives on the completions body. Without it
+    the tool would refuse every call, and advertising that to the model is worse
+    than not declaring it.
+    """
+    return [
+        name
+        for name in tool_registry.TOOL_SCHEMAS
+        if not tool_registry.requires_context(name) or context is not None
+    ]
+
+
+def inject_tool_definitions(
+    body: dict | None,
+    client: MCPClient | None,
+    context: dict | None = None,
+) -> dict | None:
+    """A copy of ``body`` carrying the declarations this request can serve.
 
     Returns ``body`` itself, unmodified, when there is nothing to inject: no
     registry entries, no usable server handle, or no body. A missing MCP server
@@ -106,7 +146,7 @@ def inject_tool_definitions(body: dict | None, client: MCPClient | None) -> dict
     if tool_registry.is_empty():
         return body
 
-    definitions = tool_registry.tool_definitions()
+    definitions = tool_registry.tool_definitions(runnable_tool_names(context))
     if not definitions:
         return body
 
@@ -587,6 +627,39 @@ class _LineSource:
         return head + sep
 
 
+class _ContextBoundChannel:
+    """A turn's channel: the handle's channel, plus that turn's request config.
+
+    ``MCPClient``'s contract is a channel exposing ``call_tool(name,
+    arguments)``, so the context rides here rather than in a new argument on
+    ``call``. The tool signature is what the model sees, and it cannot carry
+    something the model never supplied.
+
+    The config is published into ``request_context`` around the delegation,
+    which is how a document-family tool reaches the domain and prompt it is
+    defined by without the model supplying them. The whole dict is published,
+    ``repo_name`` included when present — ``_resolve_context`` omits that key on
+    the path where domain and prompt are present, so a caller must not assume
+    it.
+
+    A ``contextvar`` is safe here: ``ThreadingHTTPServer`` gives each request its
+    own handler thread, and this instance is per turn via ``_turn_client``. The
+    reset is in a finally block so a raising tool cannot leave the binding
+    standing for whatever runs next on this thread.
+    """
+
+    def __init__(self, channel, context: dict | None):
+        self._channel = channel
+        self.context = dict(context) if context else {}
+
+    def call_tool(self, name: str, arguments: dict | None = None):
+        token = request_context.publish(self.context)
+        try:
+            return self._channel.call_tool(name, arguments)
+        finally:
+            request_context.reset(token)
+
+
 class _LazyToolStream:
     """Relays a tool-active turn as it arrives, and buffers once it asks.
 
@@ -608,8 +681,7 @@ class _LazyToolStream:
     a continuation of the same turn. A model that calls a tool immediately — the
     hello_world case — leaks nothing, because the switch lands on the first
     frame. A model that emits text first has that text streamed and the answer
-    appended; that is the accepted cost of not changing the frontend's read
-    contract.
+    appended.
 
     What the relay forwarded live is recorded — content in ``_relayed_parts``,
     reasoning in ``_relayed_reasoning_parts`` — and handed over as flushed so
@@ -626,13 +698,23 @@ class _LazyToolStream:
     what a tool call looks like.
     """
 
-    def __init__(self, controller, response, monitor, path: str, body: dict, messages: list):
+    def __init__(
+        self,
+        controller,
+        response,
+        monitor,
+        path: str,
+        body: dict,
+        messages: list,
+        context: dict | None = None,
+    ):
         self._controller = controller
         self._response = response
         self._monitor = monitor
         self._path = path
         self._body = body
         self._messages = messages
+        self._context = context
         self._switched = False
         self._continuation: bytes | None = None
         # Bytes read but not yet attributable to a complete line. Held until
@@ -750,7 +832,11 @@ class _LazyToolStream:
         self._switched = True
         self._close_response()
         _status, _ctype, body = self._controller._finish_tool_rounds(
-            self._path, self._body, self._messages, turn
+            self._path,
+            self._body,
+            self._messages,
+            turn,
+            context=self._context,
         )
         self._continuation = _as_bytes(body)
 
@@ -826,11 +912,22 @@ class ClankController:
         self.gpu_box_url = gpu_box_url
         # Any object exposing .channel is enough; None keeps the tool path off.
         self.mcp_handle = mcp_handle
-        self.mcp_client = (
-            MCPClient(getattr(mcp_handle, "channel", None))
-            if mcp_handle is not None
-            else None
-        )
+
+    @property
+    def mcp_channel(self):
+        """The handle's dispatch surface, or None with no handle.
+
+        Not an instance attribute. The client is built per turn, because it has
+        to carry that turn's request config, and the handle outlives every turn.
+        """
+        return getattr(self.mcp_handle, "channel", None)
+
+    def _turn_client(self, context: dict | None) -> MCPClient | None:
+        """The client this turn dispatches through, bound to its context."""
+        channel = self.mcp_channel
+        if channel is None:
+            return None
+        return MCPClient(_ContextBoundChannel(channel, context))
 
     @property
     def tool_channel_active(self) -> bool:
@@ -839,11 +936,37 @@ class ClankController:
         Both halves are required. An empty registry means nothing to declare;
         an unavailable handle means a declared tool could not be run.
         """
-        return (
-            self.mcp_client is not None
-            and self.mcp_client.available
-            and not tool_registry.is_empty()
-        )
+        return self.mcp_channel is not None and not tool_registry.is_empty()
+
+    def _resolve_context(self, body: dict | None) -> dict | None:
+        """The request config this turn carries, or None.
+
+        Same call ``process_message`` makes, and it is the only route from the
+        body's dicts back to the entities a document-family tool acts on.
+
+        Never raises. Absent keys, a non-dict body and a parse failure all mean
+        no context, and the turn proceeds as an ordinary chat turn would: a
+        completions request that happens to carry a half-written prompt is not
+        an error response, and degrading it into a 500 would take down plain
+        chat for a field nothing on this path requires.
+        """
+        ingestion = getattr(self, "ingestion", None)
+        if ingestion is None or not isinstance(body, dict):
+            return None
+        if body.get("domain") is None or body.get("prompt") is None:
+            return None
+
+        try:
+            repo_name, domain, prompt = ingestion.deserialize_domain_prompt(body)
+        except Exception:
+            return None
+
+        context: dict[str, Any] = {"domain": domain, "prompt": prompt}
+        # Absent while domain and prompt are present: deserialize reads it with
+        # .get, and nothing on this path needs the repository.
+        if repo_name is not None:
+            context["repo_name"] = repo_name
+        return context
 
     @GET("/api/boot")
     def boot(self, params: dict) -> tuple[int, str, str | dict]:
@@ -944,7 +1067,12 @@ class ClankController:
         return outbound
 
     def _finish_tool_rounds(
-        self, path: str, base_body: dict, messages: list, turn: _BoxTurn
+        self,
+        path: str,
+        base_body: dict,
+        messages: list,
+        turn: _BoxTurn,
+        context: dict | None = None,
     ) -> tuple[int, str, Any]:
         """Run the tool rounds starting from a response that has already been read.
 
@@ -984,6 +1112,7 @@ class ClankController:
         emitted = _BoxTurn()
         entries: list[dict] = []
         rounds = 0
+        client = self._turn_client(context)
 
         while turn.calls:
             # Tested before incrementing, so the bound means "at most
@@ -1007,7 +1136,11 @@ class ClankController:
             })
             messages.append(turn.as_message())
             for call in turn.calls:
-                result = self.mcp_client.call(call["name"], _parse_arguments(call))
+                result = (
+                    client.call(call["name"], _parse_arguments(call))
+                    if client is not None
+                    else MCPClient(None).call(call["name"], _parse_arguments(call))
+                )
                 content = result.as_tool_content()
                 messages.append({
                     "role": "tool",
@@ -1106,10 +1239,15 @@ class ClankController:
 
     @POST("/v1/chat/completions")
     def proxy_gpu(self, body: dict | None, path: str) -> tuple[int, str, Any]:
-        # No body, or no tool channel: the pure pass-through below. This keeps
-        # an ordinary chat turn byte-identical when MCP is absent.
+        # Resolved before anything else: which tools may be advertised depends
+        # on it, and the keys must not travel outbound to a box whose spec declares
+        # none of them. Stripping once here covers the first box call and every
+        # continuation, because _outbound rebuilds from this copy.
+        resolved_context = self._resolve_context(body)
+        base_body, carried_context = _strip_context(body)
+
         if body is None or not self.tool_channel_active:
-            resp, failure = self._open_box(path, body)
+            resp, failure = self._open_box(path, base_body)
             if failure is not None:
                 return failure
 
@@ -1128,7 +1266,8 @@ class ClankController:
         # reason to buffer the whole turn. The response is relayed as it arrives
         # and only a turn that actually asks for a tool is taken over, so
         # pure-text chat keeps streaming with the MCP handle up.
-        outbound = inject_tool_definitions(body, self.mcp_client)
+        client = self._turn_client(resolved_context)
+        outbound = inject_tool_definitions(base_body, client, resolved_context)
         messages = outbound.get("messages")
         if not isinstance(messages, list):
             return (400, "text/plain", "Tool rounds require a 'messages' list in the request body.")
@@ -1141,7 +1280,9 @@ class ClankController:
         return (
             _response_status(resp),
             _response_content_type(resp),
-            _LazyToolStream(self, resp, monitor, path, outbound, list(messages)),
+            _LazyToolStream(
+                self, resp, monitor, path, outbound, list(messages), resolved_context
+            ),
         )
 
 

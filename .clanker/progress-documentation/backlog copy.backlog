@@ -1,0 +1,865 @@
+I. Scratchpad
+# landing zone
+
+- create tool must add the new file to meta catalogue
+
+- section II format allows super dense items, which is useful for compressing a whole design into a few lines but makes an item hard to scan.
+
+- section III members can carry a full reference implementation and unambiguous 'do this' instructions, so they read as execution-ready specs rather than design notes.
+
+# low value
+
+# medium value
+
+
+# high value
+
+II. Blueprints
+1. Implement mcp server
+  - implement a mcp server, to inject toolcalls and do the execution of them.
+  - possibly retain current system for manual mode?
+
+2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
+- why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
+- done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
+- mitigations:
+  - declared count validation
+    - the envelope count is emitted but never compared to what parsed; a mismatch refuses the envelope with a stated reason and no file operation runs
+    - catches calls appearing outside an envelope, which are silently discarded today so the model believes work happened and nothing reports it
+    - does not reduce rejections from quoted prose, and does not catch a quoted envelope that is internally consistent
+  - two-tier execution
+    - classify calls as immediate (read-only, reversible) vs confirmation-gated (irreversible)
+    - withheld operations return a specific summary of proposed actions; the model affirms or rejects before the repo is touched
+    - the gate is only real if the summary names target and operation — a blanket proceed prompt makes confirmation theatre
+    - rides the existing ping-back channel rather than a new round-trip
+  - context-scoped availability
+    - the permitted call set binds to the prompt/mode entity that rendered the message; enforcement moves from which templates happened to be shown to apply-time structure
+    - a call outside the permitted set refuses regardless of being otherwise well formed
+    - shrinks the collision surface per context — a mode that cannot emit removal cannot be talked into a phantom removal
+    - couples the parser to prompt context, which it currently is not
+  - repository collision scan
+    - run the real parser over repository files; report every file which has non-empty parseresult
+- scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
+- open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
+
+3. Testing: make regressions surface before manual observation.
+  - backend unit tests
+  - frontend e2e via Playwright against a real backend with a mocked provider
+
+4. Implement the six-tier context compaction strategy
+- why: as agent sessions grow long, raw conversation history exceeds context windows. Standard truncation loses critical macro goals or active working set state. A deterministic, tiered memory architecture is required to maintain functional context across multi-turn sessions without blowing up token limits.
+- where: prompt rendering / context assembly pipeline
+```
+`<system_instructions>` (Static)
+    - Role definition, behavioral rules, and tool schemas; immutable for the entire session.
+`<repo_map>` (Slow-Mutating)
+    - Repository structure with deterministic metadata (LOC, symbols), accumulating 1-line descriptions of tucked files across compactions.
+`<active_files>` (Hot Working Set)
+    - Full verbatim disk contents of files triaged as `keeper` for immediate upcoming work; re-evaluated on every compaction.
+`<historical_summary>` (Macro Memory)
+    - Long-horizon synthesis merging `prev_historical_summary` + `prev_recent_summary`, retaining overarching goals, settled decisions, and completed milestones.
+`<recent_summary>` (Tactical Memory)
+    - High-resolution summary of the ~60% compacted turn slice, capturing recent changes, dead-ends, current state, and next steps.
+`<conversation_tail>` (Fresh Window)
+    - Newest ~40% of turns kept verbatim, with bulky tool outputs replaced by lightweight `<system_note>` pointers to `<active_files>` or `<repo_map>`.
+```
+
+5. Implement agents and subagents
+  Clanker app gets an agent in shared, to deal with projects. then each project gets its own agent. the agents can create subagents to deal with tasks
+  the agents sandbox:
+  - a number of filesets, each with a number of branches. these make up 
+  - a number of documents / sections 
+  the tools of the agent are scoped to the sandbox
+
+6. Implement a mcp server
+  - Perhaps make something work in a test
+```
+1. MCP SERVER (content/mcp_hello.py)
+   - instantiate MCPServer from python-mcp
+   - register tool: hello_world -> returns status ok, message "hello world", current time of day
+   - transport: streamable-http if started with clank-server.py; stdio only for standalone checks
+
+2. SHARED TOOL HELPER
+   - single helper returning hello_world tool schema and name
+   - reused by prompt rendering, completions payloads, and tool dispatch
+
+3. GLOBAL PROMPT INJECTION
+   - include tool definition in prompt rendering (/api/render-prompt / PromptServiceImpl)
+   - merge tool schema into outbound completions & MODES calls (ClankController.proxy_gpu), skipping cleanly if unsupported
+   - execute hello_world tool calls via MCP client and return result to the loop
+
+4. LIFECYCLE & VERIFICATION
+   - start and stop MCP server in clank-server.py main() with non-fatal fallback if unavailable
+   - add one test verifying injected schema and hello_world response
+```
+
+III. Slated for implementation
+A. section_edit as an MCP tool (II.2)
+
+Implements the `section_edit` tool on the MCP channel: the model supplies
+doc_name, section_header and replacement content; the tool resolves the target
+against the turn's render context, computes the region, and writes the
+replacement through the bound DiskPort. The existing `<section_edit>` parser tag
+on /api/ingest stays live and unchanged in behaviour; both paths call one shared
+resolver so the two cannot drift.
+
+Whole-document `doc_edit` is explicitly out of scope for this item and remains
+old-path only.
+
+context:
+  - <show path="content/backend/core/core/entities.py"/>
+  - <show path="content/backend/render_pipeline/content_shaper.py"/>
+  - <show path="content/backend/render_pipeline/render_service.py"/>
+  - <show path="content/backend/asset_ingestion/assistant_message_parser.py"/>
+
+changes:
+  [ ] <show path="content/backend/tooling/request_context.py"/>: NEW — per-request
+      render context, published by the channel and read by the tool.
+        - module-level `contextvar` holding the resolved request context dict,
+          with `publish(context)` returning a token and `reset(token)`, plus
+          `current() -> dict | None`
+        - `current()` returns None when nothing is bound; it never raises
+        - lives in backend.tooling so both controller.py and mcp_hello.py import
+          it without a cycle: mcp_hello currently imports only
+          backend.tooling.tool_registry, and controller imports backend.tooling
+
+  [ ] <show path="content/backend/tooling/document_resolution.py"/>: NEW — the one
+      resolver both the executor and the MCP tool call.
+        - `resolve_document_edit(tool_name, doc_name, section, domain, prompt)
+          -> tuple[str | None, e.File | None]`, moved verbatim from
+          ExecutorServiceImpl._resolve_document_edit
+        - preserve its exact contract and its exact message strings: (None, File)
+          on success; (error_string, None) for each refusal — no domain/prompt
+          context; no matching MultiDocResolver file; section not among declared
+          sections (listing them); document declares no sections; ambiguous, more
+          than one File matches the section
+        - resolution walks `domain.resolvers` then `prompt.render.resolvers` when
+          `prompt.render.inherit_domain`, collecting `e.MultiDocResolver` entries
+          whose `e.File.name` equals doc_name; `e.File.path` is already fully
+          tokenized, so no repo prefixing is applied to it
+        - `region_offsets(raw, spec) -> tuple[int, int] | str`: calls
+          `PromptContentShaper().section_offsets` and returns its SectionGeometryError
+          message as a string rather than letting it escape
+        - `splice(raw, start, end, content) -> str`: `new = content + "\n" if
+          content else content`, then `raw[:start] + new + raw[end:]` — matching
+          the executor's existing splice exactly
+
+  [ ] <show path="content/backend/tooling/tool_registry.py"/>: declare `section_edit`.
+        - add `SECTION_EDIT = "section_edit"` alongside HELLO_WORLD and SHOW
+        - add a TOOL_SCHEMAS entry with `requires_context: True` — the first tool
+          to set it, so `runnable_tool_names`' filtering stops being a no-op
+        - parameters: `doc_name` (string, required), `section_header` (string,
+          required), `content` (string, required, described as replacing the
+          section body with the section marker line excluded). `additionalProperties:
+          False`, matching the existing two entries
+        - no `repo_name` parameter. The resolved `e.File.path` is already fully
+          tokenized, so the write needs no repository argument
+        - description must state that the section marker line is outside the
+          replacement region and must not be repeated
+
+  [ ] <show path="content/mcp_hello.py"/>: implement the tool.
+        - signature `section_edit(doc_name: str, section_header: str, content: str)
+          -> dict[str, Any]`, so the signature-derived wire schema in build_server
+          and the hand-written TOOL_SCHEMAS entry agree — the existing tests
+          assert that agreement and a mismatched parameter list breaks them
+        - order of operations: read request context, validate arguments, resolve,
+          compute region, refuse, write. Nothing is written before the last refusal
+        - no context bound, or context lacking domain or prompt, returns
+          `_failure("no render context is bound to this call, so doc_name cannot
+          be resolved to a document")`
+        - resolve via `document_resolution.resolve_document_edit`; a returned
+          error string becomes `_failure(...)` verbatim, so the model sees the same
+          refusal text the /api/ingest path produces
+        - on a region error return `_failure` with the SectionGeometryError message
+        - write with the bound adapter: `get_file_contents(file.path)`, splice, then
+          `write_file(file.path, new_raw)`; a write exception becomes a stated
+          failure naming the path, not a raise
+        - success payload: `{"status": "ok", "doc_name": ..., "section_header": ...,
+          "path": ..., "message": "section_edit '<doc_name>' (section
+          '<section_header>'): section successfully edited."}` — the message
+          mirrors the wording PromptServiceImpl.generate_harness_reply already emits
+          for mod.SectionEdit, so one operation reads as one sentence on both paths
+        - add `(SECTION_EDIT, section_edit)` to TOOLS. Do not filter it out of
+          active_tools for want of context: active_tools is process-level and
+          context is per-request. build_server registers it unconditionally, so a
+          call arriving over the streamable-http endpoint — which carries no
+          request context — is covered by the no-context refusal above rather than
+          by a second filter
+        - the tool must remain importable when the disk adapter is unbound,
+          returning the same stated refusal `show` returns in that state
+
+  [ ] <show path="content/backend/controller.py"/>: publish the context on delegation.
+        - `_ContextBoundChannel.call_tool` publishes `self.context` into
+          `request_context` around the delegation and resets it in a finally block.
+          Its `self.context` is already populated from `_resolve_context`, and its
+          docstring already names document-family tools as what this exists for
+        - publish the whole dict, including `repo_name` when present;
+          `_resolve_context` omits that key on the path where domain and prompt are
+          present, so callers must not assume it
+        - a contextvar is safe here: ThreadingHTTPServer gives each request its own
+          handler thread, and the channel instance is per turn via `_turn_client`
+        - `_resolve_context`, `runnable_tool_names` and `inject_tool_definitions`
+          are unchanged; the filtering they already do is what keeps the tool out of
+          a request carrying no domain and prompt
+
+  [ ] <show path="content/backend/executor/executor_service.py"/>: delegate to the
+      shared resolver.
+        - `_resolve_document_edit` becomes a thin call to
+          `document_resolution.resolve_document_edit`, keeping its name and
+          signature so every existing call site and message is unchanged
+        - the document-edit path in `execute` keeps its own overlap detection and
+          one-snapshot splice; that behaviour is not in scope and must not change
+        - the executor never reads request_context: it receives domain and prompt
+          as arguments on /api/ingest
+
+  [ ] <show path="content/test/tooling/mcp_hello_tests.py"/>: tests.
+        - signature and TOOL_SCHEMAS agree for section_edit: same parameter names
+          and required set as the existing tests check for show
+        - the tool is absent from `runnable_tool_names({})` and present in
+          `runnable_tool_names({"domain": ..., "prompt": ...})`
+        - no context bound: stated failure, and the file on disk is unchanged
+        - unknown doc_name and unknown section_header each refuse with the
+          declared names listed
+        - a spec declaring no bounds refuses rather than replacing the document
+        - a valid edit replaces exactly the region and leaves the section marker
+          line and everything outside it byte-identical
+        - the resolver returns identical (error, File) pairs from both the executor
+          and the tool for the same input
+        - the existing show/hello_world tests still pass, and a streamable-http
+          registration test does not assert a tool count that this change moves
+
+closing notes:
+  - Two consequences are accepted rather than fixed, and both are stated here so
+    they are not rediscovered as defects:
+    1. all-or-nothing does not hold on the MCP path. ExecutorServiceImpl.execute
+       returns valids=[] when any call in a round errored and writes nothing,
+       while ClankController._finish_tool_rounds executes each call as it arrives.
+       A round containing one bad call and one good section_edit will now write
+       the edit. Gating dispatch on the whole round would mean buffering every
+       response, which is what _LazyToolStream was rewritten to avoid.
+    2. two section_edit calls on the same file in one round now both apply,
+       because each re-reads the file. The /api/ingest path instead computes all
+       offsets from one snapshot and refuses intersecting regions. Re-reading is
+       the more correct behaviour and is kept.
+  - Deliberately not addressed: the tool name and the parser tag name are both
+    `section_edit`, and the render tells the model the tag shape while the tools
+    parameter declares the tool, so a model can emit both for one intended edit
+    and neither path knows about the other. Renaming the tool would confuse more
+    than it protects; the collision is a prompt-layer question.
+  - Known asymmetry with `show`, recorded because it is the same class of drift:
+    the parser's Show node checks the meta catalogue and dedupes against
+    prompt.read_ledger, while the MCP show tool does neither and takes repo_name
+    as an argument. section_edit must not be copied from show in that respect —
+    it resolves through the resolver, not through a path.
+IIII. Implemented
+C. Restore streaming for ordinary turns: buffer only turns that actually
+   call a tool (II.6)
+
+context: the defect, second pass. The first pass fixed the symptom it was
+  written for and left a worse one behind. proxy_gpu used to decide buffering
+  up front — tool channel active meant every turn, pure text included, drained
+  through _run_tool_rounds and flushed once. The lazy relay landed: pure-text
+  turns now stream incrementally with the handle up, which was the point.
+
+  But no tool-calling turn completed. _switch_on stored _emit_final's body,
+  which is a BufferedStream, in _continuation; _flush_continuation returned that
+  object from read(); _Handler._write took its hasattr(body, 'read') branch on
+  the outer stream and reached self.wfile.write(chunk) with a BufferedStream.
+  The handler thread died with "TypeError: a bytes-like object is required, not
+  'BufferedStream'". Because protocol_version stays HTTP/1.0 and end_headers()
+  flushes, the client had already received headers, so what it saw was a 200
+  with a truncated body — an assistant message that renders empty, not a hung
+  request. That failure accounted for the dead turn, and not for any
+  full-server halt.
+
+  Both sub-branches crashed and differed only in which read: a model that calls
+  a tool immediately (the hello_world case) crashed on the first read() from an
+  empty prefix, and one that emitted text first crashed on the second. Item B's
+  "content deltas that arrive with no tool call are relayed as they are today"
+  was honoured; "a model that calls immediately leaks nothing" was true of
+  content and false of the transport.
+
+context: [files read for shape; none edited by this item]
+  - content/web-ui/frontend/api-client.js
+  - content/web-ui/frontend/assistant-message.js
+
+changes:
+  [x] content/backend/controller.py: _switch_on hands back bytes, not
+      the _emit_final body
+    - landed as _as_bytes(), called at the one point the relay reads the
+      _finish_tool_rounds tuple. It drains read() when the body has one,
+      encodes when it is str, passes bytes through unchanged, and raises with
+      the type named for anything outside those three shapes
+    - _finish_tool_rounds grew no second return shape; its docstring states
+      that callers normalise through _as_bytes
+    - the empty-prefix fallback is the normalised continuation
+      (self._flush_continuation()), not the raw prefix, so the existing
+      reasoning about a b"" from the writer ending the response survives
+
+  [x] content/backend/controller.py: the relay's tool-call scan is line-buffered
+    - landed as _split_complete_lines() plus _LazyToolStream._pending. Reads
+      accumulate in _read_relayed() until a newline-terminated line exists, and
+      only complete lines are scanned, so a data: frame carrying tool_calls
+      that straddles two reads is detected rather than relayed as content
+    - the prefix remains a slice of the original bytes, so what the client
+      receives is byte for byte what the box sent
+    - StreamMonitor still reads delta.content only, per II.6's explicit
+      "do not touch". Detection lives in the controller and is not an
+      extension of the monitor
+
+  [x] content/backend/controller.py: the timeouts this path lacked are stated
+    - landed as BOX_TIMEOUT_SECONDS, passed to urlopen. Being a per-operation
+      socket timeout it also bounds _read_box_turn and _LineSource.readline, so
+      a box that goes quiet mid-stream is cut off rather than holding the
+      handler thread indefinitely
+    - TimeoutError around urlopen is classified through _classify_box_failure
+      alongside the URLError and HTTPError paths
+    - the ThreadingHTTPServer note is recorded at the constant: a hung handler
+      does not stop other requests, so a whole-server halt does not originate
+      here
+
+  [x] content/test/tooling/mcp_hello_tests.py: coverage
+    - a pure-text turn with the tool channel active streams incrementally
+      (multiple frames observed before end-of-stream), not one burst — the
+      first pass's case, retained
+    - a turn whose first delta carries a tool call completes: the client
+      receives the tool result and a final answer, and the handler thread raises
+      nothing. This is the case that returned a BufferedStream
+    - a tool-call frame split across two chunk reads is still detected and
+      executed. The harness could feed a misaligned boundary, so no rewrite was
+      needed: _MisalignedSSE slices by byte count rather than by frame, and
+      test_a_tool_call_frame_split_across_two_reads_is_still_detected asserts
+      the stub was read more than once so the boundary genuinely fell inside
+      the frame
+    - a box failure on a later round yields a body the writer can write,
+      asserted for both the bytes case (relayed HTTPError) and the str case
+      (the 502 from _classify_box_failure), and for the second sub-branch
+      (text first, call second, failure on round two)
+    - a read holding no complete line does not end the response
+    - the existing pure-text-with-tool-channel-active and unmodified-body-
+      with-no-handle tests still pass
+
+closing notes:
+  - resolved from the previous pass: the frontend appends rather than replaces,
+    so the two-burst continuation needs no frontend contract change.
+    assistant-message.js's onContent does this.content += String(token), and
+    api-client.js's processLine only calls onContent when
+    choices[0].delta.content is truthy
+  - _BoxTurn.flushed_parts arithmetic was checked while diagnosing and is
+    correct on both exits: the loop end and the bound-exhaustion break each
+    extend with turn.content_parts[turn.flushed_parts:] exactly once. Verified
+    again at review, together with the case the arithmetic does not cover
+    obviously: content riding on the tool-call frame itself is neither lost nor
+    doubled — it is skipped by the prefix and picked up by the drain
+  - the two residuals this item surfaced are not dropped. The do_POST guard,
+    which also covers the mid-stream timeout escape, and the HTTP/1.0 comment
+    on _write's stream branch, are recorded together as item D with the decision
+    made. Neither is carried forward as an open question
+  - the crash was silent to the client by construction: headers flush before
+    the first body read. Making a mid-turn handler failure surface as a stated
+    failure needs a guard around the route call in do_POST, which covers every
+    route — broader than this item, and therefore its own
+  - green at review: 216 tests, 1 failure and 1 error, both of them
+    library-presence assertions in item A's file and neither in a relay test.
+    Every test in this item passes
+
+
+A. Bring the hello_world MCP server onto the installed mcp major version, and
+   make the tool reachable without the library
+
+context: [read for shape; the first implementation of this channel is already
+on disk, so this amends it rather than creating it]
+  - content/backend/controller.py
+  - content/backend/tooling/mcp_client.py
+  - content/backend/tooling/tool_registry.py
+
+changes:
+  [x] content/mcp_hello.py: a channel-only ServerHandle
+    - landed: build_channel_handle(), ServerHandle.channel_only(), has_endpoint,
+      NO_ENDPOINT, and the None-guards on stop()/running()
+    - the NO_ENDPOINT correction landed with it: the comment now states that
+      None is the single signal that no endpoint exists, and that there is no
+      "endpoint unknown" state to distinguish it from. Comment and has_endpoint
+      agree; nothing outstanding here
+
+  [x] content/mcp_hello.py: build_server() and
+      python_mcp_available() target mcp 2.x
+    - landed: build_server() does
+      from mcp.server.mcpserver import MCPServer then MCPServer(SERVER_NAME);
+      the double call server.tool()(hello_world) is unchanged, which is the
+      correct shape in 2.x since tool() returns a decorator factory
+    - the probe now reads mcp.server.mcpserver, the same path build_server()
+      imports. mcp.server.fastmcp is imported nowhere in the tree
+
+  [x] content/clank-server.py: _start_mcp_server returns the
+      channel-only handle instead of None when the transport fails
+    - landed: three distinct log paths (endpoint plus channel / channel only /
+      no handle), the "listening on <url>" line gated on handle.url is not None,
+      and the module docstring rewritten to describe the two independently
+      failing halves. The "empty tool registry" wording is gone from this file
+
+  [x] content/Dockerfile: bound the mcp layer to a major version
+    - landed: the layer installs "mcp>=2,<3" in its own layer above COPY, with
+      the reasoning about both bounds and about the layer's position kept
+    - the comment correction landed: the clause now states that absence is
+      survivable because clank-server logs a stated reason and boots on with
+      the outbound box body sent unmodified, since availability gates on the
+      server handle and never on registry contents, and that TOOL_SCHEMAS is
+      module-level data that is never empty. The "boots with an empty
+      registry" wording is gone
+    - the pin, either bound, and the comment about the layer sitting above COPY
+      are unchanged, as directed
+
+  [x] content/test/tooling/mcp_hello_tests.py: verification
+    - landed and green: registry shape, the tool payload, the channel-only
+      handle end to end, injection gating on the handle rather than registry
+      contents, unmodified body with no handle, failure-as-ToolResult, the
+      tool-round bound, and the stated timeout
+    - landed and green: test_a_transport_that_fails_to_start_still_yields_a_
+      working_channel patches build_server to a stub object alongside
+      start_streamable_http, asserts build was called and the transport reached
+      once, and so fails for the reason its name claims. The OSError genuinely
+      originates in the transport
+    - landed: test_tool_is_used_as_a_decorator_factory rewritten as specified.
+      The dead wraps= block is deleted; a stub module is installed under
+      sys.modules["mcp.server.mcpserver"] whose MCPServer records its
+      constructor arguments and returns an object whose tool() returns a
+      decorator factory recording the function applied to it; the real
+      build_server() is called and the four assertions are made (constructed
+      once with SERVER_NAME, tool() called, the decorator applied to a function
+      named hello_world). Ungated and green on the bare checkout
+    - landed: the library-dependent assertions split, with the installed-package
+      assertions gated behind
+      @unittest.skipUnless(mcp_hello.python_mcp_available(), ...) on
+      test_the_installed_package_exposes_the_symbol_the_constructor_imports and
+      test_build_server_returns_a_registered_server_from_the_installed_library
+    - outstanding, see closing note 1: the same decorator also landed on
+      test_the_probe_and_the_constructor_target_the_same_module, whose body is
+      stub-only and which this item directs must never be skippable
+
+prerequisite: [RESOLVED, amended at review]
+  - the log's migration-guide text is the installed library's own, not ours.
+    mcp/server/fastmcp.py is a stub with no API whose body raises
+    ModuleNotFoundError(_MESSAGE, name=__name__); _start_mcp_server printed it
+    via f"{type(ex).__name__}: {ex}". No wrapper layer, no divergent tree
+  - the earlier note "Confirmed environment: mcp 2.4.1 at
+    /usr/lib/python3.14/site-packages, on system Python 3.14" described a tree
+    the test runner does not use. The suite executed at review ran under an
+    interpreter with no importable mcp, which is what made the two
+    library-dependent tests fail. The corrected position is that the suite must
+    be green either way, which is why the two assertions above are split rather
+    than merely gated: nothing load-bearing is skippable, and no conclusion in
+    this item depends on which interpreter runs it
+
+closing notes:
+  - 1. open at move, carried forward deliberately. The skip landed on the wrong
+      method. test_the_probe_and_the_constructor_target_the_same_module holds
+      the stub-based path-equality assertions — probe True with the stub
+      installed, probe False with it patched to None — and carries
+      @unittest.skipUnless(mcp_hello.python_mcp_available(), ...). Its body
+      touches no installed package, so the decorator is spurious, and the run
+      shows the cost: that method reports as skipped on the bare checkout. The
+      assertion this item directs must never be skippable, is therefore not
+      running in the environment the suite is normally run in.
+      The gate predicate is the function under test, so the failure is
+      self-referential: a probe broken in any way makes the test skip, which
+      removes the only evidence of the break. The file's own docstring says
+      "only the two assertions that need the installed package itself are
+      gated"; three methods carry the decorator, so docstring and code
+      disagree and the docstring matches this item.
+      Fix is one decorator deletion, no other method changes. The item was
+      moved with this outstanding by explicit owner decision, not because it
+      was verified. Moved forward as III.E at review, where the deletion is
+      specified, and still outstanding at the second move
+  - 2. injection gating was verified correct while diagnosing: controller gates
+      on mcp_handle is not None, so the failure produced an ordinary turn with
+      no tools advertised and nothing silently dropped
+  - 3. the migration turned out to be two functions' import lines, which is
+      inside the bound this item assumed. The unknowns that made it uncertain —
+      tool() shape, run()'s transport kwarg, streamable_http_app()'s survival —
+      were resolved by reading the installed package rather than by inference
+  - 4. boot_topology_tests.py needed no edit, as predicted: mcp_handle on
+      ClankController.__init__ predates this change, so no constructor signature
+      moved
+  - 5. green at review: 217 tests, OK, skipped=4. Four skips are three library
+      gates of which one is spurious per note 1, plus the parked test-parity
+      skip. A green run with skips is the close condition this item set, and
+      note 1 is the reason that condition is not sufficient on its own
+
+
+B. Add a `show` tool to the MCP channel (II.6)
+
+   Moved here from section III, where it was item A. Every per-file box was
+   already `[x]` and the item was verified at review rather than assumed, so it
+   moves with its body intact. Renumbered to B because this section already
+   contains an item A; the two are unrelated.
+
+   The MCP channel declared one tool, `hello_world`: no arguments, fixed output,
+   no ambient state. This adds `show`, which takes a repository name and a
+   project-relative path and returns that file's contents. The model supplies the
+   repository name, so the rendered prompt names the selected project, which it
+   did not before.
+
+   context:
+     - <show path="content/mcp_hello.py"/>
+     - <show path="content/backend/tooling/tool_registry.py"/>
+     - <show path="content/backend/tooling/mcp_client.py"/>
+     - <show path="content/backend/adapters/disk_adapter.py"/>
+     - <show path="content/backend/core/core/entities.py"/>
+     - <show path="content/clank-server.py"/>
+
+   changes:
+     [x] content/backend/render_pipeline/render_service.py: name the project in the render
+         - `_res_repo_content` emits the selected project's name at the head of
+           the repository section, so a model-supplied repository argument is
+           grounded in something the model can read
+         - the name comes from the `repo_name` parameter this method already
+           receives; nothing new is fetched
+         - `prompt.layout` already declares the `§ repository §` anchor this
+           fills, so no layout change is required
+     [x] content/backend/tooling/tool_registry.py: declare the tool
+         - `SHOW = "show"`; properties `repo_name` and `path`, both required
+           strings; `additionalProperties: false`
+         - the description states that `path` is project-relative and attaches to
+           `repo_name`, and that `repo_name` must be one of the projects the
+           render named
+         - module stays free of python-mcp imports, per its existing docstring
+     [x] content/mcp_hello.py: implement and register `show`
+         - `show(repo_name, path) -> { status, path, content }`, or a stated
+           failure; one path per call
+         - resolve order is validate both arguments, then containment, then read.
+           Containment is checked before resolution, so a `..` component is
+           refused rather than resolved out of the projects root
+         - `repo_name` must be a member of `get_project_directories()`; anything
+           else is refused by name. That is the guard `get_project_root` already
+           applies, so membership cannot drift from the selectable set
+         - a missing or unreadable file is a stated per-call failure, not an
+           exception; `MCPClient` already turns a raise into a failed result
+         - refuses when no disk adapter is bound, rather than falling back to
+           the projects or asset root
+         - the module gains a bound disk adapter. It imports nothing but the
+           registry today, and `build_dispatch()` returns `{HELLO_WORLD: hello_world}`
+         - one list of tools names every tool, and `build_server` and `build_dispatch`
+           both iterate it. As the code stands, `build_server` registers only
+           `hello_world` while `build_dispatch` would serve both, so the MCP endpoint
+           would serve a different tool set from the proxy
+     [x] content/clank-server.py: bind the adapter to the channel
+         - `_start_mcp_server` receives the disk adapter built in `main()` and
+           passes it into the handle. It is constructed before the call, so no
+           ordering change is needed
+         - a missing adapter degrades to `hello_world` only, on the existing
+           non-fatal path
+     [x] content/test/tooling/mcp_hello_tests.py: cover it
+         - a valid repository and path return that file's content
+         - a repository outside `get_project_directories()` is refused and named
+         - a path escaping the projects root is refused, and resolution never
+           happened
+         - a missing file is a stated failure rather than a raised exception
+         - no bound adapter refuses
+         - `build_server` and `build_dispatch` expose the same tool names
+
+   notes:
+     - the permitted surface is any path under any project in the projects root.
+       The existing `<show>` tag refuses anything outside the current request's
+       resolver catalogue; this tool does not reproduce that gate. Recorded as an
+       accepted widening for the transition, not an oversight.
+     - one path per call, so reading five files costs five of the five rounds
+       `MAX_TOOL_ROUNDS` allows.
+     - `build_server()` registers via `server.tool()`, which derives the wire
+       schema from the function signature, while `TOOL_SCHEMAS` is hand-written.
+       Keep them in agreement. For `hello_world` the two cannot disagree, but for
+       a two-string-argument tool they can.
+     - deliberately absent: the catalogue gate, the read ledger, no-op detection,
+       batching, and any per-turn context channel. The repository name is a
+       model-supplied argument, not something the server decides.
+
+closing notes:
+  - 1. verified at review rather than carried on the boxes alone. TestShowTool
+      runs against a real temporary projects root holding two real repositories,
+      read through the real `LinuxDiskAdapter` — not a stub adapter, which would
+      prove the call shape and nothing about containment. All eleven pass,
+      including the two that assert the read was never attempted for an escaping
+      path, and the refusal-naming-the-accepted-set assertion
+  - 2. `_registered_tool_names()` asserts through the real `build_server` with a
+      stub library in `sys.modules`, so tool-set agreement runs on the bare
+      checkout where python-mcp is absent. It is one of the assertions that must
+      not be gated; see item A's note 1 for the one that was gated wrongly
+  - 3. `TestToolSetAgreement` binds a `_FakeAdapter` and `TestShowTool` binds the
+      real one, each restoring the previous binding via `addCleanup`. That
+      matters because the adapter is module state: without the restore, a single
+      test's binding leaks into every later one in the file
+  - 4. the model-supplied `repo_name` and the resolved request context are two
+      different sources, and item E below did not reconcile them. On the
+      completions path the context now resolves a repository as well, so `show`
+      has a resolved source available and still takes the argument from the
+      model. Left as is: the argument is what the tool signature declares, and
+      reconciling the two is a decision for the document tools, not something
+      this item should settle silently
+  - 5. green at review: 248 tests, OK, skipped=4. The skips are three library
+      gates — one spurious per item A's note 1, carried as III.E — plus the
+      parked test-parity skip
+
+
+D. Surface a stated failure for a mid-turn handler exception, and record the
+   HTTP/1.0 constraint on the stream branch
+
+context: split out of item C rather than absorbed there. Both bullets are
+  narrow, both live in clank-server.py, and the first one is the shape of the
+  gap that let the BufferedStream crash present as an empty answer instead of
+  a failure the client could see.
+  - content/clank-server.py (edited), content/backend/controller.py (read only)
+
+changes:
+  [x] content/clank-server.py: guard the route call in do_POST (and do_GET)
+    - landed as _Handler._route, wrapping entry(argument) and called by both
+      handlers in place of the direct route call. An escaping exception is
+      logged with its traceback and returned as
+      (500, "text/plain", <reason naming the route, exception type and message>)
+    - the route call runs before _write in both handlers, so the non-streaming
+      routes now get a stated status rather than a dropped connection
+    - the case the guard cannot cover — a body that raises while being read,
+      after end_headers() has flushed — is landed separately as
+      _Handler._relay_body, which guards the read loop, logs the reason, and
+      calls _terminate_stream. That writes an observable termination the client
+      can see: an SSE content frame plus data: [DONE] when the content type is
+      event-stream, a plain line otherwise. The status line is not changed,
+      which is correct because the headers are already out
+    - _terminate_stream's own write is guarded for the peer-gone case, and says
+      so rather than swallowing silently
+    - covers every route, as specified. BOX_TIMEOUT_SECONDS is unchanged and
+      this is not an extension of the timeout work
+
+  [x] content/clank-server.py: comment the HTTP/1.0 constraint in _write
+    - landed at the stream branch: it states that neither Content-Length nor
+      Transfer-Encoding is sent, that the client therefore reads until close,
+      and that this is sound only while protocol_version stays HTTP/1.0
+    - the consequence is recorded rather than implied: under HTTP/1.1 a
+      keep-alive response with no length and no chunked framing leaves every
+      reader waiting on an open connection, so bumping the version would hang
+      every streamed turn
+    - the comment classifies changing it as a transport change, not a fix, per
+      the closing note of the relay item
+
+closing notes:
+  - 1. residual at move, stated rather than absorbed: the guard is untested.
+      boot_topology_tests.py is where clank-server behaviour is asserted and
+      nothing there covers _route's 500, _relay_body's note, or
+      _terminate_stream's broken-pipe path. The bullets said "decide by
+      implementing", so this is not a directive violation, but this item's whole
+      subject is a failure that was previously invisible — without an assertion
+      the next refactor can silence it the same way it was silenced the first
+      time. Carried forward as an open question; not folded into III.E, which is
+      scoped to the two items that landed at the review that created it
+  - 2. residual at move: do_POST still has one line before the guard that can
+      escape — int(self.headers.get("Content-Length", 0)) raises ValueError on a
+      malformed header, producing precisely the dropped-connection outcome
+      _route exists to prevent. Outside this item's stated scope, which is
+      mid-turn failures, and recorded rather than fixed
+  - 3. the relay item's closing note asked for this comment and for the do_POST
+      guard to be surfaced rather than absorbed. Both are landed here with the
+      decision made, so neither is carried forward as an open question
+  - 4. neither bullet touched controller.py. The relay's own behaviour was
+      reviewed and closed with the relay item
+
+
+E. Bind the request context to the MCP tool channel
+
+context: two execution paths existed and carried different data. `/api/ingest`
+  resolved repo_name, domain and prompt through
+  `IngestionServiceImpl.deserialize_domain_prompt` and passed all three to the
+  executor, so the document-family tools acted on the assembled resolver config.
+  The completions path resolved nothing: `proxy_gpu` read `body["messages"]`
+  only, and `_finish_tool_rounds` dispatched with no repository, domain or prompt
+  in scope. That is why the MCP `show` tool takes `repo_name` as a model-supplied
+  argument — it was the only source available on that path.
+
+  The document tools are such tools: `doc_name` resolves by matching `File.name`
+  across `MultiDocResolver.files.files`, and `section_header` resolves against a
+  `TruncationSpec` whose bounds are regex strings. Neither exists anywhere in a
+  completions request, so `doc_edit` and `section_edit` cannot be served by the
+  channel until this mechanism lands. This item carries the mechanism only.
+
+context:
+  - <show path="content/backend/controller.py"/>
+  - <show path="content/backend/tooling/tool_registry.py"/>
+  - <show path="content/backend/tooling/mcp_client.py"/>
+  - <show path="content/web-ui/frontend/api-client.js"/>
+  - <show path="content/web-ui/frontend/clanker-app.js"/>
+  - <show path="content/backend/asset_ingestion/ingestion_service.py"/>
+
+changes:
+  [x] content/web-ui/frontend/api-client.js: send the context on the completions
+      call
+    - landed as `requestContextFields(repo_name, domain, prompt)` and a
+      destructured parameter addition on `streamChatCompletion`, spread into the
+      body after `max_tokens`
+    - a signature change and an explicit addition, as specified: there is no
+      pass-through bag, so nothing fell out of an existing spread
+    - each key is added only when it is not null. Omitted rather than sent as
+      null, because `deserialize_domain_prompt` distinguishes an absent key from
+      a present one and a null arrives as present
+    - the null tolerance follows `ingestFileChanges`, which destructures
+      `selection ?? {}` for the same reason: `getConversation()` yields null
+      until a `prompt-selected` has fired
+
+  [x] content/web-ui/frontend/clanker-app.js: pass the values it already holds
+    - landed: `#handleViaApi` reads `this.messagesBox.getConversation() ?? {}`
+      into `conversation` and passes `repo_name`, `domain` and `prompt` into the
+      existing `streamChatCompletion` call
+    - no new state: it is the same conversation the `base` message and the
+      `#ingestContent` call already read
+    - `sentChars`, the `fullHistory` construction and the `onTurnEntries` wiring
+      are untouched
+
+  [x] content/backend/controller.py: resolve it, strip it, keep it out of the box
+    - landed as `_resolve_context` plus a module-level `CONTEXT_KEYS`
+    - resolution runs at the top of `proxy_gpu`, before `inject_tool_definitions`,
+      because tool availability depends on the result
+    - resolves through `self.ingestion.deserialize_domain_prompt(body)` — the
+      same call `process_message` makes, nothing ingestion-specific preventing
+      reuse
+    - never raises and never returns an error response. Absent keys, a non-dict
+      body, a missing collaborator and a parse failure all mean no context, and
+      the turn proceeds as an ordinary chat turn would. This matches the
+      discipline `inject_tool_definitions` already applies
+    - one strip at the top, through `_strip_context`, and the stripped copy is
+      passed as `base_body`. `_LazyToolStream` forwards it and `_outbound`
+      rebuilds from it, so the first call and every tool-round continuation are
+      covered and `_outbound` needed no change
+    - `repo_name` may be absent while domain and prompt are present, and the
+      all-or-nothing convention `process_message` enforces on its own body keys
+      is deliberately not applied: nothing on this path needs the repository
+    - per-turn construction, as preferred: `mcp_channel` is a property over the
+      handle, `_turn_client` builds an `MCPClient` per turn, and
+      `_ContextBoundChannel` carries the context beside the call.
+      `self.mcp_client` is gone as an instance attribute, and `MCPClient`'s
+      stated contract — `channel` is any object exposing
+      `call_tool(name, arguments)` — is untouched. The context rides beside the
+      call rather than in the arguments, because the tool signature is what the
+      model sees and an argument it never supplied would be refused by
+      `additionalProperties: false`
+
+  [x] content/backend/controller.py + content/backend/tooling/tool_registry.py:
+      declare only what can run
+    - landed as `requires_context`, `context_dependent_names`,
+      `runnable_tool_names` and a `names` argument on `tool_definitions`;
+      `inject_tool_definitions` injects the filtered list
+    - `mcp_hello.active_tools()` is the precedent for the shape: a tool that
+      would refuse every call is not advertised
+    - the marker is per-declaration and defaults to False, and no tool declares
+      it today, so this is a no-op in behaviour. Landed anyway, per the bullet,
+      or the first such tool arrives with the defect already baked in
+    - `test_the_outbound_body_carries_the_declaration` is re-aimed at
+      `runnable_tool_names(None)` rather than at `tool_definitions()`, so it no
+      longer passes by accident once filtering bites
+
+  [x] content/test/tooling/mcp_hello_tests.py: cover the path
+    - `_controller` gained an `ingestion` parameter, and `_StubIngestion` records
+      what it was asked to deserialise — enough for the claim under test without
+      going through `Numap`, which `/api/render-prompt` already covers
+    - a completions request carrying the three keys reaches dispatch with the
+      resolved domain and prompt, asserted both on what ingestion was asked for
+      and on what the dispatch was bound to
+    - the three keys are absent from the body the box receives on the first call
+      and on the tool-round continuation, via `_body_of(open_box, index)` over
+      both calls. A regression that strips only the first call shows up here and
+      nowhere else
+    - a body with `domain` but no `prompt` degrades to no context and still
+      answers, and ingestion is not even asked
+    - an unparseable `domain` degrades the same way rather than returning 500
+    - a request with no context behaves as today: the body is unmodified apart
+      from the injected tool list, and ingestion was never reached
+    - the context-reaching assertion needed its own recorder. `_StubChannel`
+      records `(name, arguments)` only, so `_RecordingContextChannel` stands in
+      for `_ContextBoundChannel` and captures the binding. `_bound_contexts()`
+      deduplicates, because the controller builds the wrapper twice on a turn
+      that ran a tool round and the count is not the claim
+    - a context-dependent declaration is absent when no context is bound and
+      present when one is, asserted as one claim in both halves so that
+      unconditional filtering cannot pass the first half
+    - `_StubIngestion` also covers the non-dict body and the missing-collaborator
+      degradations, since every controller the rest of the suite builds passes
+      `ingestion=None`
+
+closing notes:
+  - 1. green at move: 248 tests, OK, skipped=4. The skips are the three library
+      gates — one of them spurious per item A's note 1, carried as III.E — plus
+      the parked test-parity skip
+  - 2. the strip-before-open ordering is the property that makes the box body
+      safe on both paths, and it holds by construction rather than by repetition:
+      resolution reads the caller's body, the strip produces the copy, and every
+      outbound call derives from that copy
+  - 3. two residuals left in III.E rather than absorbed here: `carried_context`
+      is bound and unread in `proxy_gpu`, and the `MCPClient(None)` fallback in
+      `_finish_tool_rounds` is unreachable because `tool_channel_active` already
+      requires a channel. Neither affects behaviour
+  - 4. the item's commentary note was applied to this item's own additions —
+      `_ContextBoundChannel`, `runnable_tool_names` and `_resolve_context` each
+      state their constraint once at the definition that constrains it. The
+      pre-existing density elsewhere in `controller.py` was left alone, and that
+      is recorded in III.E rather than fixed silently here
+  - 5. deliberately absent, as specified: the document tools themselves, any
+      change to `MCPClient`'s public contract beyond what per-turn construction
+      required, and any confirmation gating
+  - 6. the asymmetry the item flagged remains open by design: the
+      streamable-http MCP endpoint has no request and therefore no context, so it
+      can never call a context-dependent tool, while `mcp_hello.TOOLS` names both
+      tools for both surfaces. No context-dependent tool is declared yet, so the
+      question has no consequence today, and answering it is the first thing the
+      document tools will have to settle
+
+
+F. Send the reasoning the proxy already collects [(II.6)]
+
+   Moved here from section III, where it was item C. Every per-file box was
+   already `[x]` and the item was verified at review rather than assumed, so it
+   moves with its body intact. Renumbered to F: letters A, D and E are taken in
+   this section, and C was the relay item.
+
+   `_read_box_turn` appends `delta.reasoning_content` and `delta.reasoning` to
+   `turn.reasoning_parts`. Nothing reads them. They are never relayed to the
+   client, and `_BoxTurn.as_message()` does not include them, so a box that
+   reasons produces reasoning the user never sees and the model never sees again.
+
+   context:
+     - <show path="content/backend/asset_ingestion/stream_monitor.py"/>
+
+   changes:
+     [x] content/backend/controller.py: emit reasoning on the continuation
+        - `_emit_final` builds its chunks from `content_parts` only. Add the
+          reasoning parts as `delta.reasoning_content` frames, which
+          `api-client.js` `processLine` already routes to `onReasoning`
+        - reasoning already streamed on the relayed prelude must not be repeated;
+          `_LazyToolStream` tracks what it relayed for content via
+          `_relayed_parts` and `flushed_parts`, and reasoning needs the same
+          treatment rather than a second mechanism
+        - whether the model should receive its own reasoning back in
+          `as_message()` is a separate question. Emitting it to the client
+          requires no answer to that; sending it to the box does
+
+   notes:
+     - `StreamMonitor` reads `delta.content` only and its job is envelope close
+       tags; it must not start tracking reasoning.
+
+closing notes:
+  - 1. landed as `_reasoning_chunk` plus `_BoxTurn.reasoning_parts`, and the
+      relay-side record as `_LazyToolStream._relayed_reasoning_parts` with
+      `flushed_reasoning` on the turn. The bullet's requirement that reasoning
+      not get a second mechanism is met: it is the same flushed-parts treatment
+      content already has, at the same granularity, and `_emit_final` reads both
+      lists the same way
+  - 2. both engine spellings are read in one place. `_reasoning_of` and
+      `_read_box_turn` read `reasoning_content` then `reasoning`, so the relay
+      and the buffered reader cannot diverge on which field a box used
+  - 3. `_BoxTurn.as_message()` still omits reasoning, deliberately and per the
+      bullet. Emitting to the client required no answer to whether the model
+      should receive its own reasoning back, and that question is still open
+  - 4. `StreamMonitor` was not extended, per the note above. The relay reads
+      reasoning for its own bookkeeping in the controller
+  - 5. not asserted end to end. The suite covers reasoning at the level the rest
+      of the relay work is covered — flushed-parts arithmetic and field reading —
+      but no test asserts that a relayed reasoning prelude reaches the client
+      exactly once, which is the case the bullet exists to protect. Recording
+      that rather than implying full coverage; it is not folded into III.E,
+      which is scoped to the residue of the two items that landed at that review
+  - 6. green at review: 248 tests, OK, skipped=4

@@ -7,6 +7,7 @@ from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.executor.git_ops import GitCliReader
 from backend.render_pipeline.content_shaper import PromptContentShaper, SectionGeometryError
+from backend.tooling import document_resolution
 
 TEST_TIMEOUT_SECONDS = 10
 
@@ -89,57 +90,17 @@ class ExecutorServiceImpl(d.ExecutorService):
         return s1 < e2 and s2 < e1
 
     def _resolve_document_edit(self, tool_name: str, name: str, section: str | None, domain: e.Domain | None, prompt: e.Prompt | None):
-        if domain is None or prompt is None:
-            return f"{tool_name} '{name}': no domain/prompt context", None
+        """Delegated to the shared resolver.
 
-        sources: list[list[e.Resolver]] = []
-        if prompt.render.inherit_domain:
-            sources.append(domain.resolvers)
-        sources.append(prompt.render.resolvers)
+        The name and signature are kept so every call site and every message is
+        unchanged, but the logic lives in ``document_resolution`` — the ``section_edit``
+        MCP tool resolves through the same code, so the two paths cannot drift in
+        what they accept or in how they refuse.
 
-        matches: list[e.File] = []
-        for resolvers in sources:
-            for res in resolvers:
-                if isinstance(res, e.MultiDocResolver):
-                    for f in res.files.files:
-                        if f.name == name:
-                            matches.append(f)
-        if not matches:
-            return f"{tool_name} '{name}': no matching MultiDocResolver file", None
-
-        if section is None:
-            whole = [f for f in matches if f.truncation_spec is None]
-            if not whole:
-                return (
-                    f"{tool_name} '{name}': no whole-document target — every '{name}' entry "
-                    f"declares a truncation spec; use section_edit",
-                    None,
-                )
-            return None, whole[0]
-
-        sectioned = [
-            f for f in matches
-            if f.truncation_spec is not None and f.truncation_spec.section == section
-        ]
-        if not sectioned:
-            declared = sorted({
-                f.truncation_spec.section
-                for f in matches
-                if f.truncation_spec is not None
-            })
-            if declared:
-                return (
-                    f"{tool_name} '{name}': section '{section}' does not match any declared section "
-                    f"for '{name}' (declared: {', '.join(declared)})",
-                    None,
-                )
-            return f"{tool_name} '{name}': '{name}' declares no sections", None
-        if len(sectioned) > 1:
-            return (
-                f"{tool_name} '{name}': ambiguous target ({len(sectioned)} matches for section '{section}')",
-                None,
-            )
-        return None, sectioned[0]
+        This class receives domain and prompt as arguments on /api/ingest. It never
+        reads request_context.
+        """
+        return document_resolution.resolve_document_edit(tool_name, name, section, domain, prompt)
 
     # ── read-side git dispatch ─────────────────────────────────────────
 

@@ -1,19 +1,37 @@
 import { EzUI, register } from './ez-ui.js';
 import { renderMarkdown } from './markdown-renderer.js';
 
+// How much of one tool result the collapsed body shows. A git reading can run
+// to hundreds of lines, and the section is collapsed by default precisely so
+// the raw payload does not dominate the bubble.
+const TOOL_RESULT_PREVIEW = 600;
+
+// Every bindings key must be targeted by a data-link token somewhere in this
+// markup: #initLinks throws for a binding with no token, and because that check
+// runs before the props loop calls #defineReactiveAttr, the throw leaves every
+// prop undefined — the heartbeat then reads `undefined.length` on a one-second
+// interval. The content section below is what makes the five content bindings
+// real; it is not decoration for an unused prop.
 const html = `
-    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60" data-link="open:reasonContentExpand, hidden:reasoningHidden">
+    <details class="reasoning-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full" data-link="open:reasonContentExpand, hidden:reasoningHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
             (<span data-link="textContent:reasoningIcon"></span>, ctrl+1) Reasoning: <span data-link="textContent:reasoningLength"></span> characters
         </summary>
         <div class="reasoning-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-link="textContent:reasoningRendered"></div>
     </details>
 
-    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full text-[#f3f4f6] max-w-[70%]" data-link="open:messageContentExpand, hidden:contentHidden">
+    <details class="content-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full" data-link="open:messageContentExpand, hidden:contentHidden">
         <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
-            (<span data-link="textContent:contentIcon"></span>, ctrl+2) Content: <span data-link="textContent:contentLength"></span> characters
+            (<span data-link="textContent:contentIcon"></span>, ctrl+2) Answer: <span data-link="textContent:contentLength"></span> characters
         </summary>
-        <div class="content-body markdown-body text-sm text-[#f3f4f6] w-full text-left leading-[1.6] py-2 px-3" data-link="innerHTML:renderedContent"></div>
+        <div class="content-body px-3 pt-1 pb-3 text-sm leading-relaxed text-[#f3f4f6]" data-link="innerHTML:renderedContent"></div>
+    </details>
+
+    <details class="tools-section mb-2 rounded-lg border border-[#1f2937] bg-[#030712]/60 w-full" data-link="open:toolsExpand, hidden:toolsHidden">
+        <summary tabindex="-1" class="cursor-pointer select-none px-3 py-2 text-xs font-mono text-[#6ee7b7] list-none">
+            (<span data-link="textContent:toolsIcon"></span>, ctrl+3) Tools: <span data-link="textContent:toolsCount"></span> entries
+        </summary>
+        <div class="tools-body px-3 pt-1 pb-3 text-xs leading-relaxed text-[#9ca3af] font-mono whitespace-pre-wrap" data-link="innerHTML:toolsRendered"></div>
     </details>
 
     <div class="stats-footer w-full px-3 pt-2 mt-2 border-t border-[#1f2937]/50 text-xs leading-relaxed text-[#9ca3af] font-mono" data-link="textContent:statsLine"></div>
@@ -66,23 +84,42 @@ class AssistantMessage extends EzUI {
 
     refs = {contentBody: '.content-section .content-body',};
 
+    // `toolsRendered`, `toolsCount` and `toolsHidden` all read `this.entries`,
+    // which is why none of them is named `entries`: a data-link token may not
+    // target a prop key, and #initLinks throws for one that does. The arrow
+    // functions read the prop at patch time instead.
+    //
+    // Each key here needs a matching data-link token in `html`, or #initLinks
+    // throws on connect. That includes the content bindings: `renderedContent`
+    // is bound as innerHTML on the content section's body, which is also what
+    // `refs.contentBody` and `appendError()` resolve against.
     bindings = {
         reasonContentExpand: false,
         messageContentExpand: true,
+        // Collapsed by default. The section holds raw payloads, and one turn
+        // can carry every round of it — up to MAX_TOOL_ROUNDS entries — so an
+        // open section would push the answer off screen.
+        toolsExpand: false,
         reasoningIcon: () => this.reasonContentExpand ? '▼' : '▶',
         contentIcon: () => this.messageContentExpand ? '▼' : '▶',
+        toolsIcon: () => this.toolsExpand ? '▼' : '▶',
         reasoningLength: () => this.reasoning?.length ?? 0,
         contentLength: () => this.content?.length ?? 0,
+        toolsCount: () => this.entries?.length ?? 0,
         renderedContent: () => this.content ? renderMarkdown(this.content) : '',
         reasoningRendered: () => this.reasoning ?? '',
+        toolsRendered: () => this.#renderEntries(),
         statsLine: () => this.#buildStatsLine(),
         reasoningHidden: () => !this.reasoning,
-        contentHidden: () => !this.content
+        contentHidden: () => !this.content,
+        toolsHidden: () => !this.entries || this.entries.length === 0
     };
 
     toggleReasoning() { this.reasonContentExpand = !this.reasonContentExpand; }
 
     toggleContent() { this.messageContentExpand = !this.messageContentExpand; }
+
+    toggleTools() { this.toolsExpand = !this.toolsExpand; }
     // --- 4. EVENT HANDLERS ---
     // Note: Mutating reactive props triggers EzUI setters,
     // which automatically call schedulePatch().
@@ -98,38 +135,109 @@ class AssistantMessage extends EzUI {
         if (!this.#reasonStart) this.#reasonStart = performance.now();
         if (this.#phase !== 'final') this.#phase = 'reasoning';
         this.reasoning += String(token);
-        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
+        this.schedulePatch();
     }
 
     onContent(token) {
         if (!this.#contentStart) this.#contentStart = performance.now();
         if (this.#phase !== 'final') this.#phase = 'content';
         this.content += String(token);
-        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
+        this.schedulePatch();
     }
 
     // The sequence arrives as a whole, once the stream ends. `content` stays a
     // pure text aggregate: it is what the file-tool parser reads, so nothing
     // call-shaped is ever merged into it, and nothing here writes back to it.
+    //
+    // A new array is assigned rather than pushed onto. #defineReactiveAttr's
+    // setter compares with Object.is, so mutating the array in place leaves the
+    // reference identical and the setter returns without ever scheduling a
+    // patch — the sequence would sit in the prop and never reach the section.
     onTurnEntries(entries) {
         if (!Array.isArray(entries) || entries.length === 0) return;
 
-        for (const entry of entries) {
-            if (!entry || (entry.kind !== 'assistant' && entry.kind !== 'tool')) continue;
-            this.entries.push(entry);
-        }
+        const accepted = entries.filter(
+            entry => entry && (entry.kind === 'assistant' || entry.kind === 'tool')
+        );
+        if (accepted.length === 0) return;
 
-        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
+        this.entries = [...this.entries, ...accepted];
+
+        // The bubble patches itself. The 'message-updated' event used to be
+        // dispatched here, but messages-box listens for it and patches
+        // messages-box — a listener on this element is what renders this
+        // element's links, so it does not reach them.
+        this.schedulePatch();
     }
 
     onPerformanceTimings(t) {
         if (!this.#timingsStart) this.#timingsStart = performance.now();
         this.timings = t;
         this.#phase = 'final';
-        this.dispatchEvent(new CustomEvent('message-updated', { bubbles: true }));
+        this.schedulePatch();
     }
 
-    // --- 5. THE FOOTER MATH ---
+    // --- 5. THE TOOL SEQUENCE ---
+    // The flat sequence in arrival order: assistant entries carrying their
+    // calls, then the tool entries that follow them. One bubble holds every
+    // round of the turn, so the count can exceed the calls of any single round.
+    //
+    // Collapsed per turn rather than per entry: a dozen raw results behind one
+    // summary line cannot balloon the bubble, and per-entry rows would need
+    // each tool_call_id matched back to the preceding assistant entry's call id
+    // to be labelled, for a correlation the summary already conveys.
+    #renderEntries() {
+        if (!this.entries || this.entries.length === 0) return '';
+
+        const rows = this.entries.map((entry, index) => {
+            if (entry.kind === 'tool') {
+                const name = entry.name ? ` ${entry.name}` : '';
+                const body = this.#preview(entry.content ?? '');
+                return `${index + 1}. result${name}\n${body}`;
+            }
+
+            const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+            const text = entry.content ? ` ${this.#preview(entry.content)}` : '';
+            if (calls.length === 0) return `${index + 1}. assistant${text}`;
+
+            const named = calls
+                .map(call => {
+                    const fn = call.function ?? {};
+                    const args = fn.arguments ? ` ${fn.arguments}` : '';
+                    return `${fn.name || '(unnamed)'}(${String(args).trim()})`;
+                })
+                .join(', ');
+            return `${index + 1}. assistant calls: ${named}${text}`;
+        });
+
+        return this.#escape(rows.join('\n\n'));
+    }
+
+    #preview(text) {
+        const flat = String(text).replace(/\s+/g, ' ').trim();
+        return flat.length > TOOL_RESULT_PREVIEW
+            ? `${flat.slice(0, TOOL_RESULT_PREVIEW)}… (${flat.length - TOOL_RESULT_PREVIEW} more characters)`
+            : flat;
+    }
+
+    // The body is rendered with innerHTML, so every payload character is
+    // escaped. A tool result is whatever the server sent back; treating it as
+    // markup would let a file the model read write into this bubble.
+    #escape(text) {
+        return String(text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    // --- 6. THE FOOTER MATH ---
+    // Both lengths are read defensively. The heartbeat can tick before
+    // connectedCallback has finished initializing — and if #initLinks throws for
+    // any reason it never reaches #defineReactiveAttr at all, leaving every prop
+    // undefined — so a missing prop must not turn the stats line into an
+    // uncaught TypeError on a one-second interval.
     #buildStatsLine() {
         const now = performance.now();
         const format = (ms) => ms != null ? `${(ms / 1000).toFixed(1)}s` : '0.0s';
@@ -156,8 +264,8 @@ class AssistantMessage extends EzUI {
         const reason_time = elapsed(this.#reasonStart, this.#contentStart, now);
         const content_time = elapsed(this.#contentStart, this.#timingsStart, now);
 
-        const reason_tok = Math.round(this.reasoning.length / this.#charsPerToken);
-        const content_tok = Math.round(this.content.length / this.#charsPerToken);
+        const reason_tok = Math.round((this.reasoning?.length ?? 0) / this.#charsPerToken);
+        const content_tok = Math.round((this.content?.length ?? 0) / this.#charsPerToken);
 
         const elapsed_gen_ms = (reason_time ?? 0) + (content_time ?? 0);
         const raw_tps = this.timings?.predicted_per_second
@@ -185,11 +293,14 @@ class AssistantMessage extends EzUI {
             case 'final':
                 return `${latency_str} │ ${pp_str} │ ${reason_str} │ ${content_str} | ${tps_str}`;
         }
+        return '';
     }
     appendError(message) {
         this.content += `\n[Error: ${message}]`;
+        if (!this.contentBody) return;
         this.contentBody.classList.remove('text-[#f3f4f6]');
         this.contentBody.classList.add('text-[#f87171]');
+        this.schedulePatch();
     }
 
     setSelected(selected) {

@@ -8,10 +8,13 @@ The channel has three halves that fail or degrade independently:
   it cannot start, ``_start_mcp_server`` logs the reason and returns a
   channel-only handle: there is no MCP endpoint, so external clients and
   ``--http`` are unavailable, but the proxy still executes tool calls;
-- the disk adapter the ``show`` tool reads through. It is built in ``main()``
-  and handed to ``_start_mcp_server``, which is constructed before that call.
-  Without an adapter the channel degrades to ``hello_world`` only rather than
-  advertising a tool with nothing to read from;
+- the disk adapter the tools read through. It is built in ``main()`` and handed
+  to ``_start_mcp_server``, which is constructed before that call. Every
+  declared tool needs a tree — ``get_repos`` and the five git readers resolve a
+  repository through it, ``show`` reads through it, and ``section_edit``
+  resolves against documents in it — so without an adapter there is nothing to
+  serve. ``_start_mcp_server`` returns None rather than a handle whose channel
+  serves nothing, and the boot log names the tool set that is therefore absent;
 - the in-process tool channel itself, which needs neither library nor tree.
   When even that cannot be built, no handle is returned and ``proxy_gpu`` sends
   the box body unmodified, so an ordinary chat turn is unaffected.
@@ -353,7 +356,7 @@ def _assert_topology(code_root: Path, asset_root: Path, projects_root: Path) -> 
         raise SystemExit(
             f"Refusing to serve: code root {code_root} is nested under projects "
             f"root {projects_root}. Inside the container the two trees must be "
-            "disjoint — CLANKER_PROJECTS_ROOT must not point at the app tree."
+            f"disjoint — CLANKER_PROJECTS_ROOT must not point at the app tree."
         )
     canary = _asset_canary_path(asset_root)
     if not canary.is_file():
@@ -368,22 +371,29 @@ def _assert_topology(code_root: Path, asset_root: Path, projects_root: Path) -> 
 def _start_mcp_server(disk_adapter=None):
     """Start the MCP server. Never fatal on any path.
 
-    ``disk_adapter`` is the adapter built in ``main()``. The ``show`` tool reads
-    through it; every handle route below binds it before anything is built.
+    ``disk_adapter`` is the adapter built in ``main()``. Every declared tool
+    reads through it; every handle route below binds it before anything is
+    built.
 
-    Returns a handle, or None. A handle is returned in three shapes, and each
-    logs a different thing because what still works differs:
+    Returns None in two situations, and each logs a different thing because what
+    is missing differs:
+
+    - no adapter was passed. Every declared tool needs a tree — ``get_repos``,
+      the five git readers, ``show`` and ``section_edit`` — so there is nothing
+      to serve, and a handle would be one whose channel answers nothing. None is
+      returned rather than a handle that looks usable and serves nothing;
+    - the module itself could not be imported, so there is no dispatch table and
+      therefore no channel.
+
+    A handle is otherwise returned in two shapes, and each logs a different
+    thing because what still works differs:
 
     - endpoint plus channel: python-mcp imported and the port bound;
     - channel only, no endpoint: the endpoint half failed. External MCP clients
-      and ``--http`` are unavailable; the proxy still executes tool calls;
-    - None: the module itself could not be imported, so there is no dispatch
-      table and therefore no channel. ``proxy_gpu`` sends the box body
-      unmodified.
+      and ``--http`` are unavailable; the proxy still executes tool calls.
 
-    A missing ``disk_adapter`` is the fourth case and is not fatal either: the
-    channel degrades to ``hello_world`` only, because ``show`` has no tree to
-    read from and must not be advertised as callable.
+    In every case the box body is sent unmodified, because ``proxy_gpu`` gates
+    on the handle alone.
 
     The registry is never reported as empty here, because it is not:
     ``tool_registry.TOOL_SCHEMAS`` is module-level data. Availability gates on
@@ -403,14 +413,22 @@ def _start_mcp_server(disk_adapter=None):
         )
         return None
 
-    if disk_adapter is not None:
-        mcp_hello.bind_disk_adapter(disk_adapter)
-    else:
+    if disk_adapter is None:
+        # The missing set is named rather than paraphrased as "degraded", which
+        # would read as though some tool were still served. Nothing is: every
+        # declared tool resolves a tree through the adapter.
         print(
-            "MCP tool channel degraded: no disk adapter was passed to "
-            "_start_mcp_server, so 'show' is not served. Boot continuing with "
-            "'hello_world' only."
+            "MCP tool channel not started: no disk adapter was passed to "
+            "_start_mcp_server, so there is no tree to read from. No tool is "
+            "served — not 'show' or 'section_edit', and not the repository or "
+            "git readers ('get_repos', 'git_status', 'git_diff', "
+            "'git_branches', 'git_can_merge', 'git_can_rebase'). No endpoint "
+            "and no tool channel; the box body is sent unmodified. Boot "
+            "continuing."
         )
+        return None
+
+    mcp_hello.bind_disk_adapter(disk_adapter)
 
     try:
         server = mcp_hello.build_server(disk_adapter=disk_adapter)
