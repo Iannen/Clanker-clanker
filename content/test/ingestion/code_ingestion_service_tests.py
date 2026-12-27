@@ -5,7 +5,7 @@ from importlib import import_module
 from backend.asset_ingestion import IngestionServiceImpl
 from backend.core import engine_deps as d
 
-from stubs import StubDiskPort  # the ingestion service no longer touches disk
+from stubs import StubDiskPort, _envelope  # the ingestion service no longer touches disk
 
 _parser = import_module("backend.asset_ingestion.assistant_message_parser")
 Create = _parser.Create
@@ -24,12 +24,6 @@ class StubConfigParserPort(d.ConfigParserPort):
 
 def _service() -> IngestionServiceImpl:
     return IngestionServiceImpl(files=StubDiskPort(), cfg_ingestor=StubConfigParserPort())
-
-
-def _envelope(*children) -> str:
-    """Assemble a tool_calls envelope from node children."""
-    calls = [child for child in children if not isinstance(child, str)]
-    return ToolCalls(list(children), num_calls=str(len(calls))).reassemble()
 
 
 def _request(content: str, doc_files: list[dict] | None = None) -> dict:

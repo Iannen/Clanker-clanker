@@ -18,15 +18,7 @@ from backend.asset_ingestion.assistant_message_parser import (
     Update,
 )
 
-
-def _envelope(*children) -> str:
-    """Assemble a tool_calls envelope the way the output templates do.
-
-    num_calls is the number of node children; plain strings carry prose and are not
-    calls.
-    """
-    calls = [child for child in children if not isinstance(child, str)]
-    return ToolCalls(list(children), num_calls=str(len(calls))).reassemble()
+from stubs import _envelope
 
 
 class TestReassembleFidelity(unittest.TestCase):

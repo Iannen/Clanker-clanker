@@ -1,13 +1,20 @@
 from backend.core import engine_deps as d
 from backend.core.engine_deps import DiffReport, PreflightReport, RepoStatus
+from backend.asset_ingestion.assistant_message_parser import ToolCalls
 from backend.tooling import tool_registry
 
 
 SIMPLE_TOOL = tool_registry.REPO_LIST
 
+# Every declared tool resolves a tree through the adapter — a repository, a
+# path, or a document — which is why ``active_tools`` returns nothing with no
+# adapter bound. ``doc_edit`` is here because it writes through the adapter, not
+# because it reads: context-dependence and tree-dependence are separate
+# properties, and only the second is asserted by this tuple.
 TREE_TOOLS = (
     tool_registry.SHOW,
     tool_registry.SECTION_EDIT,
+    tool_registry.DOC_EDIT,
     tool_registry.REPO_LIST,
     tool_registry.REPO_MANIFEST,
     tool_registry.RUN_TESTS,
@@ -18,6 +25,10 @@ TREE_TOOLS = (
     tool_registry.GIT_CAN_REBASE,
 )
 
+# The tools a context-free request is still served. The document family is
+# absent from this list on purpose: ``section_edit`` and ``doc_edit`` resolve
+# against the render's domain and prompt, so a request carrying neither is
+# refused by the tool rather than filtered out of what it may call.
 NO_CONTEXT_TOOLS = (
     tool_registry.SHOW,
     tool_registry.REPO_LIST,
@@ -29,6 +40,16 @@ NO_CONTEXT_TOOLS = (
     tool_registry.GIT_CAN_MERGE,
     tool_registry.GIT_CAN_REBASE,
 )
+
+
+def _envelope(*children) -> str:
+    """Assemble a tool_calls envelope the way the output templates do.
+
+    num_calls is the number of node children; plain strings carry prose and are not
+    calls.
+    """
+    calls = [child for child in children if not isinstance(child, str)]
+    return ToolCalls(list(children), num_calls=str(len(calls))).reassemble()
 
 
 class StubDiskPort(d.DiskPort):
@@ -140,3 +161,13 @@ class _FakeReader:
             can_apply=True,
             hint="rebase conflict prediction was not attempted",
         )
+
+
+# StubConfigParserPort is deliberately not defined here. The three files that have
+# one depend on different returns and none may be unified without a decision:
+# executor_service_tests.py and git_tool_dispatch_tests.py read
+# {"system": {"test_command": ""}}, while code_ingestion_service_tests.py reads {}
+# and TestRunTests.test_an_empty_mapping_reads_as_declaring_no_system_section
+# asserts on that empty reading. The divergence is the test-side face of the
+# carry-over under I about the two test_command config-reading paths, which stays
+# open.

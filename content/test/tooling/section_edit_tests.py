@@ -1,32 +1,16 @@
-"""Behavioural coverage for the ``section_edit`` MCP tool.
+"""Behavioural coverage for the document-family MCP tools.
 
-What is load-bearing here, and asserted rather than assumed:
+The file's name predates ``doc_edit``, which is its sibling: same resolver, same
+context requirement, same refusal text. Scope now covers both, and the classes
+are split by tool where the two diverge — ``section_edit`` owns the region and
+the marker line, ``doc_edit`` owns the whole-document replacement.
 
-- the tool resolves through the render, not through a path. ``doc_name`` and
-  ``section_header`` are the only way to name a target, so the resolution and
-  its refusals are the thing under test;
-- nothing is written before the last refusal. A bad ``doc_name`` or
-  ``section_header`` leaves the file byte-identical, which is the difference
-  between a refusal and a half-applied edit;
-- one resolver, two callers. The executor and the tool must return identical
-  ``(error, File)`` pairs for the same input, or the two paths drift in what
-  they accept and in how they refuse;
-- the marker line is outside the region. A valid edit replaces the body and
-  leaves the marker and everything around it byte-identical;
-- the declaration and the signature agree, and the tool is filtered on a
-  request carrying no domain and prompt while remaining registered process-wide.
-
-The adapter here is a stub over real temporary files. ``section_edit`` uses
-``get_file_contents`` and ``write_file`` only, and the tokenized paths it is
+The adapter is a stub over real temporary files. The document tools use
+``get_file_contents`` and ``write_file`` only, and the tokenized paths they are
 handed come from the resolver fixture rather than from the adapter, so a stub
 proves the resolution and the splice without depending on how one adapter
-chooses to map a token onto a directory.
-
-Two assertions in here are about the whole tool set rather than this tool, and
-are stated at that granularity because a hand-written order would be a second
-guess at ``TOOL_SCHEMAS``: what is served with an adapter bound is the declared
-set, and what is served with none bound is nothing, because every declared tool
-resolves a tree through the adapter.
+chooses to map a token onto a directory. It records every write, so "wrote
+nothing" is asserted rather than inferred from an unchanged file.
 """
 
 import tempfile
@@ -55,6 +39,12 @@ ORIGINAL = (
     "</doc_section>\n"
 )
 
+WHOLE_DOC = (
+    '<doc_section doc_name="backlog.backlog" section_header="III. Slated">\n'
+    "whole doc body\n"
+    "</doc_section>\n"
+)
+
 
 def _spec(section: str = SECTION) -> e.TruncationSpec:
     return e.TruncationSpec(
@@ -65,12 +55,12 @@ def _spec(section: str = SECTION) -> e.TruncationSpec:
     )
 
 
-def _domain() -> e.Domain:
+def _domain(spec: e.TruncationSpec | None = _spec()) -> e.Domain:
     resolver = e.MultiDocResolver(
         anchor="docs",
         files=e.Filelist(
             name="docs",
-            files=[e.File(name=DOC_NAME, truncation_spec=_spec(), path=PATH)],
+            files=[e.File(name=DOC_NAME, truncation_spec=spec, path=PATH)],
         ),
     )
     return e.Domain(name="alpha", prompts=[], resolvers=[resolver])
@@ -81,12 +71,6 @@ def _prompt() -> e.Prompt:
 
 
 class _StubAdapter:
-    """``get_file_contents`` and ``write_file`` over one real temporary file.
-
-    Records every write, so a test can assert that a refusal wrote nothing at
-    all rather than merely that the file is unchanged.
-    """
-
     def __init__(self, contents: str = ORIGINAL):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -123,37 +107,37 @@ class _StubConfigParser:
 
 
 class _BoundContext(unittest.TestCase):
-    """Binds an adapter and a request context for the duration of one test."""
-
     def setUp(self):
-        self.adapter = _StubAdapter()
-        self.addCleanup(self.adapter.cleanup)
+        self._new_adapter(ORIGINAL)
+
+    def _new_adapter(self, contents: str) -> None:
+        """A subclass that wants different file contents must come through here
+        rather than by assigning ``self.adapter``: the module-level disk adapter
+        binding is set in ``_BoundContext.setUp``, so replacing the attribute
+        alone leaves the tools writing through the parent's adapter and any patch
+        on the replacement is never seen.
+        """
+        adapter = _StubAdapter(contents)
+        self.addCleanup(adapter.cleanup)
         self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
-        mcp_hello.bind_disk_adapter(self.adapter)
+        mcp_hello.bind_disk_adapter(adapter)
+        self.adapter = adapter
 
     def bind(self, context: dict | None) -> None:
-        """Publish ``context`` through the real module, clearing it afterwards.
-
-        Goes through ``publish``/``reset`` rather than poking the private
-        contextvar, so a test that passes is evidence the published shape is
-        the one the tool reads.
-        """
         token = request_context.publish(context)
         self.addCleanup(request_context.reset, token)
 
     def bound(self) -> dict:
         return {"domain": _domain(), "prompt": _prompt()}
 
+    def bound_whole_doc(self) -> dict:
+        return {"domain": _domain(spec=None), "prompt": _prompt()}
+
 
 class TestDeclarationAndSignature(_BoundContext):
 
     def test_the_signature_and_the_hand_written_declaration_agree(self):
-        """The two are built independently, so agreement is asserted.
-
-        ``build_server`` derives the wire schema from the signature;
-        ``TOOL_SCHEMAS`` is hand-written. A mismatch is invisible until a model
-        sends arguments the server rejects.
-        """
+        """The two are built independently, so agreement is asserted."""
         import inspect
 
         parameters = tool_registry.lookup(tool_registry.SECTION_EDIT)["parameters"]
@@ -172,46 +156,64 @@ class TestDeclarationAndSignature(_BoundContext):
 
     def test_the_declaration_takes_no_repository_argument(self):
         """Resolution comes from the render, so there is no repo or path to supply."""
-        parameters = tool_registry.lookup(tool_registry.SECTION_EDIT)["parameters"]
-        self.assertNotIn("repo_name", parameters["properties"])
-        self.assertNotIn("path", parameters["properties"])
+        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+            with self.subTest(tool=name):
+                parameters = tool_registry.lookup(name)["parameters"]
+                self.assertNotIn("repo_name", parameters["properties"])
+                self.assertNotIn("path", parameters["properties"])
 
     def test_the_description_states_the_marker_line_is_outside_the_region(self):
         description = tool_registry.lookup(tool_registry.SECTION_EDIT)["description"]
         self.assertIn("marker", description)
         self.assertIn("must not be repeated", description)
 
-    def test_the_tool_is_the_first_declared_context_dependent_one(self):
-        self.assertIn(tool_registry.SECTION_EDIT, tool_registry.context_dependent_names())
-        self.assertTrue(tool_registry.requires_context(tool_registry.SECTION_EDIT))
+    def test_the_whole_document_description_does_not_read_across_section_edit(self):
+        """A model that read ``section_edit``'s "the marker lies outside the
+        replacement region" across to this tool would send content with no
+        headers in it, and the document would be replaced headerless.
+        """
+        description = tool_registry.lookup(tool_registry.DOC_EDIT)["description"]
+        self.assertIn("whole document is replaced", description)
+        self.assertIn("must be present", description)
+        self.assertNotIn("must not be repeated", description)
+
+    def test_the_context_dependent_tools_are_declared_as_such(self):
+        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+            with self.subTest(tool=name):
+                self.assertIn(name, tool_registry.context_dependent_names())
+                self.assertTrue(tool_registry.requires_context(name))
         self.assertFalse(tool_registry.requires_context(tool_registry.SHOW))
 
-    def test_it_is_absent_without_context_and_present_with_it(self):
+    def test_they_are_absent_without_context_and_present_with_it(self):
         without = runnable(tool_registry, None)
-        self.assertNotIn(tool_registry.SECTION_EDIT, without)
+        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+            self.assertNotIn(name, without)
         self.assertIn(tool_registry.SHOW, without)
 
         with_context = runnable(tool_registry, self.bound())
-        self.assertIn(tool_registry.SECTION_EDIT, with_context)
+        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+            self.assertIn(name, with_context)
 
-    def test_it_stays_registered_process_wide_regardless_of_context(self):
+    def test_they_stay_registered_process_wide_regardless_of_context(self):
         """``active_tools`` is process-level; context is per-request.
 
-        Filtering it out for want of context would break the streamable-http
+        Filtering them out for want of context would break the streamable-http
         endpoint, whose calls never carry one. Those are covered by the
         no-context refusal instead.
 
         Compared against the declared set rather than a hand-written order: the
-        tool set has grown past this tool, and a literal here would fail on the
+        tool set has grown past these tools, and a literal here would fail on the
         next declaration added anywhere, which is not a failure of this file's
         subject.
         """
         self.assertIn((tool_registry.SECTION_EDIT, mcp_hello.section_edit), mcp_hello.TOOLS)
+        self.assertIn((tool_registry.DOC_EDIT, mcp_hello.doc_edit), mcp_hello.TOOLS)
         self.assertEqual(
             sorted(name for name, _fn in mcp_hello.active_tools()),
             sorted(tool_registry.TOOL_SCHEMAS),
         )
         self.assertIn(tool_registry.SECTION_EDIT, mcp_hello.build_dispatch())
+        self.assertIn(tool_registry.DOC_EDIT, mcp_hello.build_dispatch())
 
 
 def runnable(registry, context) -> list[str]:
@@ -225,28 +227,29 @@ class TestContextRequirement(_BoundContext):
 
     def test_no_bound_context_refuses_and_writes_nothing(self):
         before = self.adapter.on_disk()
-        result = mcp_hello.section_edit(DOC_NAME, SECTION, "replacement")
 
-        self.assertEqual(result["status"], "error")
-        self.assertIn("render context", result["error"])
+        section_result = mcp_hello.section_edit(DOC_NAME, SECTION, "replacement")
+        doc_result = mcp_hello.doc_edit(DOC_NAME, "replacement")
+
+        for result in (section_result, doc_result):
+            self.assertEqual(result["status"], "error")
+            self.assertIn("render context", result["error"])
         self.assertEqual(self.adapter.writes, [])
         self.assertEqual(self.adapter.on_disk(), before)
 
     def test_a_context_with_no_domain_or_prompt_refuses_the_same_way(self):
-        for context in ({}, {"domain": _domain()}, {"prompt": _prompt()}):
+        for context in ({}, {"domain": _domain(spec=None)}, {"prompt": _prompt()}):
             with self.subTest(keys=sorted(context)):
                 self.bind(context)
-                result = mcp_hello.section_edit(DOC_NAME, SECTION, "replacement")
-                self.assertEqual(result["status"], "error")
-                self.assertIn("doc_name", result["error"])
+                for call in (
+                    mcp_hello.section_edit(DOC_NAME, SECTION, "replacement"),
+                    mcp_hello.doc_edit(DOC_NAME, "replacement"),
+                ):
+                    self.assertEqual(call["status"], "error")
+                    self.assertIn("doc_name", call["error"])
         self.assertEqual(self.adapter.writes, [])
 
     def test_the_contextvar_is_what_the_tool_reads(self):
-        """Binding through the module is what makes the tool see it.
-
-        The published dict is read back verbatim, so a caller that publishes a
-        whole context including ``repo_name`` cannot have it dropped.
-        """
         self.bind({"repo_name": "alpha", **self.bound()})
         self.assertEqual(sorted(request_context.current()), ["domain", "prompt", "repo_name"])
 
@@ -267,20 +270,33 @@ class TestResolutionRefusals(_BoundContext):
         self.assertIn("no matching MultiDocResolver file", result["error"])
         self.assertEqual(self.adapter.writes, [])
 
+    def test_an_unknown_doc_name_is_refused_by_the_whole_document_tool_too(self):
+        result = mcp_hello.doc_edit("no.such.doc", "replacement")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("no.such.doc", result["error"])
+        self.assertEqual(self.adapter.writes, [])
+
     def test_an_unknown_section_header_lists_the_declared_ones(self):
         result = mcp_hello.section_edit(DOC_NAME, "IX. Nope", "replacement")
         self.assertEqual(result["status"], "error")
         self.assertIn("does not match any declared section", result["error"])
-        # The refusal names what does exist, so a wrong guess is self-correcting.
         self.assertIn(SECTION, result["error"])
         self.assertEqual(self.adapter.writes, [])
 
-    def test_a_spec_declaring_no_bounds_refuses_rather_than_replacing_the_document(self):
-        """The one refusal that guards against silent whole-document loss.
+    def test_a_doc_edit_does_not_take_a_section_header(self):
+        """The declaration refuses unknown keys, so there is nothing to select.
 
-        A spec with no bounds would compute the whole document, so the geometry
-        layer refuses it instead. The file must be untouched.
+        Shared resolver, ``section=None`` on every call.
         """
+        parameters = tool_registry.lookup(tool_registry.DOC_EDIT)["parameters"]
+        self.assertNotIn("section_header", parameters["properties"])
+
+        self.bind(self.bound_whole_doc())
+        result = mcp_hello.doc_edit(DOC_NAME, "replacement\n")
+        self.assertEqual(result["status"], "ok")
+
+    def test_a_spec_declaring_no_bounds_refuses_rather_than_replacing_the_document(self):
+        """The one ``section_edit`` refusal that guards against silent whole-document loss."""
         unbounded = e.MultiDocResolver(
             anchor="docs",
             files=e.Filelist(
@@ -310,25 +326,25 @@ class TestResolutionRefusals(_BoundContext):
     def test_empty_arguments_are_refused_by_name(self):
         self.assertIn("doc_name", mcp_hello.section_edit("", SECTION, "x")["error"])
         self.assertIn("section_header", mcp_hello.section_edit(DOC_NAME, "", "x")["error"])
+        self.assertIn("doc_name", mcp_hello.doc_edit("", "x")["error"])
+        self.assertIn("content", mcp_hello.doc_edit(DOC_NAME, None)["error"])
 
     def test_no_bound_adapter_refuses_rather_than_falling_back(self):
         mcp_hello.bind_disk_adapter(None)
-        result = mcp_hello.section_edit(DOC_NAME, SECTION, "replacement")
-        self.assertEqual(result["status"], "error")
-        self.assertIn("no disk adapter", result["error"])
+        for call in (
+            mcp_hello.section_edit(DOC_NAME, SECTION, "replacement"),
+            mcp_hello.doc_edit(DOC_NAME, "replacement"),
+        ):
+            self.assertEqual(call["status"], "error")
+            self.assertIn("no disk adapter", call["error"])
 
     def test_the_module_stays_importable_and_serves_nothing_with_no_adapter(self):
-        """No tree means no tool, so the served set is empty rather than a subset.
-
-        Every declared tool resolves a repository or a document through the
-        adapter, so there is no tool left to advertise. Importing the module and
-        calling the tool directly still works — the refusal above is the answer,
-        not an import failure.
-        """
+        """No tree means no tool, so the served set is empty rather than a subset."""
         mcp_hello.bind_disk_adapter(None)
         self.assertEqual([name for name, _fn in mcp_hello.active_tools()], [])
         self.assertEqual(mcp_hello.build_dispatch(), {})
         self.assertIsNotNone(mcp_hello.section_edit)
+        self.assertIsNotNone(mcp_hello.doc_edit)
 
 
 class TestValidEdit(_BoundContext):
@@ -351,7 +367,6 @@ class TestValidEdit(_BoundContext):
         self.assertIn("replaced body", self.adapter.on_disk())
 
     def test_the_marker_line_and_everything_outside_it_are_byte_identical(self):
-        """The region excludes the marker line and both neighbouring sections."""
         marker_start = ORIGINAL.index('<doc_section doc_name="backlog.backlog"')
         marker = ORIGINAL[marker_start:ORIGINAL.index("\n", marker_start) + 1]
         tail_section = ORIGINAL[ORIGINAL.index('<doc_section doc_name="backlog.backlog" section_header="IV'):]
@@ -361,7 +376,6 @@ class TestValidEdit(_BoundContext):
 
         self.assertTrue(after.startswith(marker))
         self.assertTrue(after.endswith(tail_section))
-        # The old body is gone; nothing else moved.
         self.assertNotIn("first body line", after)
         self.assertNotIn("second body line", after)
         self.assertEqual(after.count(marker), 1)
@@ -371,7 +385,6 @@ class TestValidEdit(_BoundContext):
         after = self.adapter.on_disk()
 
         self.assertNotIn("first body line", after)
-        # Splice adds no newline to empty content, so no blank line is introduced.
         self.assertNotIn("\n\n", after)
 
     def test_a_write_failure_is_stated_and_names_the_path(self):
@@ -402,6 +415,73 @@ class TestValidEdit(_BoundContext):
         self.assertEqual(result["status"], "ok")
 
 
+class TestWholeDocumentEdit(_BoundContext):
+
+    def setUp(self):
+        super().setUp()
+        self._new_adapter(WHOLE_DOC)
+        self.bind(self.bound_whole_doc())
+
+    def test_a_valid_edit_replaces_the_whole_file(self):
+        result = mcp_hello.doc_edit(DOC_NAME, "brand new document\n")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["doc_name"], DOC_NAME)
+        self.assertEqual(result["path"], PATH)
+        self.assertEqual(self.adapter.on_disk(), "brand new document\n")
+        self.assertEqual(self.adapter.writes, [(PATH, "brand new document\n")])
+        self.assertNotIn("whole doc body", self.adapter.on_disk())
+
+    def test_marker_lines_inside_the_new_content_survive(self):
+        """Nothing is stripped, so a document carrying its own markers is stored whole."""
+        content = (
+            '<doc_section doc_name="backlog.backlog" section_header="I. New">\n'
+            "new body\n"
+            "</doc_section>\n"
+        )
+
+        mcp_hello.doc_edit(DOC_NAME, content)
+
+        self.assertEqual(self.adapter.on_disk(), content)
+
+    def test_nothing_is_read(self):
+        def explode(path):
+            raise OSError("read must not happen")
+
+        with mock.patch.object(self.adapter, "get_file_contents", side_effect=explode):
+            result = mcp_hello.doc_edit(DOC_NAME, "replacement\n")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self.adapter.on_disk(), "replacement\n")
+
+    def test_empty_content_empties_the_document(self):
+        """A whole-document overwrite is unrecoverable, and empty is a legal payload.
+
+        Splice is not involved, so no newline convention applies.
+        """
+        mcp_hello.doc_edit(DOC_NAME, "")
+
+        self.assertEqual(self.adapter.on_disk(), "")
+        self.assertEqual(self.adapter.writes, [(PATH, "")])
+
+    def test_a_write_failure_is_stated_and_names_the_path(self):
+        def refuse(path, content):
+            raise OSError("read-only filesystem")
+
+        with mock.patch.object(self.adapter, "write_file", side_effect=refuse):
+            result = mcp_hello.doc_edit(DOC_NAME, "replacement\n")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn(PATH, result["error"])
+        self.assertIn("read-only filesystem", result["error"])
+
+    def test_it_reaches_the_model_through_the_client(self):
+        client_channel = mcp_hello.InProcessChannel(mcp_hello.build_dispatch())
+        self.assertIn(tool_registry.DOC_EDIT, client_channel._dispatch)
+        result = mcp_hello.doc_edit(DOC_NAME, "replacement\n")
+        self.assertEqual(result["status"], "ok")
+
+
 class TestOneResolverTwoCallers(_BoundContext):
     """The executor and the tool must agree on what resolves and how it refuses."""
 
@@ -414,16 +494,7 @@ class TestOneResolverTwoCallers(_BoundContext):
         self.prompt = _prompt()
 
     def test_the_shared_module_is_the_one_both_sides_use(self):
-        """The executor delegates, so the two callers cannot drift.
-
-        Identity cannot be asserted: ``_resolve_document_edit`` keeps its name and
-        signature as a thin call into the shared module, so it is a bound wrapper
-        and never the shared function object. What matters is that the executor
-        routes through ``document_resolution`` and passes its arguments through
-        untouched, which is checked by replacing the shared name and observing the
-        call. The ``/api/ingest`` path looks the attribute up on the module at call
-        time, so the patch is seen.
-        """
+        """The executor delegates, so the two callers cannot drift."""
         sentinel = mock.Mock(return_value=("sentinel error", None))
         with mock.patch.object(document_resolution, "resolve_document_edit", sentinel):
             returned = self.executor._resolve_document_edit(
@@ -463,9 +534,54 @@ class TestOneResolverTwoCallers(_BoundContext):
                 )
                 self.assertEqual(from_executor, from_shared)
 
-                # And the model sees the shared text, not a reworded one.
                 result = mcp_hello.section_edit(doc_name, section, "replacement")
                 self.assertEqual(result["error"], from_shared[0])
+
+    def test_the_whole_document_tool_resolves_the_same_way_the_executor_does(self):
+        """``section=None`` is part of the shared contract, on both sides.
+
+        The executor reaches the branch with a document declaring no truncation
+        spec, which is the same declaration ``doc_edit`` requires, so the pair
+        must match for the target and for every refusal.
+        """
+        domain = _domain(spec=None)
+        self.bind({"domain": domain, "prompt": self.prompt})
+
+        expected = document_resolution.resolve_document_edit(
+            tool_registry.DOC_EDIT, DOC_NAME, None, domain, self.prompt
+        )
+        from_executor = self.executor._resolve_document_edit(
+            tool_registry.DOC_EDIT, DOC_NAME, None, domain, self.prompt
+        )
+        self.assertEqual(from_executor, expected)
+        self.assertEqual(from_executor[1].path, PATH)
+
+        result = mcp_hello.doc_edit(DOC_NAME, "replacement\n")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["path"], PATH)
+
+        doc_name = "no.such.doc"
+        from_executor = self.executor._resolve_document_edit(
+            tool_registry.DOC_EDIT, doc_name, None, domain, self.prompt
+        )
+        from_shared = document_resolution.resolve_document_edit(
+            tool_registry.DOC_EDIT, doc_name, None, domain, self.prompt
+        )
+        self.assertEqual(from_executor, from_shared)
+        self.assertEqual(
+            mcp_hello.doc_edit(doc_name, "replacement\n")["error"],
+            from_shared[0],
+        )
+
+    def test_a_doc_edit_on_a_document_that_declares_sections_is_refused(self):
+        """The spec-carrying declaration has a different tool, and says so."""
+        self.bind({"domain": self.domain, "prompt": self.prompt})
+        result = mcp_hello.doc_edit(DOC_NAME, "replacement\n")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("no whole-document target", result["error"])
+        self.assertIn("section_edit", result["error"])
+        self.assertEqual(self.adapter.writes, [])
 
     def test_a_missing_domain_or_prompt_refuses_with_the_stated_context_message(self):
         from_executor = self.executor._resolve_document_edit(
@@ -475,13 +591,7 @@ class TestOneResolverTwoCallers(_BoundContext):
         self.assertIsNone(from_executor[1])
 
     def test_ambiguous_target_is_refused_and_counts_the_matches(self):
-        """Ambiguity comes from the duplicate declaration alone.
-
-        The resolver list must carry only ``duplicate``. Appending it to
-        ``self.domain.resolvers`` would also contribute the base fixture's file,
-        making three matches, and the count in the refusal is exactly what this
-        test is about.
-        """
+        """Ambiguity comes from the duplicate declaration alone."""
         duplicate = e.MultiDocResolver(
             anchor="docs",
             files=e.Filelist(
@@ -501,11 +611,7 @@ class TestOneResolverTwoCallers(_BoundContext):
         self.assertIn("2 matches", error)
 
     def test_the_executor_never_reads_the_request_context(self):
-        """It receives domain and prompt as arguments on /api/ingest.
-
-        A binding left standing from a previous turn must not change what the
-        executor resolves.
-        """
+        """It receives domain and prompt as arguments on /api/ingest."""
         self.bind({"domain": e.Domain(name="other", prompts=[], resolvers=[]), "prompt": _prompt()})
         error, file_obj = self.executor._resolve_document_edit(
             "section_edit", DOC_NAME, SECTION, self.domain, self.prompt
@@ -514,11 +620,6 @@ class TestOneResolverTwoCallers(_BoundContext):
         self.assertEqual(file_obj.path, PATH)
 
     def test_splice_matches_the_executors_convention(self):
-        """``raw[:start] + content + "\\n" + raw[end:]`` — the executor's own form.
-
-        The tail is everything at and after ``end``, so ``"abcdef"[3:]`` is
-        ``"def"``; nothing in the convention removes a character from it.
-        """
         self.assertEqual(
             document_resolution.splice("abcdef", 1, 3, "XY"), "aXY\ndef"
         )

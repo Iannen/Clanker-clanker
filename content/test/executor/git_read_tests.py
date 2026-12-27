@@ -7,9 +7,8 @@ A green suite here says nothing about the container image: the tests run
 against the host git. That is why the Dockerfile change ships with the
 implementation.
 
-Refs passed to the reader are branch names or SHAs. '~' and '^' are outside the
-permitted pattern in git_ops.py by design, so the tests that need a relative
-commit capture the SHA with rev-parse instead of spelling out rev-syntax.
+Refs passed to the reader are branch names or SHAs; `RepoBuilder.sha` states why
+a relative commit is resolved with rev-parse rather than spelled out.
 """
 
 import shutil
@@ -372,9 +371,6 @@ class GitCliReaderTests(unittest.TestCase):
         repo.git("add", "--", "a.txt")
         repo.git("commit", "-q", "-m", "change")
 
-        # 'HEAD~1' is spelled out in setup, where the shell-free argv list makes
-        # rev-syntax safe, but the reader only accepts what its pattern permits,
-        # so the comparison is made between SHAs.
         base = repo.sha("HEAD~1")
         target = repo.sha("HEAD")
 

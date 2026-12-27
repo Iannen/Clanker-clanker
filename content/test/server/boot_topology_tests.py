@@ -78,6 +78,12 @@ class _TopologyFixture(unittest.TestCase):
 
 class TestRootResolution(_TopologyFixture):
 
+    # clank-server.py is loaded two ways and both are needed. load_server execs
+    # _SERVER_SOURCE into a fresh namespace per case, which is what gives each
+    # case its own cleared os.environ and its __main__ name. _clank_server_module
+    # caches one importlib module instead, so the cases below can patch live
+    # attributes on it in place.
+
     def test_asset_root_from_env_wins(self):
         elsewhere = self.projects_root.parent / "elsewhere"
         elsewhere.mkdir()

@@ -6,7 +6,7 @@ from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.executor.executor_service import ExecutorServiceImpl
 
-from stubs import StubDiskPort
+from stubs import StubDiskPort, _envelope
 
 _parser = import_module("backend.asset_ingestion.assistant_message_parser")
 ParseResult = _parser.ParseResult
@@ -39,11 +39,6 @@ class StubConfigParserPort(d.ConfigParserPort):
 def _service(contents: dict[str, str] | None = None) -> tuple[StubDiskPort, ExecutorServiceImpl]:
     files = StubDiskPort(contents)
     return files, ExecutorServiceImpl(files=files, cfg_ingestor=StubConfigParserPort())
-
-
-def _envelope(*children) -> str:
-    calls = [child for child in children if not isinstance(child, str)]
-    return ToolCalls(list(children), num_calls=str(len(calls))).reassemble()
 
 
 def _unclosed(node) -> str:
@@ -259,7 +254,6 @@ class TestExecutorMutations(unittest.TestCase):
             Update(["updated = 2"], path="src/existing.py"),
             Delete(path="src/to_remove.py"),
         )
-        # need to_add for delete
         service.files._contents["<PROJECTS>/repo/src/to_remove.py"] = "bye"
         tree = ParseResult.from_text(raw)
         domain, prompt = _entities_with_meta_files([

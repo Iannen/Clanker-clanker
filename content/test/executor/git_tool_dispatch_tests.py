@@ -17,12 +17,6 @@ Recorded findings from the item that repaired this module:
   two test classes therefore differ in what their _run helpers hand back: the
   dispatch class expands the tree as a third value for readability, the validation
   class does not. Call sites must match their own class, not the other one.
-
-  Two duplicate Create calls on one unwritten path are not a structural error.
-  handle_path_tcs fingerprints each path against disk, and nothing is written
-  until after validation, so both calls see fp is None and both land in valids.
-  A genuine structural error has to come from a node the executor can reject
-  outright — an unresolved doc_edit, or a path edit with no catalogue to check.
 """
 
 import shutil
@@ -37,7 +31,7 @@ from backend.core import engine_deps as d
 from backend.executor.executor_service import ExecutorServiceImpl
 from backend.executor.git_ops import GitCliReader
 
-from stubs import StubDiskPort
+from stubs import StubDiskPort, _envelope
 
 _parser = import_module("backend.asset_ingestion.assistant_message_parser")
 ParseResult = _parser.ParseResult
@@ -57,11 +51,6 @@ GIT = shutil.which("git")
 class StubConfigParserPort(d.ConfigParserPort):
     def get_as_dict(self, raw_text: str) -> dict:
         return {"system": {"test_command": ""}}
-
-
-def _envelope(*children) -> str:
-    calls = [child for child in children if not isinstance(child, str)]
-    return ToolCalls(list(children), num_calls=str(len(calls))).reassemble()
 
 
 class _RepoFixture(unittest.TestCase):
@@ -123,7 +112,7 @@ class _RepoFixture(unittest.TestCase):
 class TestGitReadDispatch(_RepoFixture):
 
     def _run(self, service: ExecutorServiceImpl, *nodes):
-        """Three values: this class reads the tree back out for shape assertions."""
+        """Three values."""
         tree = ParseResult.from_text(_envelope(*nodes))
         result, err_count = service.execute(REPO_NAME, None, None, tree, 0)
         return result, err_count, tree
@@ -250,7 +239,7 @@ class TestGitReadDispatch(_RepoFixture):
 class TestGitReadValidation(_RepoFixture):
 
     def _run(self, service: ExecutorServiceImpl, *nodes):
-        """Two values: execute returns tuple[CallResult, int] and nothing else."""
+        """Two values."""
         tree = ParseResult.from_text(_envelope(*nodes))
         return service.execute(REPO_NAME, None, None, tree, 0)
 
@@ -330,8 +319,6 @@ class TestGitReadValidation(_RepoFixture):
         self.commit("a.txt", "one\n", "base")
         service = self.service()
 
-        # Two values, not three: execute has never returned a third, and this
-        # helper hands back what execute produced.
         result, err_count = self._run(
             service,
             GitDiff(base="no-such-ref", target="main", patch="false"),

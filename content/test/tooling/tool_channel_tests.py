@@ -1,6 +1,11 @@
+import importlib
+import inspect
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from backend.adapters import LinuxDiskAdapter
@@ -272,6 +277,403 @@ class TestRepoList(_StubbedReader):
         mcp_hello.bind_disk_adapter(None)
         result = mcp_hello.get_repos()
         self.assertIn("no disk adapter", result)
+
+
+class _TreeBound(unittest.TestCase):
+    """A real directory tree bound as one project, for the tools that read the tree."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
+        self.bind_root(self.root)
+
+    def bind_root(self, root: Path) -> None:
+        class _Adapter:
+            def get_project_directories(self) -> list[str]:
+                return ["alpha"]
+
+            def get_project_root(self, repo_name: str) -> str:
+                return str(root)
+
+        mcp_hello.bind_disk_adapter(_Adapter())
+
+    def write(self, relative: str, text: str = "content\n") -> Path:
+        target = self.root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+
+
+class TestRepoManifest(_TreeBound):
+    """``repo_manifest``: the exclusion set is applied, not only printed."""
+
+    def test_a_path_beneath_an_excluded_directory_is_absent(self):
+        """The leaf-only reading listed every file under an excluded directory.
+
+        ``.git/config`` compares as "config" against a set of directory names,
+        so testing the leaf alone put all three of these in the output while the
+        printed exclusion set said otherwise.
+        """
+        self.write(".git/config", "[core]\n")
+        self.write("node_modules/pkg/index.js", "module.exports = {}\n")
+        self.write("__pycache__/mod.cpython-312.pyc", "bytecode\n")
+        self.write("src/main.py", "print(1)\n")
+
+        self.assertNotIn("config", mcp_hello.repo_manifest("alpha", ".git"))
+        self.assertNotIn("index.js", mcp_hello.repo_manifest("alpha", "node_modules"))
+        self.assertNotIn("mod.cpython", mcp_hello.repo_manifest("alpha", "__pycache__"))
+
+        self.assertIn("src/main.py", mcp_hello.repo_manifest("alpha", "src"))
+
+    def test_a_scope_whose_every_path_is_excluded_says_so(self):
+        self.write("build/artifact.bin", "bytes\n")
+        self.write("dist/bundle.js", "module.exports = {}\n")
+
+        result = mcp_hello.repo_manifest("alpha", "build")
+
+        self.assertNotIn("artifact.bin", result)
+        self.assertIn("nothing beneath this path survives the exclusion set", result)
+
+    def test_a_pyc_is_excluded_by_suffix_at_any_depth(self):
+        self.write("src/deep/compiled.pyc", "bytecode\n")
+        self.write("src/deep/real.py", "print(1)\n")
+
+        result = mcp_hello.repo_manifest("alpha", "src")
+
+        self.assertIn("src/deep/real.py", result)
+        self.assertNotIn("compiled.pyc", result)
+
+    def test_the_exclusion_set_is_stated_in_the_output(self):
+        result = mcp_hello.repo_manifest("alpha")
+
+        for name in sorted(mcp_hello.MANIFEST_EXCLUDED_DIRS):
+            self.assertIn(name, result)
+        for suffix in sorted(mcp_hello.MANIFEST_EXCLUDED_SUFFIXES):
+            self.assertIn(suffix, result)
+        self.assertIn(mcp_hello._MANIFEST_SHOW_ASYMMETRY, result)
+
+    def test_a_scoped_path_lists_paths_relative_to_the_repository(self):
+        self.write("src/pkg/main.py", "print(1)\n")
+        self.write("src/pkg/util.py", "pass\n")
+
+        result = mcp_hello.repo_manifest("alpha", "src")
+
+        self.assertIn("scope: src", result)
+        self.assertIn("src/pkg/main.py", result)
+        self.assertIn("src/pkg/util.py", result)
+        self.assertNotIn(str(self.root), result)
+
+    def test_the_repository_alone_names_directories_with_counts_rather_than_files(self):
+        self.write("src/main.py", "print(1)\n")
+        self.write("src/util.py", "pass\n")
+        self.write("README.md", "# alpha\n")
+
+        result = mcp_hello.repo_manifest("alpha")
+
+        self.assertIn("scope: top level", result)
+        self.assertIn("directories:", result)
+        self.assertIn("  src (2 files)", result)
+        self.assertIn("  README.md", result)
+        self.assertNotIn("src/main.py", result)
+        self.assertIn("the top level names directories with their file counts", result)
+
+    def test_an_excluded_directory_is_absent_from_the_top_level_listing(self):
+        self.write(".git/config", "[core]\n")
+        self.write("node_modules/pkg/index.js", "module.exports = {}\n")
+        self.write("src/main.py", "print(1)\n")
+
+        result = mcp_hello.repo_manifest("alpha")
+        directory_lines = [
+            line for line in result.splitlines() if line.startswith("  ") and "(" in line
+        ]
+
+        self.assertEqual(directory_lines, ["  src (1 files)"])
+
+    def test_an_escaping_path_is_refused_and_never_walked(self):
+        with mock.patch.object(Path, "rglob") as rglob, mock.patch.object(
+            Path, "iterdir"
+        ) as iterdir:
+            result = mcp_hello.repo_manifest("alpha", "../outside")
+
+        self.assertIn("..", result)
+        self.assertIn("repo_name: alpha", result)
+        rglob.assert_not_called()
+        iterdir.assert_not_called()
+
+    def test_an_absolute_path_is_refused_rather_than_joined(self):
+        with mock.patch.object(Path, "rglob") as rglob:
+            result = mcp_hello.repo_manifest("alpha", str(self.root))
+
+        self.assertIn("project-relative", result)
+        rglob.assert_not_called()
+
+    def test_a_path_that_is_a_file_is_refused_rather_than_listed(self):
+        self.write("README.md", "# alpha\n")
+
+        result = mcp_hello.repo_manifest("alpha", "README.md")
+
+        self.assertIn("path is a file", result)
+
+    def test_a_path_that_does_not_exist_is_refused_by_name(self):
+        result = mcp_hello.repo_manifest("alpha", "nope")
+
+        self.assertIn("does not exist", result)
+        self.assertIn("nope", result)
+
+    def test_a_non_string_path_is_refused_rather_than_ignored(self):
+        result = mcp_hello.repo_manifest("alpha", 7)
+
+        self.assertIn("path is optional", result)
+
+    def test_an_unknown_repository_is_refused_and_the_known_ones_listed(self):
+        result = mcp_hello.repo_manifest("no_such_repo")
+
+        self.assertIn("no_such_repo", result)
+        self.assertIn("alpha", result)
+
+    def test_no_bound_adapter_refuses_rather_than_falling_back(self):
+        mcp_hello.bind_disk_adapter(None)
+
+        self.assertIn("no disk adapter", mcp_hello.repo_manifest("alpha"))
+
+    def test_the_listing_is_capped_and_the_cap_is_stated(self):
+        """Zero-padded names, so the listing order is the numeric order.
+
+        Unpadded names sort lexicographically, which puts ``file_7`` and
+        ``file_70`` after ``file_69`` and makes the 60th listed entry ``file_63``.
+        The cap was then exercised correctly while the assertion about the first
+        omitted entry named one that is inside the cap.
+        """
+        for index in range(1, mcp_hello.MAX_LISTED_FILES + 11):
+            self.write(f"many/file_{index:03d}.txt")
+
+        result = mcp_hello.repo_manifest("alpha", "many")
+        listed = [
+            line.strip()
+            for line in result.splitlines()
+            if line.startswith("  many/file_")
+        ]
+
+        self.assertEqual(len(listed), mcp_hello.MAX_LISTED_FILES)
+        self.assertIn("  many/file_001.txt", result)
+        self.assertIn("  many/file_060.txt", result)
+        self.assertIn("… and 10 more", result)
+        self.assertNotIn("many/file_061.txt", result)
+        self.assertNotIn("many/file_070.txt", result)
+
+
+class TestRunTests(_TreeBound):
+    """``run_tests``: the command is operator configuration, never an argument."""
+
+    CONFIG = ".clanker/pud_config.yaml"
+
+    def write_config(self, raw: str = "", raw_bytes: bytes | None = None) -> None:
+        target = self.root / self.CONFIG
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if raw_bytes is not None:
+            target.write_bytes(raw_bytes)
+        else:
+            target.write_text(raw, encoding="utf-8")
+
+    def bind_parser(self, result: dict, error: str | None = None) -> None:
+        """Swap ``RuamelYamlParserAdapter`` on the real module.
+
+        The parser is reached only once a readable configuration file is on disk,
+        so binding a stub alone does not put it under test — see ``configure``.
+
+        ``result`` is what ``get_as_dict`` returns, or ``error`` is what it raises.
+        """
+
+        class _StubParser:
+            def get_as_dict(self, raw_text: str) -> dict:
+                if error is not None:
+                    raise RuntimeError(error)
+                return result
+
+        module = importlib.import_module("backend.adapters.yaml_parser")
+        patcher = mock.patch.object(module, "RuamelYamlParserAdapter", _StubParser)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def configure(self, data: dict) -> None:
+        """Put a readable config on disk, then bind a parser that returns ``data``.
+
+        Both halves are needed. ``_read_test_command`` reads the file before it
+        calls the parser, so a stub without a file on disk is never reached and
+        the call reports a missing configuration instead.
+
+        ``data`` must be a mapping carrying a ``system`` section: a stub returning
+        ``{}`` reads as "declares no 'system' section", which is a different
+        reading from a declared section that configures no command.
+        """
+        self.write_config("system:\n  repository: alpha\n")
+        self.bind_parser(data)
+
+    def command(self, body: str) -> str:
+        return f'"{sys.executable}" -c "{body}"'
+
+    def test_the_configured_command_runs_and_reports_its_exit_code_and_output(self):
+        self.configure({"system": {"test_command": self.command("print('out line')")}})
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("exit_code: 0", result)
+        self.assertIn("out line", result)
+        self.assertIn("<run_tests>", result)
+        self.assertIn("</run_tests>", result)
+        self.assertNotIn("not run:", result)
+
+    def test_a_nonzero_exit_code_is_reported_rather_than_refused(self):
+        self.configure({"system": {"test_command": self.command("import sys; sys.exit(3)")}})
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("exit_code: 3", result)
+        self.assertNotIn("could not be run", result)
+
+    def test_stderr_is_reported_beside_stdout(self):
+        self.configure(
+            {
+                "system": {
+                    "test_command": self.command(
+                        "import sys; print('out line'); "
+                        "sys.stderr.write('warn line\\n')"
+                    )
+                }
+            }
+        )
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("out line", result)
+        self.assertIn("warn line", result)
+
+    def test_a_command_producing_nothing_says_so(self):
+        self.configure({"system": {"test_command": self.command("pass")}})
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("exit_code: 0", result)
+        self.assertIn("the command produced nothing on stdout or stderr", result)
+
+    def test_the_timeout_is_reported_as_a_timeout_and_says_nothing_about_output(self):
+        self.configure(
+            {"system": {"test_command": self.command("import time; time.sleep(30)")}}
+        )
+
+        with mock.patch.object(mcp_hello, "TEST_TIMEOUT_SECONDS", 1):
+            result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("timed out after 1 seconds", result)
+        self.assertIn("command:", result)
+        self.assertNotIn("output:", result)
+        self.assertNotIn("exit_code:", result)
+        self.assertNotIn("could not be run", result)
+
+    def test_the_timeout_branch_precedes_the_generic_one(self):
+        """Reordering turns a timeout into a generic failure without any test moving.
+
+        ``TimeoutExpired`` is a ``SubprocessError``, and the generic ``except
+        Exception`` sits below it, so the order of the two arms is the only thing
+        that makes a timeout legible.
+        """
+        source = inspect.getsource(mcp_hello.run_tests)
+
+        self.assertTrue(issubclass(subprocess.TimeoutExpired, subprocess.SubprocessError))
+        self.assertLess(
+            source.index("except subprocess.TimeoutExpired"),
+            source.index("except Exception"),
+        )
+
+    def test_no_command_configured_is_a_reading_not_a_refusal(self):
+        self.configure({"system": {"repository": "alpha"}})
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIsInstance(result, str)
+        self.assertIn("not run:", result)
+        self.assertIn("configures no 'system.test_command'", result)
+        self.assertNotIn("could not be run", result)
+
+    def test_an_empty_mapping_reads_as_declaring_no_system_section(self):
+        """Why ``configure`` above must return a mapping and not ``{}``."""
+        self.write_config("system:\n  test_command: never read\n")
+        self.bind_parser({})
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("declares no 'system' section", result)
+        self.assertNotIn("configures no 'system.test_command'", result)
+
+    def test_a_system_section_that_is_not_a_mapping_is_a_reading(self):
+        self.configure({"system": "alpha"})
+
+        self.assertIn("declares no 'system' section", mcp_hello.run_tests("alpha"))
+
+    def test_a_missing_configuration_file_is_a_reading_naming_the_path(self):
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("no configuration file", result)
+        self.assertIn(self.CONFIG, result)
+
+    def test_a_non_utf8_configuration_states_a_reading_rather_than_raising(self):
+        self.write_config(raw_bytes=b"\xff\xfe\x00\x01system:\n")
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("is not valid UTF-8 text", result)
+        self.assertIn("not run:", result)
+
+    def test_an_unparsable_configuration_states_a_reading_rather_than_raising(self):
+        self.write_config("system:\n  test_command: [\n")
+        self.bind_parser({}, error="broken config")
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("exists but could not be parsed", result)
+        self.assertIn("broken config", result)
+        self.assertIn("not run:", result)
+
+    def test_no_absolute_path_is_echoed_into_the_output(self):
+        """The directory the command ran in is a host fact, not a model input."""
+        self.configure({"system": {"test_command": self.command("print('ok')")}})
+
+        result = mcp_hello.run_tests("alpha")
+
+        self.assertIn("exit_code: 0", result)
+        self.assertNotIn(str(self.root), result)
+        self.assertNotIn("cwd:", result)
+
+    def test_an_unknown_repository_is_refused_before_anything_is_read(self):
+        """Resolution refuses first, so the configuration is never opened."""
+        read = mock.patch.object(Path, "read_text", side_effect=AssertionError)
+        read.start()
+        self.addCleanup(read.stop)
+        self.configure({"system": {"test_command": self.command("print('ok')")}})
+
+        result = mcp_hello.run_tests("no_such_repo")
+
+        self.assertIn("no_such_repo", result)
+        self.assertIn("repo_name: no_such_repo", result)
+
+    def test_an_empty_repository_name_is_refused_by_name(self):
+        self.assertIn("repo_name", mcp_hello.run_tests(""))
+
+    def test_no_bound_adapter_refuses_rather_than_falling_back(self):
+        mcp_hello.bind_disk_adapter(None)
+
+        self.assertIn("no disk adapter", mcp_hello.run_tests("alpha"))
+
+    def test_the_run_reaches_the_model_through_the_client(self):
+        self.configure({"system": {"test_command": self.command("print('ok')")}})
+
+        client = MCPClient(mcp_hello.InProcessChannel(mcp_hello.build_dispatch()))
+        result = client.call(tool_registry.RUN_TESTS, {"repo_name": "alpha"})
+
+        self.assertTrue(result.ok)
+        self.assertIn("exit_code: 0", result.as_tool_content())
 
 
 class TestShowTool(unittest.TestCase):

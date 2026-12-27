@@ -114,20 +114,45 @@ class TestRegistry(unittest.TestCase):
             self.assertIn("function", entry)
             self.assertTrue(entry["function"]["name"])
 
-    def test_section_edit_is_the_declared_context_dependent_tool(self):
+    def test_the_document_family_is_the_declared_context_dependent_set(self):
+        """Which sections a document has, and where in it they sit, are defined by
+        the render's domain and prompt. ``doc_edit`` resolves through the same
+        render, so it can only run on a request that carries that config.
+        """
         self.assertEqual(
-            tool_registry.context_dependent_names(), [tool_registry.SECTION_EDIT]
+            sorted(tool_registry.context_dependent_names()),
+            sorted([tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT]),
         )
-        schema = tool_registry.lookup(tool_registry.SECTION_EDIT)
-        self.assertTrue(schema["requires_context"])
+        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+            with self.subTest(tool=name):
+                schema = tool_registry.lookup(name)
+                self.assertTrue(schema["requires_context"])
         for name in TREE_TOOLS:
-            if name == tool_registry.SECTION_EDIT:
+            if name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
                 continue
             self.assertFalse(tool_registry.requires_context(name))
 
-    def test_the_context_dependent_tool_is_the_only_thing_filtering_removes(self):
+    def test_doc_edit_takes_a_document_and_content_and_no_section(self):
+        """The declaration refuses unknown keys, which is what makes a
+        model-supplied ``section_header`` an argument the call is refused on
+        rather than one silently ignored.
+        """
+        parameters = tool_registry.lookup(tool_registry.DOC_EDIT)["parameters"]
+        self.assertEqual(sorted(parameters["properties"]), ["content", "doc_name"])
+        self.assertEqual(
+            {name: spec["type"] for name, spec in parameters["properties"].items()},
+            {"doc_name": "string", "content": "string"},
+        )
+        self.assertEqual(sorted(parameters["required"]), ["content", "doc_name"])
+        self.assertNotIn("section_header", parameters["properties"])
+        self.assertNotIn("repo_name", parameters["properties"])
+        self.assertNotIn("path", parameters["properties"])
+        self.assertFalse(parameters["additionalProperties"])
+
+    def test_the_context_dependent_tools_are_the_only_thing_filtering_removes(self):
         without = runnable_tool_names(None)
-        self.assertNotIn(tool_registry.SECTION_EDIT, without)
+        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+            self.assertNotIn(name, without)
         self.assertEqual(without, list(NO_CONTEXT_TOOLS))
 
         with_context = runnable_tool_names({"domain": {}, "prompt": {}})
@@ -171,11 +196,14 @@ class TestRegistry(unittest.TestCase):
             self.assertIn(tool_registry.REPO_LIST, names)
             self.assertFalse(mcp_hello.python_mcp_available())
 
-    @unittest.skipUnless(
-        mcp_hello.python_mcp_available(),
-        "python-mcp is not importable in this environment",
-    )
     def test_the_probe_and_the_constructor_target_the_same_module(self):
+        """The predicate under test is the subject here, so no library gate applies.
+
+        Every branch is driven through ``sys.modules``, so this touches no
+        installed package. Gating it on ``python_mcp_available()`` removes the
+        only evidence of a break in the probe itself, and reports as skipped on a
+        bare checkout.
+        """
         leaf = SimpleNamespace(MCPServer=object)
         server_pkg = SimpleNamespace(mcpserver=leaf)
         with mock.patch.dict(
@@ -213,6 +241,7 @@ class TestDeclarationAgreement(unittest.TestCase):
     IMPLEMENTATIONS = {
         tool_registry.SHOW: mcp_hello.show,
         tool_registry.SECTION_EDIT: mcp_hello.section_edit,
+        tool_registry.DOC_EDIT: mcp_hello.doc_edit,
         tool_registry.REPO_LIST: mcp_hello.get_repos,
         tool_registry.REPO_MANIFEST: mcp_hello.repo_manifest,
         tool_registry.RUN_TESTS: mcp_hello.run_tests,
@@ -305,7 +334,8 @@ class TestToolSetAgreement(unittest.TestCase):
 
     def test_a_context_dependent_tool_is_still_registered_process_wide(self):
         mcp_hello.bind_disk_adapter(_FakeAdapter())
-        self.assertIn(tool_registry.SECTION_EDIT, [name for name, _fn in mcp_hello.active_tools()])
+        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+            self.assertIn(name, [name for name, _fn in mcp_hello.active_tools()])
         self.assertEqual(
             sorted(_registered_tool_names()),
             sorted(tool_registry.TOOL_SCHEMAS),

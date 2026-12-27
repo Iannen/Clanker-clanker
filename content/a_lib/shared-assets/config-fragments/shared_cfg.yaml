@@ -32,7 +32,7 @@ prompts:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
               {name: backlog.backlog, from_line: 'III. Slated for implementation', up_to: 'IIII. Implemented', section: III. Slated for implementation},
-              {name: backlog.backlog, from_line: 'IIII. Implemented', section: IIII. Implemented},
+              {name: backlog.backlog, from_line: 'IIII. Implemented', up_to: 'V. Stash', section: IIII. Implemented},
               section_edit.output-template]}
         - { anchor: session instructions, type: multi-document-retrieval, files: [run_tests.output-template, review-mode.mode_instruction] }
   document:
@@ -40,7 +40,7 @@ prompts:
       resolvers:
         - { anchor: project documentation, type: multi-document-retrieval, files: [
               {name: project-history.history, tail_lines: 16, section: 'history tail'},
-              {name: backlog.backlog, from_line: 'IIII. Implemented', section: IIII. Implemented},
+              {name: backlog.backlog, from_line: 'IIII. Implemented', up_to: 'V. Stash', section: IIII. Implemented},
               history-output-instructions.output_instruction]}
         - {anchor: session instructions, type: multi-document-retrieval, files: [doc-management-mode.mode_instruction]}
 

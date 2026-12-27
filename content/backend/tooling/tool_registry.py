@@ -23,6 +23,7 @@ from typing import Any
 
 SHOW = "show"
 SECTION_EDIT = "section_edit"
+DOC_EDIT = "doc_edit"
 
 # Repository discovery and read-side git. None of these declares
 # ``requires_context``: the repository is a model-supplied argument, and the two
@@ -125,8 +126,41 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "required": ["doc_name", "section_header", "content"],
             "additionalProperties": False,
         },
-        # The first declaration to set it: which sections a document has, and
-        # where in it they sit, are defined by the render's domain and prompt.
+        "requires_context": True,
+    },
+    DOC_EDIT: {
+        "name": DOC_EDIT,
+        "description": (
+            "Replaces one rendered document in full. `doc_name` must be a "
+            "document the render declared; any other value is refused. The "
+            "document is resolved from the render, so no path or repository "
+            "argument is taken. The whole document is replaced: `content` is "
+            "the complete new file, not a body and not an addition. Every "
+            "section marker line the document needs must be present in "
+            "`content`, because nothing is preserved and nothing is merged — "
+            "the previous document is discarded. Use section_edit to change "
+            "part of a document and keep the rest. Nothing is written unless "
+            "the document resolves."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "doc_name": {
+                    "type": "string",
+                    "description": (
+                        "The document to replace, as the render declared it."
+                    ),
+                },
+                "content": {
+                    "type": "string",
+                    "description": (
+                        "The complete new document, section markers included."
+                    ),
+                },
+            },
+            "required": ["doc_name", "content"],
+            "additionalProperties": False,
+        },
         "requires_context": True,
     },
     REPO_LIST: {
