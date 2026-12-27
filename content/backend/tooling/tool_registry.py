@@ -24,10 +24,14 @@ from typing import Any
 SHOW = "show"
 SECTION_EDIT = "section_edit"
 
-# Repository discovery and read-side git. Six tools, all of them needing a tree
-# rather than render config: the repository is a model-supplied argument, so
-# none of these declares ``requires_context``.
+# Repository discovery and read-side git. None of these declares
+# ``requires_context``: the repository is a model-supplied argument, and the two
+# discovery tools read the tree rather than render config. A context-bound tool
+# refuses over streamable-http, and discovery being unusable there would be the
+# worse outcome.
 REPO_LIST = "get_repos"
+REPO_MANIFEST = "repo_manifest"
+RUN_TESTS = "run_tests"
 GIT_STATUS = "git_status"
 GIT_DIFF = "git_diff"
 GIT_BRANCHES = "git_branches"
@@ -130,14 +134,82 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "description": (
             "Lists the repositories the render names — one entry each, with "
             "whether the path is a git repository and the current branch "
-            "where it is readable. A directory that is not a git repository "
-            "is reported as such rather than refused. Takes no arguments. This "
-            "is the way to ground a `repo_name` before passing one to the git "
+            "where it is readable, plus the working state git can report for "
+            "it. A directory that is not a git repository is reported as such "
+            "rather than refused. Takes no arguments. This is the way to "
+            "ground a `repo_name` before passing one to the other repository "
             "tools."
         ),
         "parameters": {
             "type": "object",
             "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    REPO_MANIFEST: {
+        "name": REPO_MANIFEST,
+        "description": (
+            "Lists the file paths of one repository, so a path can be grounded "
+            "before it is passed to `show`. `repo_name` is required and must be "
+            "one of the projects the render names. `path` is optional and "
+            "scopes the listing: omit it for the top level, which names "
+            "directories with the number of files each holds rather than "
+            "files, because a flat listing of a deep tree gives nothing to "
+            "navigate by; supply it for the paths beneath that directory. "
+            "Paths are relative to the repository directory, which is exactly "
+            "what `show` takes. A fixed set of paths is excluded and the "
+            "exclusion is stated in the output, so a filtered path is "
+            "distinguishable from an absent one — and it is still readable by "
+            "naming it, because `show` applies no exclusion of its own. Line "
+            "counts are not computed: that costs a read per file."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository to list. Must be one of the projects "
+                        "the render named."
+                    ),
+                },
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Optional repository-relative directory to scope the "
+                        "listing to. Omit it for the top level. Must not be "
+                        "absolute and must not contain '..'."
+                    ),
+                },
+            },
+            "required": ["repo_name"],
+            "additionalProperties": False,
+        },
+    },
+    RUN_TESTS: {
+        "name": RUN_TESTS,
+        "description": (
+            "Runs the repository's configured test command and reports its "
+            "output. `repo_name` is required and must be one of the projects "
+            "the render names, and it is the only argument: the command is "
+            "operator configuration, not a model argument, and a "
+            "model-supplied command would be an arbitrary-execution surface. "
+            "There is no command to pass and none will be accepted. The run is "
+            "bounded by a timeout, which is reported as such when it expires. "
+            "A repository with no command configured is a stated reading "
+            "rather than a refusal."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository whose configured test command is run."
+                    ),
+                },
+            },
+            "required": ["repo_name"],
             "additionalProperties": False,
         },
     },
@@ -278,8 +350,8 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     GIT_CAN_REBASE: {
         "name": GIT_CAN_REBASE,
         "description": (
-            "Predicts whether `child` would rebase onto `parent`. Both refs "
-            "are required and are the two being compared. The prediction is "
+            "Predicts whether `child` would rebase onto `parent`. Both refs are "
+            "required and are the two being compared. The prediction is "
             "declined rather than approximated, and says so in `hint` on every "
             "call: a merge can be clean while its rebase conflicts and vice "
             "versa, so a merge-derived answer would mislead. No rebase is "

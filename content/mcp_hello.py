@@ -1,18 +1,24 @@
 """The clanker MCP server.
 
-Eight tools, declared once in ``tool_registry.TOOL_SCHEMAS`` and served through
-one list here. ``show`` reads one project-relative file and ``section_edit``
-replaces the body of one section of one rendered document. ``get_repos`` lists
-the repositories the render names. The remaining five — ``git_status``,
-``git_diff``, ``git_branches``, ``git_can_merge`` and ``git_can_rebase`` — read
-git state from one named repository.
+Ten tools, declared once in ``tool_registry.TOOL_SCHEMAS`` and served through
+one list here. ``show`` reads one project-relative file, ``section_edit``
+replaces the body of one section of one rendered document, and ``get_repos``
+lists the repositories the render names. ``repo_manifest`` lists one
+repository's paths so a path can be grounded before ``show`` reads it, and
+``run_tests`` runs the operator's configured test command. The remaining five —
+``git_status``, ``git_diff``, ``git_branches``, ``git_can_merge`` and
+``git_can_rebase`` — read git state from one named repository.
 
 The git tools are read side only. They compare refs, list branches and predict
 what a merge or rebase would do; no merge, no rebase, no branch and no commit is
 created, moved or deleted. That boundary is the reason ``git_ops.GitCliReader``
 is the only git surface imported here, and the write contract stays ABC-only.
+``run_tests`` is the one tool that runs something, and it is the exception that
+proves the rule: the command comes from operator configuration and never from a
+model argument, which is why its declaration takes a repository and nothing
+else.
 
-Every one of the eight needs somewhere to read from, so the module gains a bound
+Every one of the ten needs somewhere to read from, so the module gains a bound
 disk adapter. It is bound by ``build_server`` / ``build_dispatch`` /
 ``build_channel_handle`` when the caller passes one — ``clank-server.py`` hands
 in the adapter it built in ``main()``. With nothing bound there is no tree, so
@@ -23,11 +29,12 @@ sent unmodified. A call reaching the channel with no adapter bound is still
 answered by the refusal inside the tool, which is what happens over the
 streamable-http endpoint if the process was started without a tree.
 
-The five git readers return a plain string, and refusals from them do too. A
-formatted string passes through ``MCPClient.as_tool_content`` untouched; a dict
-would arrive as JSON, and a refusal rendered as JSON is harder to read than the
-same words as prose. ``show`` and ``section_edit`` keep their dict payloads —
-they predate this change, and the model reads either shape from them.
+The git readers, ``repo_manifest`` and ``run_tests`` return a plain string, and
+refusals from them do too. A formatted string passes through
+``MCPClient.as_tool_content`` untouched; a dict would arrive as JSON, and a
+refusal rendered as JSON is harder to read than the same words as prose.
+``show`` and ``section_edit`` keep their dict payloads — they predate this
+change, and the model reads either shape from them.
 
 ``section_edit`` differs from ``show`` in what it is given. A path is something
 the model can supply, so ``show`` takes it as an argument; which sections a
@@ -35,13 +42,15 @@ document has, and where they sit, is a fact about the render, so
 ``section_edit`` takes no repository or path argument and resolves the document
 from the request context the channel publishes. A call that arrives with no
 context bound — the streamable-http endpoint carries none — is refused with a
-stated reason rather than guessed at.
+stated reason rather than guessed at. Neither ``repo_manifest`` nor
+``run_tests`` sets ``requires_context``: both read the tree, and discovery
+being unusable over streamable-http would be the worse outcome.
 
 The repository argument is model-supplied everywhere a repository is needed, and
 grounded the same way everywhere: ``get_repos`` reads it from the adapter, and
-the git tools resolve it through the adapter's own membership guard, so the
-accepted set cannot drift from the projects the render names. A refusal names
-the repository that was asked for and lists the ones that exist.
+the rest resolve it through the adapter's own membership guard, so the accepted
+set cannot drift from the projects the render names. A refusal names the
+repository that was asked for and lists the ones that exist.
 
 The formatting here is deliberately duplicated rather than shared with
 ``render_service.py``. The two routes format independently — one renders a
@@ -53,10 +62,10 @@ beside a non-empty hint means conflicts were never simulated and must never be
 phrased as clean, and ``can_rebase`` declines on every call and must surface its
 hint.
 
-Output is capped where a reading can be arbitrarily long: 60 listed paths and
-400 patch lines, with truncation stated in the output rather than applied
-silently. An uncapped ``git_diff`` patch is a context blow-up, not a useful
-answer.
+Output is capped where a reading can be arbitrarily long: 60 listed paths, 400
+patch lines and 400 lines of test output, with truncation stated in the output
+rather than applied silently. An uncapped ``git_diff`` patch or an uncapped test
+run is a context blow-up, not a useful answer.
 
 Three surfaces, all built from the same tool list:
 
@@ -89,7 +98,7 @@ schema from the function signature. ``TOOL_SCHEMAS`` is hand-written. Nothing
 here reconciles them; the tests assert the two agree.
 
 ``SERVER_NAME`` and this module's own name are misnomers for a server carrying
-eight tools rather than a hello-world probe. Cosmetic, and deliberately left
+ten tools rather than a hello-world probe. Cosmetic, and deliberately left
 alone: renaming either touches every importer, and nothing here depends on the
 names being accurate.
 """
@@ -97,6 +106,7 @@ names being accurate.
 from __future__ import annotations
 
 import argparse
+import subprocess
 import threading
 import time
 from pathlib import Path, PurePosixPath
@@ -113,6 +123,8 @@ from backend.tooling.tool_registry import (
     GIT_DIFF,
     GIT_STATUS,
     REPO_LIST,
+    REPO_MANIFEST,
+    RUN_TESTS,
     SECTION_EDIT,
     SHOW,
 )
@@ -136,23 +148,46 @@ _STOP_GRACE_SECONDS = 5.0
 MAX_LISTED_FILES = 60
 MAX_PATCH_LINES = 400
 
+# The run_tests bound. Restated rather than imported from
+# ``executor_service.TEST_TIMEOUT_SECONDS``: that module imports the content
+# shaper and the parser, and pulling it in for one integer would make the MCP
+# route depend on the tag route's whole import graph.
+TEST_TIMEOUT_SECONDS = 10
+
+# What ``repo_manifest`` never lists, as directories by name and as file
+# suffixes. Fixed rather than supplied by the render: a render-supplied set
+# would make the tool need request context, and discovery has to be usable on
+# the streamable-http route, which binds none. Stated in the output rather than
+# merely applied, so a filtered path is distinguishable from an absent one.
+MANIFEST_EXCLUDED_DIRS = frozenset(
+    {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+)
+MANIFEST_EXCLUDED_SUFFIXES = frozenset({".pyc"})
+
 # The url of a handle that carries a channel and no transport. None is the
 # single signal that no endpoint exists: there is no "endpoint unknown" state
 # to distinguish it from, so callers test ``has_endpoint`` rather than guessing.
 NO_ENDPOINT = None
-
-# The disk adapter the tools read and write through. Bound by the caller before
-# the channel is built, because a call arrives long after construction and
-# carries no adapter of its own. Module state rather than a per-call argument
-# because the channel surface is ``call_tool(name, arguments)`` and the tool's
-# signature is what the model sees.
-_DISK_ADAPTER: "DiskPort | None" = None
 
 # Stated when no request context is bound. Words the model can act on: it is
 # told what is missing and therefore what it cannot be resolved against.
 _NO_CONTEXT = (
     "no render context is bound to this call, so doc_name cannot be "
     "resolved to a document"
+)
+
+# Stated in every ``repo_manifest`` output, because the two tools disagree about
+# exclusions and the model would otherwise read a filtered path as an absent
+# one. ``show`` has no exclusion set and no catalogue check: it refuses only an
+# absolute path and a '..' component, so any path this tool filtered is still
+# readable if named. That is stated rather than enforced — ``show`` refusing
+# ``.git/config`` would surprise more than it protects, since the path is
+# guessable, and ``show`` already reports non-UTF-8 as not valid UTF-8 text, so
+# a model discovering a binary is informed rather than silently served.
+_MANIFEST_SHOW_ASYMMETRY = (
+    "note: the exclusion set above governs this listing only. `show` applies no "
+    "exclusion of its own, so a path filtered out here can still be read by "
+    "naming it"
 )
 
 
@@ -231,10 +266,10 @@ def _git_failure(ex: GitOpsError, repo_name: Any) -> str:
 def _resolve_repo_root(repo_name: Any) -> tuple[Path | None, str | None]:
     """``repo_name`` to a repository path, or the refusal that says why not.
 
-    One helper so the five git readers cannot drift in what they accept. The
-    repository check reuses ``get_project_directories``' membership guard, the
-    same one ``get_project_root`` applies, so the accepted set is exactly the
-    set ``get_repos`` lists.
+    One helper so the readers cannot drift in what they accept. The repository
+    check reuses ``get_project_directories``' membership guard, the same one
+    ``get_project_root`` applies, so the accepted set is exactly the set
+    ``get_repos`` lists.
     """
     adapter = _DISK_ADAPTER
     if adapter is None:
@@ -294,8 +329,8 @@ def _require_ref(name: str, value: Any, repo_name: Any) -> str | None:
     return None
 
 
-def _list_or_none(items: tuple[str, ...], cap: int = MAX_LISTED_FILES) -> list[str]:
-    """Render a path tuple, saying so when it was capped."""
+def _list_or_none(items: tuple[str, ...] | list[str], cap: int = MAX_LISTED_FILES) -> list[str]:
+    """Render a path list, saying so when it was capped."""
     listed = list(items[:cap])
     if len(items) > cap:
         listed.append(f"… and {len(items) - cap} more")
@@ -312,6 +347,29 @@ def _format_repos(entries: list[str]) -> str:
     lines.extend(entries if entries else ["  (none) — the projects root holds no directories"])
     lines.append("</get_repos>")
     return "\n".join(lines)
+
+
+def _format_repo_entry(name: str, status) -> str:
+    """One repository's line in ``get_repos``, carrying more than the branch.
+
+    ``status()`` already ran per repository to answer the branch question, so
+    the working state costs nothing further and saves a ``git_status`` call the
+    model would otherwise make for every repository it wanted to reason about.
+    ``dev_ahead`` / ``dev_behind`` are only reported when both branches exist:
+    the counts are computed between them, and a zero either way would read as a
+    measured comparison when none was made.
+    """
+    branch = status.current_branch if status.current_branch else "(detached head)"
+    parts = [f"branch: {branch}", f"dirty: {'yes' if status.is_dirty else 'no'}"]
+    if status.has_main and status.has_dev:
+        parts.append(f"dev_ahead: {status.dev_ahead}")
+        parts.append(f"dev_behind: {status.dev_behind}")
+    parts.append(
+        f"in_progress_op: {status.in_progress_op}"
+        if status.in_progress_op
+        else "in_progress_op: none"
+    )
+    return f"  {name}: git repository, " + ", ".join(parts)
 
 
 def _format_status(status) -> str:
@@ -440,6 +498,38 @@ def _containment_refusal(path: str) -> str | None:
     return None
 
 
+def _manifest_is_excluded(path: Path) -> bool:
+    return path.name in MANIFEST_EXCLUDED_DIRS or path.suffix in MANIFEST_EXCLUDED_SUFFIXES
+
+
+def _walk_manifest(base: Path, scope: Path) -> list[Path]:
+    """Every file beneath ``scope`` that survives the fixed exclusion set.
+
+    Walked here rather than through ``DiskPort.get_dir_manifest``. The adapter's
+    method ``rglob``s the whole tree and prunes nothing, so a manifest built on
+    it would traverse every file under ``.git`` and ``node_modules`` and filter
+    them afterwards — a full walk of the very tree this tool exists to make
+    navigable. Pruning during the walk also makes the per-directory file counts
+    counts of survivors rather than of everything, which is what the top-level
+    listing has to show.
+
+    Returns paths relative to ``base``, so they are in the same form ``show``
+    takes. A directory that cannot be read is skipped rather than fatal: one
+    unreadable subtree must not hide the rest of the repository.
+    """
+    found: list[Path] = []
+    try:
+        for candidate in sorted(scope.rglob("*")):
+            rel = candidate.relative_to(base)
+            if _manifest_is_excluded(rel):
+                continue
+            if candidate.is_file():
+                found.append(rel)
+    except OSError:
+        pass
+    return found
+
+
 def show(repo_name: str, path: str) -> dict[str, Any]:
     """Read one file from one project.
 
@@ -518,6 +608,255 @@ def show(repo_name: str, path: str) -> dict[str, Any]:
         )
 
     return {"status": "ok", "repo_name": repo_name, "path": path, "content": content}
+
+
+def repo_manifest(repo_name: str, path: str | None = None) -> str:
+    """One repository's paths, so a path can be grounded before ``show``.
+
+    ``repo_name`` alone lists the top level as directories with the number of
+    files each holds, not as files. ``MAX_LISTED_FILES`` is 60, so a flat
+    listing of a deep tree would spend the whole cap before reaching anything
+    the caller could navigate by; the directories are what make the next call
+    worth making. ``path`` scopes a recursive listing to that directory.
+
+    The containment guard runs on the supplied string before any join, because
+    the path is appended to the repository root. ``repo_name`` resolves through
+    ``_resolve_repo_root``, so the accepted set is exactly the set
+    ``get_repos`` lists.
+
+    Line counts are not computed. They cost a read per file, which is what
+    ``render_service`` does to build the render and what would make this tool
+    the slowest thing in the channel.
+    """
+    root, failure = _resolve_repo_root(repo_name)
+    if failure is not None:
+        return failure
+
+    name = repo_name.strip()
+
+    if path is not None and not isinstance(path, str):
+        return _refusal("path is optional and must be a string or omitted", name)
+
+    scoped = path.strip() if isinstance(path, str) else ""
+    if scoped:
+        refusal = _containment_refusal(scoped)
+        if refusal is not None:
+            return _refusal(refusal, name)
+
+    # The join. Reached only after the guard above, so a '..' component or an
+    # absolute path never reaches the filesystem.
+    scope = root / scoped if scoped else None
+
+    if scope is not None:
+        if scope.is_file():
+            return _refusal(
+                f"path is a file, not a directory to list: {scoped}", name
+            )
+        if not scope.exists():
+            return _refusal(f"path does not exist in '{name}': {scoped}", name)
+
+    excluded = ", ".join(
+        sorted(MANIFEST_EXCLUDED_DIRS | MANIFEST_EXCLUDED_SUFFIXES)
+    )
+
+    lines = ["<repo_manifest>"]
+    lines.append(f"repository: {name}")
+    lines.append(f"scope: {scoped}" if scoped else "scope: top level")
+    lines.append(f"excluded: {excluded}")
+
+    if scope is None:
+        try:
+            children = sorted(root.iterdir())
+        except OSError as ex:
+            return _refusal(
+                f"the directory of repository '{name}' could not be listed: "
+                f"{type(ex).__name__}: {ex}",
+                name,
+            )
+
+        directories: list[str] = []
+        top_files: list[str] = []
+        for entry in children:
+            if _manifest_is_excluded(entry):
+                continue
+            if entry.is_dir():
+                directories.append(f"  {entry.name} ({len(_walk_manifest(root, entry))} files)")
+            elif entry.is_file():
+                top_files.append(entry.name)
+
+        lines.append("directories:")
+        lines.extend(directories if directories else ["  (none)"])
+        if top_files:
+            lines.append("files:")
+            lines.extend(
+                f"  {listed}" for listed in _list_or_none(tuple(top_files))
+            )
+        else:
+            lines.append("files: (none)")
+        lines.append(
+            "note: the top level names directories with their file counts "
+            "rather than files; pass path to list recursively"
+        )
+    else:
+        relative = _walk_manifest(root, scope)
+        if relative:
+            lines.append("files:")
+            lines.extend(
+                f"  {listed}"
+                for listed in _list_or_none(
+                    tuple(str(item) for item in relative)
+                )
+            )
+        else:
+            lines.append(
+                "files: (none) — nothing beneath this path survives the "
+                "exclusion set"
+            )
+
+    lines.append(_MANIFEST_SHOW_ASYMMETRY)
+    lines.append("</repo_manifest>")
+    return "\n".join(lines)
+
+
+def _read_test_command(root: Path) -> tuple[str, str | None]:
+    """The configured test command, or a stated reading saying there is none.
+
+    Every way this ends without a command is a reading rather than a refusal: a
+    repository that has not configured one has answered the question, and saying
+    so is more useful than refusing the call. That includes a config that exists
+    but cannot be read — malformed, or not text at all — which names the reason
+    and runs nothing. The config is operator-authored, and an uncaught raise
+    here would reach ``MCPClient`` as a transport failure where every other
+    outcome of this call is a stated reading.
+
+    The parser is imported here rather than at module scope. ``mcp_hello`` is
+    bound to the disk adapter alone, and ``RuamelYamlParserAdapter`` is the
+    existing implementation of ``ConfigParserPort``; importing it lazily reads
+    the config without making the whole channel's import graph depend on
+    ``ruamel.yaml``, and without widening the channel's wiring to a collaborator
+    its callers would have to be taught to pass.
+    """
+    try:
+        from backend.core import entities as e
+
+        # ``configuration_file`` is project-relative with no base token, so this
+        # is a plain append onto the resolved repository root — the same
+        # construction the executor's own config read makes.
+        relative = str(e.PudAssets.Configs.configuration_file.value)
+        config_path = root / relative
+    except Exception as ex:
+        return "", f"the configuration path could not be resolved: {type(ex).__name__}: {ex}"
+
+    try:
+        raw = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "", (
+            f"no configuration file at {relative}, so no test command is "
+            "configured for this repository"
+        )
+    except UnicodeDecodeError:
+        # Not an OSError and not a parse failure either: the file exists and is
+        # not text. ``show`` reports the same condition the same way.
+        return "", f"{relative} is not valid UTF-8 text, so no test command can be read from it"
+    except OSError as ex:
+        return "", f"{relative} could not be read: {type(ex).__name__}: {ex}"
+
+    try:
+        from backend.adapters.yaml_parser import RuamelYamlParserAdapter
+
+        data = RuamelYamlParserAdapter().get_as_dict(raw)
+    except Exception as ex:
+        return "", f"{relative} exists but could not be parsed: {ex}"
+
+    section = data.get("system")
+    if not isinstance(section, dict):
+        return "", f"{relative} declares no 'system' section, so no test command is configured"
+
+    command = section.get("test_command")
+    if not isinstance(command, str) or not command.strip():
+        return "", f"{relative} configures no 'system.test_command'"
+
+    return command.strip(), None
+
+
+def run_tests(repo_name: str) -> str:
+    """Run the repository's configured test command and report the output.
+
+    Takes a repository and nothing else. The command is operator configuration,
+    not a model argument: a model-supplied command would be an
+    arbitrary-execution surface, and ``shell=True`` is only defensible because
+    the string comes from the repository's own config. A later change that made
+    the command an argument would invert that.
+
+    Nothing is written to disk. The bound is stated in the output when it
+    expires, and the expired case says nothing about partial output: POSIX
+    ``subprocess.run`` discards captured output on timeout, so there is none to
+    report.
+    """
+    root, failure = _resolve_repo_root(repo_name)
+    if failure is not None:
+        return failure
+
+    name = repo_name.strip()
+    command, reading = _read_test_command(root)
+    if reading is not None:
+        return "\n".join(
+            [
+                "<run_tests>",
+                f"repository: {name}",
+                f"not run: {reading}",
+                "</run_tests>",
+            ]
+        )
+
+    try:
+        process = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True,
+            cwd=str(root),
+            timeout=TEST_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        # Before the generic handler: TimeoutExpired subclasses
+        # SubprocessError, and therefore Exception.
+        return "\n".join(
+            [
+                "<run_tests>",
+                f"repository: {name}",
+                f"command: {command}",
+                f"the test command timed out after {TEST_TIMEOUT_SECONDS} seconds",
+                "</run_tests>",
+            ]
+        )
+    except Exception as ex:
+        return _refusal(
+            f"the test command could not be run: {type(ex).__name__}: {ex}", name
+        )
+
+    output = process.stdout or ""
+    if process.stderr:
+        output += ("\n" if output else "") + process.stderr
+
+    lines = ["<run_tests>"]
+    lines.append(f"repository: {name}")
+    lines.append(f"command: {command}")
+    lines.append(f"exit_code: {process.returncode}")
+    lines.append(f"cwd: {root}")
+    if output.strip():
+        body = output.splitlines()
+        lines.append("output:")
+        lines.extend(body[:MAX_PATCH_LINES])
+        if len(body) > MAX_PATCH_LINES:
+            lines.append(
+                f"… output truncated: {len(body) - MAX_PATCH_LINES} of "
+                f"{len(body)} lines omitted"
+            )
+    else:
+        lines.append("output: (the command produced nothing on stdout or stderr)")
+    lines.append("</run_tests>")
+    return "\n".join(lines)
 
 
 def section_edit(doc_name: str, section_header: str, content: str) -> dict[str, Any]:
@@ -620,14 +959,15 @@ def section_edit(doc_name: str, section_header: str, content: str) -> dict[str, 
 def get_repos() -> str:
     """Every project the render names, with its git identity where readable.
 
-    This is the grounding route for ``repo_name``: the five git readers refuse
-    anything this does not list.
+    This is the grounding route for ``repo_name``: every repository tool refuses
+    anything this does not list. ``repo_manifest`` is the next step from a name
+    to a path.
 
     A directory that cannot be read as a git repository is reported as such,
     with the reason. That is a reading, not a refusal — refusing it would hide
-    the one thing the caller needs to know before passing the name to a git
-    tool. One unusable repository does not fail the whole list, so the others
-    are still reported.
+    the one thing the caller needs to know before passing the name to a
+    repository tool. One unusable repository does not fail the whole list, so
+    the others are still reported.
     """
     adapter = _DISK_ADAPTER
     if adapter is None:
@@ -665,8 +1005,7 @@ def get_repos() -> str:
             )
             continue
 
-        branch = status.current_branch if status.current_branch else "(detached head)"
-        entries.append(f"  {name}: git repository, branch: {branch}")
+        entries.append(_format_repo_entry(name, status))
 
     return _format_repos(entries)
 
@@ -819,6 +1158,8 @@ TOOLS: list[tuple[str, Callable[..., Any]]] = [
     (SHOW, show),
     (SECTION_EDIT, section_edit),
     (REPO_LIST, get_repos),
+    (REPO_MANIFEST, repo_manifest),
+    (RUN_TESTS, run_tests),
     (GIT_STATUS, git_status),
     (GIT_DIFF, git_diff),
     (GIT_BRANCHES, git_branches),
@@ -830,12 +1171,13 @@ TOOLS: list[tuple[str, Callable[..., Any]]] = [
 def _adapter_dependent_names() -> frozenset[str]:
     """The declared tools that need somewhere to read from.
 
-    Every tool declared today needs a tree: ``get_repos`` and the five git
-    readers resolve ``repo_name`` through the adapter, ``show`` reads through
-    it, and ``section_edit`` resolves against documents in the same tree. The
-    set is derived from ``TOOLS`` rather than restated as a literal, so a tool
-    added later that could run without an adapter is served rather than dropped
-    by accident.
+    Every tool declared today needs a tree: ``get_repos`` and ``repo_manifest``
+    resolve ``repo_name`` through the adapter, ``show`` reads through it,
+    ``run_tests`` resolves a project root to run in, ``section_edit`` resolves
+    against documents in the same tree, and the five git readers read from one.
+    The set is derived from ``TOOLS`` rather than restated as a literal, so a
+    tool added later that could run without an adapter is served rather than
+    dropped by accident.
 
     Derived at call time and not at module scope: ``TOOLS`` is defined below
     this function, so a module-level comprehension over it would raise

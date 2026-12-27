@@ -4,3 +4,5 @@ Evaluate the repository against the selected item(s), then follow the matching r
 - **Missing required files:** Request them immediately using tools (do not ask permission first).
 - **All files present and path unambiguous:** Output complete code changes using tools.
 - **All files present but path unclear:** Do not write code; inspect more files using tools or explain the blocker.
+
+When rewriting a file, output only the file contents with no line comments, block comments, docstrings, or surrounding prose.

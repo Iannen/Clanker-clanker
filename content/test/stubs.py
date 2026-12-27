@@ -1,33 +1,37 @@
-"""Shared test doubles for the unittest packages under content/test.
-
-Imported as a top-level name — ``from stubs import StubDiskPort`` — not a
-package-qualified one. The configured command is
-``unittest discover -s content/test -t content/test`` with PYTHONPATH=content,
-which makes content/test the top-level directory: test modules in subpackages
-resolve siblings by bare name, and a qualified form risks colliding with the
-stdlib ``test`` package.
-
-This module carries no TestCase, so discovery importing it standalone is
-harmless.
-"""
-
 from backend.core import engine_deps as d
+from backend.core.engine_deps import DiffReport, PreflightReport, RepoStatus
+from backend.tooling import tool_registry
+
+
+SIMPLE_TOOL = tool_registry.REPO_LIST
+
+TREE_TOOLS = (
+    tool_registry.SHOW,
+    tool_registry.SECTION_EDIT,
+    tool_registry.REPO_LIST,
+    tool_registry.REPO_MANIFEST,
+    tool_registry.RUN_TESTS,
+    tool_registry.GIT_STATUS,
+    tool_registry.GIT_DIFF,
+    tool_registry.GIT_BRANCHES,
+    tool_registry.GIT_CAN_MERGE,
+    tool_registry.GIT_CAN_REBASE,
+)
+
+NO_CONTEXT_TOOLS = (
+    tool_registry.SHOW,
+    tool_registry.REPO_LIST,
+    tool_registry.REPO_MANIFEST,
+    tool_registry.RUN_TESTS,
+    tool_registry.GIT_STATUS,
+    tool_registry.GIT_DIFF,
+    tool_registry.GIT_BRANCHES,
+    tool_registry.GIT_CAN_MERGE,
+    tool_registry.GIT_CAN_REBASE,
+)
 
 
 class StubDiskPort(d.DiskPort):
-    """In-memory DiskPort: a contents dict, a write log, and nothing else.
-
-    Single fixture covering the superset of what the three per-package copies
-    did — ``_contents`` lookup with a NoSuchFile raise, ``_writes`` tracking,
-    and mutating write/delete. Packages that do not need ``_writes`` ignore it.
-
-    Conforms to the DiskPort surface as it stands; no abstract methods are
-    added to the port here. ``get_dir_manifest`` keeps the permissive
-    ``rel_roots: list[str] | None = None`` default all three copies carried:
-    it is strictly more permissive than the port, so it cannot break a caller
-    written against the port signature.
-    """
-
     def __init__(self, contents: dict[str, str] | None = None):
         self._contents: dict[str, str] = dict(contents or {})
         self._writes: list[tuple[str, str]] = []
@@ -64,3 +68,75 @@ class StubDiskPort(d.DiskPort):
 
     def get_project_root(self, repo_name: str) -> str:
         return "/repos/repo"
+
+
+class _StubChannel:
+    def __init__(self, payload=None):
+        self.calls: list[tuple[str, dict]] = []
+        self._payload = payload if payload is not None else "a reading"
+
+    def call_tool(self, name: str, arguments: dict | None = None):
+        self.calls.append((name, arguments or {}))
+        return self._payload
+
+
+class _StubHandle:
+    def __init__(self, channel):
+        self.channel = channel
+
+
+class _FakeAdapter:
+    def get_project_directories(self) -> list[str]:
+        return ["alpha", "beta"]
+
+    def get_project_root(self, repo_name: str) -> str:
+        return f"/tmp/{repo_name}"
+
+
+class _FakeReader:
+    def __init__(self, *args, **kwargs):
+        self.root = args[0] if args else kwargs.get("repo")
+        self.calls: list[tuple[str, tuple, dict]] = []
+
+    def _record(self, method, *args, **kwargs):
+        self.calls.append((method, args, kwargs))
+
+    def status(self):
+        self._record("status")
+        return RepoStatus(
+            current_branch="dev",
+            is_dirty=True,
+            has_main=True,
+            has_dev=True,
+            main_sha="a" * 40,
+            dev_sha="b" * 40,
+            dev_ahead=2,
+            dev_behind=1,
+            changed_files=("a.txt", "b.txt"),
+            untracked_files=("c.txt",),
+            in_progress_op=None,
+        )
+
+    def diff(self, base, target, include_patch=False):
+        self._record("diff", base, target, include_patch=include_patch)
+        patch = "line one\nline two" if include_patch else None
+        return DiffReport(base=base, target=target, files=("a.txt",), patch=patch)
+
+    def list_branches(self, prefix=None):
+        self._record("list_branches", prefix)
+        return ("dev", "dev/feature") if prefix == "dev" else ("main", "dev")
+
+    def can_merge(self, child, parent):
+        self._record("can_merge", child, parent)
+        return PreflightReport(
+            can_apply=True,
+            conflicting_files=("a.txt",),
+            overlapping_files=("a.txt",),
+        )
+
+    def can_rebase(self, child, parent):
+        self._record("can_rebase", child, parent)
+        return PreflightReport(
+            can_apply=True,
+            hint="rebase conflict prediction was not attempted",
+        )

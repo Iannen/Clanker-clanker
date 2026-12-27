@@ -186,6 +186,17 @@ class AssistantMessage extends EzUI {
     // summary line cannot balloon the bubble, and per-entry rows would need
     // each tool_call_id matched back to the preceding assistant entry's call id
     // to be labelled, for a correlation the summary already conveys.
+    //
+    // A call is read in the flat shape api-client.js builds — {id, name,
+    // arguments} — and not in the OpenAI wire shape. The fold flattens the SSE
+    // deltas into that form, so `call.function` is always undefined here and
+    // reading through it rendered every call as '(unnamed)()'. getHistory()
+    // reads the flat form too; only this path was wrong, which is why the
+    // conversation was correct throughout.
+    //
+    // `call.id` is deliberately not surfaced. It is the only key tying a call
+    // to the tool entry that answers it, and this renderer's subject is the
+    // per-turn sequence rather than that correlation.
     #renderEntries() {
         if (!this.entries || this.entries.length === 0) return '';
 
@@ -202,9 +213,11 @@ class AssistantMessage extends EzUI {
 
             const named = calls
                 .map(call => {
-                    const fn = call.function ?? {};
-                    const args = fn.arguments ? ` ${fn.arguments}` : '';
-                    return `${fn.name || '(unnamed)'}(${String(args).trim()})`;
+                    // Empty arguments render as `name()`: the fallback is on the
+                    // name only, so an omitted argument never prints as
+                    // `name(undefined)`.
+                    const args = call.arguments ? ` ${call.arguments}` : '';
+                    return `${call.name || '(unnamed)'}(${String(args).trim()})`;
                 })
                 .join(', ');
             return `${index + 1}. assistant calls: ${named}${text}`;

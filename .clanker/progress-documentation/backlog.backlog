@@ -20,35 +20,35 @@ II. Blueprints
   - possibly retain current system for manual mode?
 
 2. A tool call is acted on only when intended, permitted in context, and probably what was meant to be sent
-- why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
-- done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
-- mitigations:
-  - declared count validation
-    - the envelope count is emitted but never compared to what parsed; a mismatch refuses the envelope with a stated reason and no file operation runs
-    - catches calls appearing outside an envelope, which are silently discarded today so the model believes work happened and nothing reports it
-    - does not reduce rejections from quoted prose, and does not catch a quoted envelope that is internally consistent
-  - two-tier execution
-    - classify calls as immediate (read-only, reversible) vs confirmation-gated (irreversible)
-    - withheld operations return a specific summary of proposed actions; the model affirms or rejects before the repo is touched
-    - the gate is only real if the summary names target and operation — a blanket proceed prompt makes confirmation theatre
-    - rides the existing ping-back channel rather than a new round-trip
-  - context-scoped availability
-    - the permitted call set binds to the prompt/mode entity that rendered the message; enforcement moves from which templates happened to be shown to apply-time structure
-    - a call outside the permitted set refuses regardless of being otherwise well formed
-    - shrinks the collision surface per context — a mode that cannot emit removal cannot be talked into a phantom removal
-    - couples the parser to prompt context, which it currently is not
-  - repository collision scan
-    - run the real parser over repository files; report every file which has non-empty parseresult
-- scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
-- open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
+  - why: hoisting repo files into prompts guarantees the corpus eventually contains call-shaped text, and the system currently treats a well-formed parse as evidence of intent; prose quoting the syntax can therefore be applied, while calls that appear outside an envelope are dropped without trace
+  - done when: a withheld operation requires explicit affirmation against a stated summary of proposed actions; a declared count disagreeing with parsed calls is refused with a reason and no file operation runs; a call outside the rendering prompt's permitted set is refused; a scan reports repository content the parser reads as a call
+  - mitigations:
+    - declared count validation
+      - the envelope count is emitted but never compared to what parsed; a mismatch refuses the envelope with a stated reason and no file operation runs
+      - catches calls appearing outside an envelope, which are silently discarded today so the model believes work happened and nothing reports it
+      - does not reduce rejections from quoted prose, and does not catch a quoted envelope that is internally consistent
+    - two-tier execution
+      - classify calls as immediate (read-only, reversible) vs confirmation-gated (irreversible)
+      - withheld operations return a specific summary of proposed actions; the model affirms or rejects before the repo is touched
+      - the gate is only real if the summary names target and operation — a blanket proceed prompt makes confirmation theatre
+      - rides the existing ping-back channel rather than a new round-trip
+    - context-scoped availability
+      - the permitted call set binds to the prompt/mode entity that rendered the message; enforcement moves from which templates happened to be shown to apply-time structure
+      - a call outside the permitted set refuses regardless of being otherwise well formed
+      - shrinks the collision surface per context — a mode that cannot emit removal cannot be talked into a phantom removal
+      - couples the parser to prompt context, which it currently is not
+    - repository collision scan
+      - run the real parser over repository files; report every file which has non-empty parseresult
+  - scope: apply-time validation and execution policy; the call grammar and wire format are unchanged. Model-authored prose is out of reach of the repository scan
+  - open: whether whole-file overwrite and section splice count as destructive or only removal does — decides how often the confirmation round-trip is paid; and whether a disallowed call refuses the whole message or is dropped — refusing informs the model but raises the notification rate
 
 3. Testing: make regressions surface before manual observation.
   - backend unit tests
   - frontend e2e via Playwright against a real backend with a mocked provider
 
 4. Implement the six-tier context compaction strategy
-- why: as agent sessions grow long, raw conversation history exceeds context windows. Standard truncation loses critical macro goals or active working set state. A deterministic, tiered memory architecture is required to maintain functional context across multi-turn sessions without blowing up token limits.
-- where: prompt rendering / context assembly pipeline
+  - why: as agent sessions grow long, raw conversation history exceeds context windows. Standard truncation loses critical macro goals or active working set state. A deterministic, tiered memory architecture is required to maintain functional context across multi-turn sessions without blowing up token limits.
+  - where: prompt rendering / context assembly pipeline
 ```
 `<system_instructions>` (Static)
     - Role definition, behavioral rules, and tool schemas; immutable for the entire session.
@@ -107,127 +107,393 @@ II. Blueprints
     intent question is untouched.
 
   implemented:
-    - hello_world — proves the channel; retiring
-    - show — reads one project-relative file
-    - section_edit — replaces one section of one rendered document
+    - show, section_edit — reads one file; replaces one section of one document
+    - get_repos — lists the projects the render names, git identity where readable
+    - five git read tools — git_status, git_diff, git_branches, git_can_merge,
+      git_can_rebase. Declared in tool_registry, registered through mcp_hello's
+      TOOLS list, and dispatched on both routes
 
   remaining:
-    - get_repos and five git read tools — GitCliReader already implements all five
-      behind GitReadPort (spec in Section III)
+    - create, update, delete, doc_edit — no counterpart. All four are fully
+      implemented on the tag route in executor_service.handle_path_tcs and
+      execute(); the port is a write-side decision, not a missing capability.
+      create's contract is file absence, update/delete's is file presence
+    - run_tests — no counterpart. Self-contained: reads test_command from
+      system_cfg, subprocess.run with shell=True at the project root, 10s
+      timeout, no disk writes. Cleanest of the five
     - legacy fragments still teaching a tag grammar: doc_edit, code-generation,
       history-output-instructions, run_tests, repo_content_request
+        - repo_content_request teaches show, which IS ported — stale-fragment
+          removal, not a missing tool
+        - history-output-instructions declares no grammar at all: it is a
+          plaintext format spec for a migration summary. It was listed here
+          under "teaching a tag grammar" in error
     - GitOpsWriteContract — fetch, create_branch, delete_branch, merge, rebase.
       ABC-only; RepoBusyError handling for concurrent requests is unclaimed
+
+  found during verification, not fixed:
+    - the dual-route condition now covers six tools, not one. executor_service
+      ._dispatch_git_read serves the five git reads against the same GitCliReader
+      mcp_hello uses, so item 7's own done-when is met by less than it assumed.
+      One axis has already drifted: patch is 'true'/'false'/'' on the tag route
+      and a JSON boolean on the MCP route. Both refuse the same values, so
+      nothing is broken — it is one rule behind two guards
+    - mcp_hello's tools take repo_name as an argument; the tag route takes the
+      repository from the render. Asymmetry rather than defect, but it is why a
+      ported tool's signature is not the tag node's shape
+
+8. Debloating: every file holds to one standard — one subject, commentary that
+   does not restate its subject, content that carries no weight it does not need,
+   and YAGNI and DRY where an opportunity presents
+  - why: the purpose is a smaller codebase footprint, and no rule fixes any of the
+    three, so duplication, restating prose and multi-subject files recur with
+    nothing to name them against
 III. Slated for implementation
 B. Display tool results in the assistant bubble
   Tool results reach the frontend and are discarded. api-client.js folds
   delta.tool_results into entries and hands them to onTurnEntries, which pushes
-  onto assistant-message's `entries` prop. Nothing rendered that prop: its html
-  template has reasoning, content and a stats footer, and no binding reads
-  entries. The prop is consumed only by messages-box.getHistory(), so results
-  are carried into the next request and never shown.
+  onto assistant-message's `entries` prop. Nothing rendered that prop. The prop
+  is consumed only by messages-box.getHistory(), so results are carried into the
+  next request and never shown.
 
   context:
     - content/web-ui/frontend/ez-ui.js
     - content/web-ui/frontend/messages-box.js
 
   changes:
-    [x] content/web-ui/frontend/assistant-message.js: render entries collapsed
-        - landed: one <details class="tools-section"> for the turn's tool
-          sequence, with a summary naming the count
-        - landed: collapsed when entries is empty, via the existing
-          data-link="hidden:..." pattern through toolsHidden
-        - landed: arrow-function bindings reading this.entries. None of
-          toolsRendered, toolsCount or toolsHidden names the prop key, which is
-          what #initLinks rejects; the comment at the bindings block states the
-          reason
-        - landed: `this.entries = [...this.entries, ...accepted]`. A new array,
-          because #defineReactiveAttr's setter compares with Object.is and an
-          in-place mutation never schedules a patch
-        - landed: schedulePatch() on the bubble. The 'message-updated'
-          dispatch was removed and the comment at the call site records why it
-          did not work: messages-box's own listener patches messages-box
-        - landed: the flat sequence in arrival order — assistant entries with
-          their tool_calls, then the tool entries that follow
-        - landed: collapse per turn rather than per entry, with the reasoning
-          recorded at #renderEntries
+    [ ] content/web-ui/frontend/assistant-message.js: render entries collapsed
+        - one <details class="tools-section"> for the turn's tool sequence, with
+          a summary naming the count
+        - collapsed when entries is empty, via the existing data-link
+          "hidden:..." pattern through toolsHidden
+        - arrow-function bindings reading this.entries. None of toolsRendered,
+          toolsCount or toolsHidden names the prop key, which is what #initLinks
+          rejects
+        - `this.entries = [...this.entries, ...accepted]`. A new array, because
+          #defineReactiveAttr's setter compares with Object.is and an in-place
+          mutation never schedules a patch
+        - the flat sequence in arrival order, collapsed per turn rather than per
+          entry
 
-    [x] content/web-ui/frontend/assistant-message.js: the template carried no
-        .content-section. BLOCKING, found at the review that moved item A
-        - landed: the missing markup. `<details class="content-section">`
-          carrying `open:messageContentExpand, hidden:contentHidden`, and a
-          `.content-body` div bound `innerHTML:renderedContent` inside it, so
-          `refs = {contentBody: '.content-section .content-body'}` resolves and
-          `appendError()` no longer dereferences a ref that was undefined
-        - landed: all five bindings named here now have a matching data-link —
-          messageContentExpand, contentHidden, contentIcon, contentLength and
-          renderedContent. The wider consequence is closed with them: `this.content`
-          has a rendering path, which is what the file-tool parser and the
-          getHistory() aggregate render from
-        - the invariant behind the failure was checked rather than assumed at
-          the review that landed it: every bindings key in the file has a
-          matching token, and no data-link token targets a key in `props`
-          (content, reasoning, prefillData, timings, entries). #initLinks
-          therefore completes, so #defineReactiveAttr runs and the module
-          initialises. Both failures the item recorded — the missing markup and
-          the bindings that outlived it — were the same failure at the review
-          that landed it, and neither is carried forward
-        - the sequence section does render now that the module initialises, so
-          this item's own subject is served
+    [ ] content/web-ui/frontend/assistant-message.js: the template carried no
+        .content-section
+        - `<details class="content-section">` carrying `open:messageContentExpand,
+          hidden:contentHidden`, and a `.content-body` div bound
+          `innerHTML:renderedContent`, so `refs.contentBody` resolves and
+          appendError() no longer dereferences an undefined ref
+        - every bindings key has a matching data-link token, and no data-link
+          token targets a key in `props`
 
     [ ] content/web-ui/frontend/clanker-app.js: the advertised ctrl+3 does
-        nothing. BLOCKING, found at the review that moved item A, and re-confirmed
-        at the review that landed the item above
-        - the tools summary reads "(▶, ctrl+3) Tools: N entries" and
-          `toggleTools()` exists on the element, but #handleGlobalKeydown
-          implements ctrl+I, ctrl+Enter, alt+Enter, ctrl+1 and ctrl+2 only and
-          never calls it. `toggleTools()` has no caller anywhere in the tree
-        - a label naming a shortcut that is unbound is a claim the interface
-          makes and does not keep, so either the handler grows the ctrl+3 case
-          beside the existing two or the summary drops the hint
-        - clanker-app.js is outside this item's stated scope, which is why the
-          choice is recorded rather than taken here. It is the only functional
-          gap left in the item: the two blocks above landed
+        nothing
+        - the ctrl+3 branch in #handleGlobalKeydown, calling
+          this.messagesBox.getSelectedMsg()?.toggleTools(). The optional call
+          matches the ctrl+1 and ctrl+2 cases above it
 
-  - the raw JSON shape of a tool result is what renders. Item A formats the git
-    payloads; this item renders whatever arrives.
-  - not in scope: content/web-ui/frontend/user-message.js. Its pattern was checked
-    and matches — four bindings, each matched by a data-link in its template.
-    Not re-verified at the review that landed the item above, and not asserted
-    here either way
+C. Repo discovery: a file manifest
+  get_repos calls reader.status() per repository and returns only the branch.
+  A filelist tool does not exist: DiskPort has get_dir_manifest and
+  get_file_paths, but nothing serves them, and neither excludes anything — both
+  rglob over the whole tree, .git and node_modules included.
 
-  review notes at the move that left this item behind:
-    - 1. moved down as the residue, not as a landing. Every bullet in the
-        first `changes` block landed and is marked; the two blocks above are the
-        remainder and neither is asserted to be small
-    - 2. no coverage, and the green run says nothing about this item. The suite
-        is 314 tests and there is no JS test anywhere in it, so the passing run
-        establishes only that the backend did not regress. The two blocking
-        defects are both in code the suite never executes, which is why they
-        survived to a review that had the file open rather than to a red test.
-        Recorded as an open question rather than folded into a test item, since
-        the first JS test is a decision about the frontend suite's shape and not
-        something one item should settle in passing. Re-confirmed at the review
-        that landed the item above: one ctrl+3 branch is the whole of the
-        remaining functional gap, and no test would have caught its absence
-    - 3. RESOLVED by reading, not by assumption. #renderEntries names a result
-        from `entry.name`, and the question the earlier note left open was
-        whether a tool_results delta carries `name` at all. It does:
-        `_finish_tool_rounds` puts `"name": call["name"]` into each tool entry
-        and `_tool_result_chunk` emits it on the delta, which api-client.js
-        folds as `result.name ?? ''`. So the label renders with the tool name
-        after it, and the bare "result" the note feared does not occur
-    - 4. the escaping in #escape/#preview is sound and was read rather than
-        assumed. The body is bound with innerHTML and every payload character is
-        escaped before it reaches it, which is the right shape for a value the
-        server produced — a file the model read must not be able to write into
-        the bubble. Nothing here needs changing if the remaining blocking item
-        is fixed
-    - 5. recorded at the review that landed the item above, not fixed there:
-        messages-box.js still lists a 'message-updated' listener whose dispatch
-        was removed from assistant-message.js. It is a dead listener on a live
-        element and will read as live to the next person, but removing it is
-        outside this item's stated scope and it changes no behaviour either way
+  The loop this completes: get_repos grounds repo_name, repo_manifest lists
+  paths, show reads them.
+
+  context:
+    - content/backend/core/engine_deps/ports.py
+    - content/backend/adapters/disk_adapter.py
+    - content/backend/tooling/tool_registry.py
+
+  changes:
+    [ ] content/backend/tooling/tool_registry.py: declare repo_manifest
+        - repo_name required, path optional; path scopes the listing
+        - requires_context NOT set — a context-bound tool refuses over
+          streamable-http, and discovery should not be unusable there
+
+    [ ] content/mcp_hello.py: implement repo_manifest
+        - _resolve_repo_root for the membership guard
+        - _containment_refusal on the supplied path BEFORE any join
+        - fixed exclusion set, stated in the output so filtered is
+          distinguishable from absent
+        - repo_name alone lists top-level directories with file counts, not
+          files
+        - no LOC
+        - state the show asymmetry in the output
+
+    [ ] content/mcp_hello.py: the exclusion set must actually be applied
+        - BLOCKING, found at the review of the first implementation.
+          `_manifest_is_excluded` tests `path.name`, which on a relative path is
+          the last component only, so `.git/config` compares as "config" and
+          every file beneath an excluded directory is listed. The set printed in
+          the output is therefore not the set applied
+        - test every component of the relative path, not the leaf
+
+    [ ] content/test/tooling/mcp_hello_tests.py: cover it
+        - a repository holding .git/config, node_modules/pkg/index.js, a .pyc
+          and ordinary files: the first three absent, the last present
+        - path scopes the listing, and repo_name alone gives directories with
+          counts
+        - an escaping path is refused and never joined
+        - the cap is stated when reached
+
+  open:
+    - _walk_manifest does not prune, though its docstring says it does. It
+      rglobs and filters afterwards, which is the cost the deviation from
+      get_dir_manifest was justified by avoiding. Implement or correct
+    - `except OSError: pass` discards the rest of the walk with no note, against
+      the module's own rule that truncation is stated
+    - `run_tests` echoes `cwd: {root}`, an absolute filesystem path into model
+      output, which the show and git tools do not do
+
+D. Port run_tests to the MCP route
+  run_tests has no counterpart in tool_registry. It is implemented on the tag
+  path in executor_service.execute. It writes nothing to disk.
+
+  context:
+    - content/backend/executor/executor_service.py  (tag path, the behaviour)
+    - content/backend/tooling/tool_registry.py
+
+  changes:
+    [ ] content/backend/tooling/tool_registry.py: declare run_tests
+        - repo_name required, no other argument. The command is operator
+          config, not a model argument, and a model-supplied command would be
+          an arbitrary-execution surface behind shell=True
+        - requires_context not set
+
+    [ ] content/mcp_hello.py: implement run_tests
+        - _resolve_repo_root for the membership guard
+        - 10s timeout; the expired case reports the timeout and says nothing
+          about partial output
+        - no repo and no command configured are stated readings, not refusals
+
+    [ ] content/test/tooling/mcp_hello_tests.py: cover it
+        - the configured command runs and its exit code and output are reported
+        - the timeout branch precedes the generic one
+        - no command configured is a reading, not a refusal
+        - a non-UTF-8 config states a reading rather than raising
+
+  open:
+    - two config-reading paths now exist for `test_command`: the executor's
+      injected ConfigParserPort and the channel's. They diverge in behaviour —
+      the executor's `.get("system", {}).get(...)` raises if `system:` is not a
+      mapping, while the channel checks isinstance and states a reading. The
+      channel's is the better reading. Predates this item; recorded rather than
+      folded in
+    - TEST_TIMEOUT_SECONDS is restated as 10 in both modules
+
+E. The Tools section renders every call as "(unnamed)()"
+  #renderEntries reads each call as {function:{name,arguments}}. api-client
+  flattens the SSE deltas into {id,name,arguments}, so call.function is
+  undefined and the fallback renders '(unnamed)()'. getHistory() reads the flat
+  form and is correct. Display-only.
+
+  context:
+    - content/web-ui/frontend/assistant-message.js
+
+  changes:
+    [ ] content/web-ui/frontend/assistant-message.js: read the flat call shape
+        - read call.name and call.arguments directly
+        - keep the '(unnamed)' fallback for an empty name; an empty arguments
+          renders as name() rather than name(undefined)
+
+F. `doc_edit` as an MCP tool
+  Whole-document replacement on the channel. The tag path already serves
+  `mod.DocEdit`, and `document_resolution.resolve_document_edit` already handles
+  the `section=None` case, so this replicates `section_edit`'s pattern with less
+  rather than building new machinery. `section_edit` landed in an earlier review;
+  this is the sibling it left out of scope.
+
+  context:
+    - content/backend/tooling/tool_registry.py
+    - content/mcp_hello.py
+    - content/backend/tooling/document_resolution.py
+    - content/backend/executor/executor_service.py  (the tag path, read only)
+    - content/test/tooling/section_edit_tests.py
+
+  changes:
+    [ ] content/backend/tooling/tool_registry.py: declare `doc_edit`
+        - `DOC_EDIT = "doc_edit"`; `doc_name` and `content`, both required
+          strings; `additionalProperties: False`, matching the existing entries
+        - `requires_context: True`. Resolution comes from the render, exactly as
+          for `section_edit`, so the tool cannot run on a request carrying no
+          config and must not be advertised to one
+        - no `repo_name` and no `path` parameter. The resolved `e.File.path` is
+          fully tokenized, as it is for `section_edit`
+        - the description must state that the whole document is replaced,
+          section markers included. `section_edit` spends its last clause on the
+          marker line lying outside the replacement region; that clause has no
+          analogue here and must not be read across, or the model will send
+          content with no headers in it
+
+    [ ] content/mcp_hello.py: implement the tool
+        - signature `doc_edit(doc_name: str, content: str) -> dict[str, Any]`,
+          so the signature-derived wire schema and the hand-written declaration
+          agree
+        - order is read context, validate, resolve, write. Nothing touches the
+          disk before the last refusal
+        - no context bound, or context lacking domain or prompt, returns
+          `_failure(_NO_CONTEXT)`, reused unchanged from `section_edit`
+        - resolves through
+          `resolve_document_edit(DOC_EDIT, doc_name, None, domain, prompt)` and
+          returns a returned error string verbatim, so the model sees the same
+          refusal text the /api/ingest path produces
+        - no region computation and no `truncation_spec` branch at all. The
+          executor's `spec is None -> (0, len(raw))` is for a file declaring no
+          sections; `doc_edit` does not consult the spec, which is the difference
+          from `section_edit` rather than a subset of it
+        - writes `content` through the bound adapter. A read or write exception
+          becomes a stated failure naming the path, not a raise
+        - the tool stays importable with no adapter bound, returning the same
+          stated refusal `show` returns in that state
+        - `(DOC_EDIT, doc_edit)` added to `TOOLS`, and not filtered out of
+          `active_tools` for want of context: `active_tools` is process-level and
+          context is per-request, so a call arriving over streamable-http is
+          covered by the no-context refusal rather than a second filter
+
+    [ ] content/test/tooling/section_edit_tests.py: cover it, and widen its scope
+        - the file is currently scoped to `section_edit` alone by name. Either
+          rename it to reflect a document-family subject or state at the top
+          that it now covers both. It is chosen over `mcp_hello_tests.py`, which
+          is 2336 LoC, because it already carries the context-binding and
+          declaration-agreement tests a context-dependent tool needs. Item G
+          supersedes this choice: G splits the large file, so `doc_edit` coverage
+          lands in whichever of G's files owns channel declarations
+        - signature and declaration agree: same parameter names and required set
+          as the existing `section_edit` assertions
+        - absent from `runnable_tool_names({})`, present in
+          `runnable_tool_names({"domain": ..., "prompt": ...})`
+        - no context bound refuses, and the file on disk is unchanged. Assert
+          `adapter.writes == []` as well as byte-identity, so "wrote nothing" is
+          not inferred from the file alone
+        - unknown `doc_name` refuses and lists the declared documents
+        - a valid edit replaces the whole file and the section marker lines
+          inside the new content survive, since they are not stripped
+        - the resolver returns the same (error, File) pair from both the executor
+          and the tool for the same input, over both the resolvable target and
+          every refusal
+        - no registration test asserts a literal tool count this change moves.
+          `TREE_TOOLS`, `NO_CONTEXT_TOOLS` and `IMPLEMENTATIONS` must gain both
+          `repo_manifest`/`run_tests` and `doc_edit`; a count literal would be a
+          second guess at `TOOL_SCHEMAS`
+
+  open:
+    - where the second-wins caveat is written. Two `doc_edit` calls on one file
+      in one round both apply: `_finish_tool_rounds` dispatches each call as it
+      arrives and each writes immediately, with no snapshot taken first, so the
+      last write lands and both payloads say `status: ok`. The tag path
+      computes all offsets from one snapshot and refuses intersecting regions.
+      Behaviour needs no code — this is settled — but whether the first call's
+      success payload carries a caveat, or the whole thing is a docstring line
+      for a later reader, is not
+    - a whole-document overwrite is unrecoverable rather than merely
+      superseded, so the first write's loss is not visible in either payload.
+      Accepted, and the reason it should be stated somewhere is the same reason
+      the caveat above would be
+
+  notes:
+    - deliberately absent: any change to the `doc_edit` parser tag or the
+      /api/ingest path's behaviour, a read ledger or no-op detection for the
+      channel, and reconciliation of the model-supplied `repo_name` that `show`
+      takes with the resolved context. The last is a closing note in the
+      implemented section, and still open
+    - the tag path remains live. Until it is removed, `doc_edit` exists under
+      one name on two surfaces, as `show` does. Renaming `show` to `read` was
+      considered and deferred to that removal, since one name to keep in step
+      beats two
+
+G. Split `mcp_hello_tests.py` into files by subject
+  The file is 2336 LoC and covers three subjects, only one of which is its
+  namesake. The channel is maybe a third of it; the controller's relay path is
+  roughly half; `clank-server` boot degradation is the rest. So nothing has a
+  reason to leave it, and every new tool's tests land here regardless of whose
+  behaviour they test — which is what F ran into when it chose
+  `section_edit_tests.py` instead, as a workaround rather than a fix.
+
+  The split is along the class groupings the file already uses. Nothing is
+  rewritten: every test moves with its helpers and its assertions intact. The
+  subject of the item is file boundaries, not test content.
+
+  context:
+    - content/test/tooling/mcp_hello_tests.py   (the file being split)
+    - content/test/stubs.py                      (receives the shared stubs)
+    - content/test/server/boot_topology_tests.py (receives the boot coverage)
+    - content/test/executor/                     (receives the new file)
+
+  changes:
+    [ ] content/test/executor/controller_tool_rounds_tests.py: NEW — the
+        controller's tool-round coverage
+        - TestInjectionSite, TestRequestContextOnTheCompletionsPath,
+          TestLazyBuffering, TestRelayFraming, TestContinuationIsWritable,
+          TestToolRoundLoop, TestLineFramingHelper
+        - helpers that move with it: _StubSSE, _MisalignedSSE, _frames_in,
+          _drain, _content_text, _display_text, _entry_content, _deltas,
+          _body_of, _controller, _RecordingContextChannel, _recording_context_channel,
+          _bound_contexts, _content_frame, _tool_frame, _http_error, _emitted_text,
+          _everything, _reads_until_done, _text_of
+        - this is `controller.py`'s coverage, and it is where the file's ~90-line
+          docstring on relay rules and on where `mock.patch` may end belongs.
+          Those rules are the new file's subject, not a note on the MCP server's
+          tests
+        - `controller_module` and the `backend.controller` imports move here
+
+    [ ] content/test/tooling/mcp_hello_tests.py: keep the channel, keep the name
+        - TestRegistry, TestDeclarationAgreement, TestGitTools, TestRepoList,
+          TestShowTool, TestToolSetAgreement, TestChannelOnlyHandle
+        - helpers that stay: _FakeAdapter, _FakeReader, _StubbedReader,
+          _StubbedReader.roots, _registered_tool_names, _derived_schema,
+          _json_type, _JSON_TYPES
+        - the module docstring's relay rules move out with the controller file,
+          leaving the rules the channel owns: the registry as single declaration
+          source, signature/declaration agreement, no adapter meaning no tool
+        - `mcp_hello`, `tool_registry` and `MCPClient` imports stay; the
+          `backend.controller` imports do not
+
+    [ ] content/test/server/boot_topology_tests.py: absorb the boot coverage
+        - TestTransportFailureKeepsTheChannel and TestAbsentServerIsSurvivable
+        - this removes `_clank_server_module()`, the `importlib.util` loader that
+          exists only because the server file's hyphenated name cannot be
+          imported normally. `boot_topology_tests.py` already covers
+          `clank-server` behaviour and its existing helpers can be checked
+          before adding a second loader rather than restating one
+        - TestAbsentServerIsSurvivable straddles: two of its tests assert the
+          outbound body is unmodified, which is controller behaviour, and the
+          rest assert the client's failure shape, which is `mcp_client`'s.
+          Decide by splitting the class on that line rather than leaving it whole
+          in either file, and record which half went where
+
+    [ ] content/test/stubs.py: takes the stubs two files want
+        - _StubChannel, used by both the channel file and the controller file
+        - _StubHandle with it, since _controller builds one around it
+        - _StubIngestion stays with the controller file unless something else
+          asks for it: its `deserialize_domain_prompt` recorder is a claim about
+          the controller's call, not a generic stub
+
+    [ ] every file: verify by running, not by reading
+        - the suite count must not move. Every test that passes before the split
+          passes after it, in a different file. A count that changes means a test
+          was dropped or a class failed to load, and neither is a rename
+        - check the import graph before splitting rather than after: the new
+          controller file and the channel file both need `MCPClient` and
+          `tool_registry`, and `test/stubs.py` must not import either tool file
+        - nothing counts test files or test methods per file. TestCodebaseTestParity
+          is parked, so no gate objects to the split and none verifies it either.
+          The count assertion above is the only check, which is why it is a bullet
+
+  open:
+    - ordering against C, D and F. This is ~2300 lines of edits to a suite that
+      is currently red on three stale literals in the file being split. Landing
+      the split first makes C's fix harder to verify rather than easier, since
+      the literals would be edited in a file that is simultaneously moving. The
+      item is specified as landing after C, D and F, but that is a preference
+      about verification, not a dependency
+    - `section_edit_tests.py` is 529 LoC and covers one tool. G's layout does not
+      absorb it, so a document-family file per tool is what results as more of
+      them land. Worth stating rather than discovering at the third one: F's
+      `doc_edit` coverage goes in whichever of G's files owns channel
+      declarations, not in a fourth file
+    - the split creates no new subject. If the controller file grows a subject
+      that is not tool rounds, it splits again by the same rule rather than
+      growing a second module's coverage the way this file grew three
 IIII. Implemented
 C. Restore streaming for ordinary turns: buffer only turns that actually
    call a tool (II.6)

@@ -90,12 +90,19 @@ class MessagesBox extends EzUI {
         }
     };
 
+    // No 'message-updated' listener here. assistant-message.js used to
+    // dispatch that event from onTurnEntries, and this listener was the
+    // reason it did not work: a listener on this element patches this
+    // element, so it never reached the bubble's own links. The dispatch was
+    // removed from the bubble, and this listener went with it. Nothing
+    // dispatches the event any more, so keeping it would have left a live
+    // listener on a live element that reads as a live path to the next
+    // person.
     listeners = [
         { target: 'self', event: 'keydown', handler: this.#handleKeydown },
         { target: 'self', event: 'focusout', handler: this.#handleFocusout },
         { target: 'self', event: 'focusin', handler: () => { this.scrollLock = false; } },
         { target: 'wrapper', event: 'wheel', handler: () => { this.scrollLock = false; } },
-        { target: 'self', event: 'message-updated', handler: () => this.schedulePatch() },
     ];
 
     #messages = [];

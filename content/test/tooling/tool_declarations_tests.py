@@ -1,0 +1,355 @@
+import inspect
+import sys
+import unittest
+from types import SimpleNamespace
+from typing import get_args, get_origin, get_type_hints
+from unittest import mock
+
+from backend.controller import runnable_tool_names
+from backend.tooling import MCPClient, tool_registry
+
+import mcp_hello
+
+from stubs import NO_CONTEXT_TOOLS, TREE_TOOLS, _FakeAdapter
+
+
+_JSON_TYPES = {str: "string", bool: "boolean", int: "integer", float: "number"}
+
+
+def _json_type(hint) -> str | None:
+    if get_origin(hint) is not None:
+        candidates = [arg for arg in get_args(hint) if arg is not type(None)]
+        return _JSON_TYPES.get(candidates[0]) if candidates else None
+    return _JSON_TYPES.get(hint)
+
+
+def _derived_schema(fn) -> dict:
+    hints = get_type_hints(fn)
+    properties: dict[str, str] = {}
+    required: list[str] = []
+    for name, param in inspect.signature(fn).parameters.items():
+        declared = _json_type(hints.get(name))
+        if declared is not None:
+            properties[name] = declared
+        if param.default is inspect.Parameter.empty:
+            required.append(name)
+    return {"properties": properties, "required": required}
+
+
+def _registered_tool_names() -> list[str]:
+    decorated: list[object] = []
+
+    class _StubMCPServer:
+        def tool(self):
+            def decorate(fn):
+                decorated.append(fn)
+                return fn
+
+            return decorate
+
+    with mock.patch.dict(
+        "sys.modules",
+        {"mcp.server.mcpserver": SimpleNamespace(MCPServer=lambda name: _StubMCPServer())},
+    ):
+        mcp_hello.build_server()
+    return [fn.__name__ for fn in decorated]
+
+
+class TestRegistry(unittest.TestCase):
+
+    def test_get_repos_is_declared_with_no_parameters(self):
+        parameters = tool_registry.lookup(tool_registry.REPO_LIST)["parameters"]
+        self.assertEqual(parameters["properties"], {})
+        self.assertFalse(parameters["additionalProperties"])
+
+    def test_hello_world_is_no_longer_declared(self):
+        self.assertFalse(hasattr(tool_registry, "HELLO_WORLD"))
+        self.assertIsNone(tool_registry.lookup("hello_world"))
+
+    def test_show_is_declared_with_two_required_string_arguments(self):
+        parameters = tool_registry.lookup("show")["parameters"]
+        self.assertEqual(sorted(parameters["properties"]), ["path", "repo_name"])
+        self.assertEqual(
+            {name: spec["type"] for name, spec in parameters["properties"].items()},
+            {"repo_name": "string", "path": "string"},
+        )
+        self.assertEqual(sorted(parameters["required"]), ["path", "repo_name"])
+        self.assertFalse(parameters["additionalProperties"])
+
+    def test_git_status_takes_a_repository_and_no_ref(self):
+        parameters = tool_registry.lookup(tool_registry.GIT_STATUS)["parameters"]
+        self.assertEqual(sorted(parameters["properties"]), ["repo_name"])
+        self.assertEqual(sorted(parameters["required"]), ["repo_name"])
+        self.assertNotIn("ref", parameters["properties"])
+        self.assertFalse(parameters["additionalProperties"])
+        self.assertIn("checked out", tool_registry.lookup(tool_registry.GIT_STATUS)["description"])
+
+    def test_the_git_tool_descriptions_state_what_they_compare(self):
+        self.assertIn("base", tool_registry.lookup(tool_registry.GIT_DIFF)["description"])
+        self.assertIn("target", tool_registry.lookup(tool_registry.GIT_DIFF)["description"])
+        branches = tool_registry.lookup(tool_registry.GIT_BRANCHES)["description"]
+        self.assertIn("prefix", branches)
+        self.assertNotIn("compare `prefix`", branches)
+        for name in (tool_registry.GIT_CAN_MERGE, tool_registry.GIT_CAN_REBASE):
+            description = tool_registry.lookup(name)["description"]
+            self.assertIn("child", description)
+            self.assertIn("parent", description)
+
+    def test_the_optional_arguments_are_optional_in_the_declaration(self):
+        diff = tool_registry.lookup(tool_registry.GIT_DIFF)["parameters"]
+        self.assertNotIn("patch", diff["required"])
+        self.assertEqual(diff["properties"]["patch"]["type"], "boolean")
+        self.assertEqual(
+            sorted(diff["required"]), ["base", "repo_name", "target"]
+        )
+
+        branches = tool_registry.lookup(tool_registry.GIT_BRANCHES)["parameters"]
+        self.assertNotIn("prefix", branches["required"])
+        self.assertEqual(branches["properties"]["prefix"]["type"], "string")
+        self.assertEqual(sorted(branches["required"]), ["repo_name"])
+
+    def test_the_declaration_shape_is_the_one_a_completions_request_expects(self):
+        for entry in tool_registry.tool_definitions():
+            self.assertEqual(entry["type"], "function")
+            self.assertIn("function", entry)
+            self.assertTrue(entry["function"]["name"])
+
+    def test_section_edit_is_the_declared_context_dependent_tool(self):
+        self.assertEqual(
+            tool_registry.context_dependent_names(), [tool_registry.SECTION_EDIT]
+        )
+        schema = tool_registry.lookup(tool_registry.SECTION_EDIT)
+        self.assertTrue(schema["requires_context"])
+        for name in TREE_TOOLS:
+            if name == tool_registry.SECTION_EDIT:
+                continue
+            self.assertFalse(tool_registry.requires_context(name))
+
+    def test_the_context_dependent_tool_is_the_only_thing_filtering_removes(self):
+        without = runnable_tool_names(None)
+        self.assertNotIn(tool_registry.SECTION_EDIT, without)
+        self.assertEqual(without, list(NO_CONTEXT_TOOLS))
+
+        with_context = runnable_tool_names({"domain": {}, "prompt": {}})
+        self.assertEqual(with_context, list(tool_registry.TOOL_SCHEMAS))
+
+    def test_a_context_dependent_declaration_is_filtered_only_when_no_context_is_bound(self):
+        declared = {
+            "doc_edit": {
+                "name": "doc_edit",
+                "description": "needs a resolved domain and prompt",
+                "parameters": {"type": "object", "properties": {}},
+                "requires_context": True,
+            }
+        }
+        with mock.patch.dict(tool_registry.TOOL_SCHEMAS, declared, clear=True):
+            self.assertEqual(tool_registry.context_dependent_names(), ["doc_edit"])
+            self.assertEqual(runnable_tool_names(None), [])
+            self.assertEqual(runnable_tool_names({"domain": {}}), ["doc_edit"])
+
+    def test_an_undeclared_name_is_not_refused_on_context_grounds(self):
+        self.assertFalse(tool_registry.requires_context("no_such_tool"))
+
+    def test_the_definitions_can_be_restricted_by_name(self):
+        restricted = tool_registry.tool_definitions([tool_registry.SHOW])
+        self.assertEqual(
+            [entry["function"]["name"] for entry in restricted], [tool_registry.SHOW]
+        )
+
+    def test_lookup_resolves_a_declared_name_and_refuses_an_unknown_one(self):
+        self.assertIsNotNone(tool_registry.lookup(tool_registry.SHOW))
+        self.assertIsNotNone(tool_registry.lookup(tool_registry.REPO_LIST))
+        self.assertIsNone(tool_registry.lookup("hello_world"))
+        self.assertIsNone(tool_registry.lookup("no_such_tool"))
+
+    def test_the_registry_imports_without_python_mcp(self):
+        with mock.patch.dict("sys.modules", {"mcp": None, "mcp.server": None}):
+            names = [
+                entry["function"]["name"] for entry in tool_registry.tool_definitions()
+            ]
+            self.assertIn(tool_registry.SHOW, names)
+            self.assertIn(tool_registry.REPO_LIST, names)
+            self.assertFalse(mcp_hello.python_mcp_available())
+
+    @unittest.skipUnless(
+        mcp_hello.python_mcp_available(),
+        "python-mcp is not importable in this environment",
+    )
+    def test_the_probe_and_the_constructor_target_the_same_module(self):
+        leaf = SimpleNamespace(MCPServer=object)
+        server_pkg = SimpleNamespace(mcpserver=leaf)
+        with mock.patch.dict(
+            "sys.modules",
+            {
+                "mcp": SimpleNamespace(server=server_pkg),
+                "mcp.server": server_pkg,
+                "mcp.server.mcpserver": leaf,
+            },
+        ):
+            self.assertTrue(mcp_hello.python_mcp_available())
+
+        with mock.patch.dict(
+            "sys.modules",
+            {
+                "mcp": SimpleNamespace(server=SimpleNamespace(mcpserver=None)),
+                "mcp.server": server_pkg,
+                "mcp.server.mcpserver": None,
+            },
+        ):
+            self.assertFalse(mcp_hello.python_mcp_available())
+
+    @unittest.skipUnless(
+        mcp_hello.python_mcp_available(),
+        "python-mcp is not importable in this environment",
+    )
+    def test_the_installed_package_exposes_the_symbol_the_constructor_imports(self):
+        import mcp.server.mcpserver as probed
+
+        self.assertTrue(hasattr(probed, "MCPServer"))
+
+
+class TestDeclarationAgreement(unittest.TestCase):
+
+    IMPLEMENTATIONS = {
+        tool_registry.SHOW: mcp_hello.show,
+        tool_registry.SECTION_EDIT: mcp_hello.section_edit,
+        tool_registry.REPO_LIST: mcp_hello.get_repos,
+        tool_registry.REPO_MANIFEST: mcp_hello.repo_manifest,
+        tool_registry.RUN_TESTS: mcp_hello.run_tests,
+        tool_registry.GIT_STATUS: mcp_hello.git_status,
+        tool_registry.GIT_DIFF: mcp_hello.git_diff,
+        tool_registry.GIT_BRANCHES: mcp_hello.git_branches,
+        tool_registry.GIT_CAN_MERGE: mcp_hello.git_can_merge,
+        tool_registry.GIT_CAN_REBASE: mcp_hello.git_can_rebase,
+    }
+
+    def test_every_declared_tool_has_an_implementation(self):
+        self.assertEqual(
+            sorted(self.IMPLEMENTATIONS), sorted(tool_registry.TOOL_SCHEMAS)
+        )
+
+    def test_the_arguments_agree_with_the_signatures(self):
+        for name, fn in self.IMPLEMENTATIONS.items():
+            with self.subTest(tool=name):
+                declared = tool_registry.lookup(name)["parameters"]
+                derived = _derived_schema(fn)
+
+                self.assertEqual(
+                    {
+                        key: spec["type"]
+                        for key, spec in declared["properties"].items()
+                    },
+                    derived["properties"],
+                )
+
+                self.assertEqual(
+                    sorted(declared.get("required", [])),
+                    sorted(derived["required"]),
+                )
+
+    def test_get_repos_takes_nothing(self):
+        self.assertEqual(_derived_schema(mcp_hello.get_repos), {
+            "properties": {},
+            "required": [],
+        })
+
+    def test_git_status_cannot_be_called_with_a_ref(self):
+        self.assertNotIn("ref", inspect.signature(mcp_hello.git_status).parameters)
+
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+        result = MCPClient(
+            mcp_hello.InProcessChannel(mcp_hello.build_dispatch(_FakeAdapter()))
+        ).call(
+            tool_registry.GIT_STATUS, {"repo_name": "alpha", "ref": "main"}
+        )
+        self.assertFalse(result.ok)
+        self.assertIn("ref", result.error)
+
+    def test_the_two_optional_arguments_are_absent_from_both_sides(self):
+        self.assertNotIn(
+            "patch", _derived_schema(mcp_hello.git_diff)["required"]
+        )
+        self.assertIn("patch", _derived_schema(mcp_hello.git_diff)["properties"])
+        self.assertEqual(
+            _derived_schema(mcp_hello.git_branches)["properties"]["prefix"], "string"
+        )
+
+
+class TestToolSetAgreement(unittest.TestCase):
+
+    def tearDown(self):
+        self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
+
+    def test_build_server_and_build_dispatch_expose_the_same_tool_names(self):
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+        self.assertEqual(
+            sorted(_registered_tool_names()),
+            sorted(mcp_hello.build_dispatch()),
+        )
+        self.assertEqual(
+            sorted(mcp_hello.build_dispatch()),
+            sorted(tool_registry.TOOL_SCHEMAS),
+        )
+
+    def test_without_an_adapter_the_channel_serves_nothing(self):
+        mcp_hello.bind_disk_adapter(None)
+        self.assertEqual(_registered_tool_names(), [])
+        self.assertEqual(sorted(mcp_hello.build_dispatch()), [])
+        self.assertEqual(mcp_hello.active_tools(), [])
+
+    def test_an_unbound_channel_raises_on_every_declared_name(self):
+        mcp_hello.bind_disk_adapter(None)
+        channel = mcp_hello.InProcessChannel()
+        for name in tool_registry.TOOL_SCHEMAS:
+            self.assertRaises(KeyError, channel.call_tool, name, {})
+
+    def test_a_context_dependent_tool_is_still_registered_process_wide(self):
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+        self.assertIn(tool_registry.SECTION_EDIT, [name for name, _fn in mcp_hello.active_tools()])
+        self.assertEqual(
+            sorted(_registered_tool_names()),
+            sorted(tool_registry.TOOL_SCHEMAS),
+        )
+
+    def test_tool_is_used_as_a_decorator_factory(self):
+        constructed: list[object] = []
+        tool_calls: list[int] = []
+        decorated: list[object] = []
+
+        class _StubMCPServer:
+            def tool(self):
+                tool_calls.append(1)
+
+                def decorate(fn):
+                    decorated.append(fn)
+                    return fn
+
+                return decorate
+
+        def record_construction(name):
+            constructed.append(name)
+            return _StubMCPServer()
+
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+        with mock.patch.dict(
+            "sys.modules", {"mcp.server.mcpserver": SimpleNamespace(MCPServer=record_construction)}
+        ):
+            server = mcp_hello.build_server()
+
+        self.assertIsInstance(server, _StubMCPServer)
+        self.assertEqual(constructed, [mcp_hello.SERVER_NAME])
+        expected = [name for name, _fn in mcp_hello.active_tools()]
+        self.assertEqual(len(tool_calls), len(expected))
+        self.assertEqual([fn.__name__ for fn in decorated], expected)
+
+    @unittest.skipUnless(
+        mcp_hello.python_mcp_available(),
+        "python-mcp is not importable in this environment",
+    )
+    def test_build_server_returns_a_registered_server_from_the_installed_library(self):
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+        self.assertIsNotNone(mcp_hello.build_server())
+
+
+if __name__ == "__main__":
+    unittest.main()

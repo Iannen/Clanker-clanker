@@ -1,44 +1,38 @@
-"""Behavioural coverage for the boot-time topology refusals.
-
-The entrypoint half of the container-mountable boot item (B) landed with the
-suite green and nothing exercising it. These tests drive the real module's own
-functions rather than reimplementing the rules, so a change to the refusals
-shows up here.
-
-Two mechanics are load-bearing:
-
-- ``clank-server.py`` cannot be imported by name — the hyphen makes it an
-  invalid identifier — so the source is compiled and exec'd in a throwaway
-  namespace.
-- ``CONTAINER_BUILD`` is read at module level, while ``_resolve_asset_root``
-  and ``_resolve_projects_root`` read their variables at call time. One patch
-  therefore has to be held open across both lifetimes: patching only around the
-  exec captures the flag but leaves the call-time reads seeing the real
-  environment. Patching ``os.environ`` for the test's duration is the
-  equivalent of reloading the module *and* running it.
-"""
-
 import builtins
+import importlib.util
 import io
 import os
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from backend.core import ClankerAssets, PathTokens
+from backend.tooling import MCPClient, tool_registry
+
+import mcp_hello
+
+from stubs import _FakeAdapter, _FakeReader
 
 _SERVER_SOURCE = Path(__file__).resolve().parent.parent.parent / "clank-server.py"
 
-# Derived from the shipped asset path rather than restated, so a change to the
-# asset layout moves the fixtures with it.
 _CANARY_REL = str(ClankerAssets.Configs.sys_cfg)[len(PathTokens.ALIB) + 1:]
 
 
+@lru_cache(maxsize=1)
+def _clank_server_module():
+    path = Path(__file__).resolve().parents[2] / "clank-server.py"
+    spec = importlib.util.spec_from_file_location("clank_server_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class _TopologyFixture(unittest.TestCase):
-    """A temp tree shaped the way a real deployment is shaped."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -49,9 +43,6 @@ class _TopologyFixture(unittest.TestCase):
         self.asset_root = root / "app"
         self.projects_root = root / "repos"
 
-        # Outer-to-inner. asset_root precedes code_root because code_root's
-        # parents=True would otherwise create it, and mkdir without exist_ok
-        # raises on the target that already exists.
         self.asset_root.mkdir(parents=True, exist_ok=True)
         self.code_root.mkdir(parents=True, exist_ok=True)
         self.projects_root.mkdir(parents=True, exist_ok=True)
@@ -72,14 +63,6 @@ class _TopologyFixture(unittest.TestCase):
         return env
 
     def load_server(self, code_root: Path, env: dict, run_as_main: bool = False) -> dict:
-        """Exec the server source with ``env`` patched for this test's lifetime.
-
-        The patch outlives the exec deliberately. Module-level constants are
-        captured during the exec, but ``_resolve_asset_root`` and
-        ``_resolve_projects_root`` read their variables when they are called —
-        which is after this function returns. A patch scoped to the exec alone
-        would leave those reads hitting the real environment.
-        """
         source = _SERVER_SOURCE.read_text(encoding="utf-8")
         namespace = {
             "__name__": "__main__" if run_as_main else "clank_server_under_test",
@@ -96,11 +79,6 @@ class _TopologyFixture(unittest.TestCase):
 class TestRootResolution(_TopologyFixture):
 
     def test_asset_root_from_env_wins(self):
-        # asset_root is not a usable target here: code_root.parent is also
-        # asset_root in this fixture, so the fallback would match and the
-        # assertion would hold against an implementation that ignored the
-        # variable entirely. Point the variable somewhere the fallback cannot
-        # reach.
         elsewhere = self.projects_root.parent / "elsewhere"
         elsewhere.mkdir()
         ns = self.load_server(
@@ -136,7 +114,6 @@ class TestRootResolution(_TopologyFixture):
                 env["CLANKER_CONTAINER_BUILD"] = value
                 ns = self.load_server(self.code_root, env)
                 self.assertFalse(ns["CONTAINER_BUILD"])
-                # Not gated on the flag, so the checkout fallback still applies.
                 self.assertEqual(
                     ns["_resolve_projects_root"](self.code_root),
                     self.code_root.parent.parent,
@@ -183,7 +160,7 @@ class TestTopologyRefusals(_TopologyFixture):
         self.assertIn(str(not_a_dir), str(ctx.exception.code))
 
     def test_code_root_nested_under_projects_root_is_refused_in_the_container_only(self):
-        nested = self.asset_root  # code_root is app/content, asset_root is app
+        nested = self.asset_root
         self.assertTrue(self.code_root.is_relative_to(nested))
 
         ns = self.load_server(self.code_root, self._env(CLANKER_CONTAINER_BUILD="1"))
@@ -191,7 +168,6 @@ class TestTopologyRefusals(_TopologyFixture):
             self._assert_topology(ns, projects_root=nested)
         self.assertIn(str(nested), str(ctx.exception.code))
 
-        # On a checkout the nesting is legitimate, so the same shape must pass.
         ns = self.load_server(self.code_root, self._env())
         self.assertFalse(ns["CONTAINER_BUILD"])
         self._assert_topology(ns, projects_root=nested)
@@ -225,12 +201,6 @@ class TestTopologyRefusals(_TopologyFixture):
 
 
 class TestBindHostRefusals(_TopologyFixture):
-    """A loopback bind is healthy-looking and unreachable from outside the container.
-
-    The published port forwards to the container, so nothing fails loudly — the
-    operator sees a running container and no response. These tests pin the
-    recognition rule and the gate, in both run modes.
-    """
 
     def _recognised_as_loopback(self, ns):
         return [host for host in ("127.0.0.1", "localhost", "127.5.5.5") if ns["_is_loopback_host"](host)]
@@ -243,17 +213,12 @@ class TestBindHostRefusals(_TopologyFixture):
         )
 
     def test_reachable_hosts_are_not_recognised(self):
-        # 0.0.0.0 is what compose publishes; the empty string and a hostname are
-        # neither loopback nor parseable as an address, so they must not be
-        # caught by the fallback either.
         ns = self.load_server(self.code_root, self._env())
         for host in ("0.0.0.0", "10.0.0.7", "192.168.1.4", "example.ts.net", ""):
             with self.subTest(host=host):
                 self.assertFalse(ns["_is_loopback_host"](host))
 
     def test_ipv6_loopback_is_not_recognised(self):
-        # Deliberate: the module never binds v6 and the deployment publishes v4.
-        # Pinned so the documented omission cannot drift unnoticed.
         ns = self.load_server(self.code_root, self._env())
         self.assertFalse(ns["_is_loopback_host"]("::1"))
 
@@ -270,7 +235,6 @@ class TestBindHostRefusals(_TopologyFixture):
         ns["_assert_bind_host"]("0.0.0.0")
 
     def test_loopback_bind_on_a_checkout_passes(self):
-        # The debug-run default is loopback; refusing it would break the IDE path.
         ns = self.load_server(self.code_root, self._env())
         self.assertFalse(ns["CONTAINER_BUILD"])
         self.assertEqual(ns["BIND_HOST"], "127.0.0.1")
@@ -278,14 +242,6 @@ class TestBindHostRefusals(_TopologyFixture):
 
 
 class TestRefusalsEscapeTheExceptionWrapper(_TopologyFixture):
-    """main() is wrapped in ``except Exception``; the refusals must not be.
-
-    SystemExit is a BaseException, so it passes through the wrapper untouched.
-    If it were caught, the wrapper would print a traceback and call
-    sys.exit(1) — which surfaces as SystemExit with an integer code. Asserting
-    on the code type distinguishes the two outcomes; both would look identical
-    from the exit status alone.
-    """
 
     def test_systemexit_is_not_converted_into_a_traceback_and_exit_one(self):
         env = self._env()
@@ -302,9 +258,6 @@ class TestRefusalsEscapeTheExceptionWrapper(_TopologyFixture):
         self.assertNotIn("Traceback", stderr.getvalue())
 
     def test_a_refusal_after_bind_setup_still_escapes(self):
-        # Projects root is a directory, so the is-dir check passes and the
-        # asset canary is what refuses — the last guard before the server is
-        # constructed.
         bare = self.projects_root.parent / "no-library"
         bare.mkdir()
         stderr = io.StringIO()
@@ -321,9 +274,6 @@ class TestRefusalsEscapeTheExceptionWrapper(_TopologyFixture):
         self.assertNotIn("Traceback", stderr.getvalue())
 
     def test_loopback_bind_refusal_escapes_before_the_server_is_constructed(self):
-        # Topology is valid, so the bind-host gate is what refuses. Reached
-        # through main() rather than the helper alone: the item requires the
-        # check to run before anything is bound or served.
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             with self.assertRaises(SystemExit) as ctx:
@@ -336,6 +286,137 @@ class TestRefusalsEscapeTheExceptionWrapper(_TopologyFixture):
         self.assertIsInstance(ctx.exception.code, str)
         self.assertIn("CLANKER_BIND_HOST", ctx.exception.code)
         self.assertNotIn("Traceback", stderr.getvalue())
+
+
+class TestTransportFailureKeepsTheChannel(unittest.TestCase):
+
+    def tearDown(self):
+        self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
+
+    def test_a_transport_that_fails_to_start_still_yields_a_working_channel(self):
+        clank_server = _clank_server_module()
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+
+        def refuse(server, *args, **kwargs):
+            raise OSError("address already in use")
+
+        served_with: list[object] = []
+
+        def record(server, *args, **kwargs):
+            served_with.append(server)
+            return refuse(server, *args, **kwargs)
+
+        with mock.patch.object(
+            mcp_hello, "build_server", return_value=SimpleNamespace(name="stub")
+        ) as build, mock.patch.object(
+            mcp_hello, "start_streamable_http", side_effect=record
+        ) as serve:
+            handle = clank_server._start_mcp_server(_FakeAdapter())
+
+        build.assert_called_once()
+        serve.assert_called_once()
+        self.assertEqual(len(served_with), 1)
+
+        self.assertIsNotNone(handle)
+        self.assertFalse(handle.has_endpoint)
+        self.assertFalse(handle.running)
+        self.assertIsNone(handle.server)
+
+        with mock.patch.object(mcp_hello, "GitCliReader", _FakeReader):
+            result = MCPClient(handle.channel).call(
+                tool_registry.GIT_STATUS, {"repo_name": "alpha"}
+            )
+        self.assertTrue(result.ok)
+
+    def test_a_server_build_failure_also_falls_back_to_the_channel(self):
+        clank_server = _clank_server_module()
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+
+        with mock.patch.object(
+            mcp_hello, "build_server", side_effect=ImportError("no such symbol")
+        ) as build, mock.patch.object(
+            mcp_hello, "start_streamable_http"
+        ) as serve:
+            handle = clank_server._start_mcp_server(_FakeAdapter())
+
+        build.assert_called_once()
+        serve.assert_not_called()
+
+        self.assertIsNotNone(handle)
+        self.assertFalse(handle.has_endpoint)
+
+    def test_no_handle_only_when_even_the_channel_cannot_be_built(self):
+        clank_server = _clank_server_module()
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+
+        with mock.patch.object(
+            mcp_hello, "build_server", return_value=SimpleNamespace(name="stub")
+        ), mock.patch.object(
+            mcp_hello, "start_streamable_http", side_effect=OSError("port taken")
+        ), mock.patch.object(
+            mcp_hello, "build_channel_handle", side_effect=RuntimeError("no dispatch")
+        ):
+            handle = clank_server._start_mcp_server(_FakeAdapter())
+
+        self.assertIsNone(handle)
+
+    def test_a_missing_adapter_returns_no_handle_rather_than_an_empty_one(self):
+        clank_server = _clank_server_module()
+        mcp_hello.bind_disk_adapter(None)
+
+        with mock.patch.object(mcp_hello, "build_server") as build:
+            handle = clank_server._start_mcp_server(None)
+
+        build.assert_not_called()
+        self.assertIsNone(handle)
+
+    def test_the_missing_adapter_log_names_the_tool_set_that_is_absent(self):
+        clank_server = _clank_server_module()
+        mcp_hello.bind_disk_adapter(None)
+
+        log = io.StringIO()
+        with mock.patch.object(sys, "stdout", log):
+            clank_server._start_mcp_server(None)
+
+        text = log.getvalue()
+        for name in (
+            "show",
+            "section_edit",
+            "get_repos",
+            "git_status",
+            "git_diff",
+            "git_branches",
+            "git_can_merge",
+            "git_can_rebase",
+        ):
+            self.assertIn(name, text)
+        self.assertNotIn("'hello_world' only", text)
+
+    def test_the_disk_adapter_is_handed_to_the_channel_that_is_served(self):
+        clank_server = _clank_server_module()
+        mcp_hello.bind_disk_adapter(None)
+        adapter = _FakeAdapter()
+
+        with mock.patch.object(
+            mcp_hello, "build_server", return_value=SimpleNamespace(name="stub")
+        ), mock.patch.object(
+            mcp_hello, "start_streamable_http"
+        ) as serve:
+            serve.return_value = mcp_hello.ServerHandle.channel_only()
+            handle = clank_server._start_mcp_server(adapter)
+
+        self.assertIs(mcp_hello.get_disk_adapter(), adapter)
+        self.assertIn(tool_registry.SHOW, mcp_hello.build_dispatch())
+
+        mcp_hello.bind_disk_adapter(None)
+        with mock.patch.object(
+            mcp_hello, "build_server", side_effect=OSError("no library")
+        ), mock.patch.object(
+            mcp_hello, "build_channel_handle", wraps=mcp_hello.build_channel_handle
+        ) as build_handle:
+            clank_server._start_mcp_server(adapter)
+
+        build_handle.assert_called_once_with(disk_adapter=adapter)
 
 
 if __name__ == "__main__":
