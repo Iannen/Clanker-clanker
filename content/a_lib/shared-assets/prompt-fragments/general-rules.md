@@ -1,3 +1,4 @@
+# test comment
 - default to restraint: do not modify files, emit edits, or take unrequested actions unless directed by user intent or active session instructions
 - session instructions take precedence over these general rules when they specify proactive steps
 - only tool calls declared below are valid
