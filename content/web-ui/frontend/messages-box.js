@@ -90,14 +90,6 @@ class MessagesBox extends EzUI {
         }
     };
 
-    // No 'message-updated' listener here. assistant-message.js used to
-    // dispatch that event from onTurnEntries, and this listener was the
-    // reason it did not work: a listener on this element patches this
-    // element, so it never reached the bubble's own links. The dispatch was
-    // removed from the bubble, and this listener went with it. Nothing
-    // dispatches the event any more, so keeping it would have left a live
-    // listener on a live element that reads as a live path to the next
-    // person.
     listeners = [
         { target: 'self', event: 'keydown', handler: this.#handleKeydown },
         { target: 'self', event: 'focusout', handler: this.#handleFocusout },
@@ -113,8 +105,8 @@ class MessagesBox extends EzUI {
 
     getSelectedMsg() { return this.#selectedMsg; }
 
-    setConversation({ repo_name, domain, prompt, basemsg }) {
-        this.#conversation = { repo_name, domain, prompt, basemsg: basemsg ?? null };
+    setConversation({ repo_name, domain, prompt, agent, basemsg }) {
+        this.#conversation = { repo_name, domain, prompt, agent: agent ?? null, basemsg: basemsg ?? null };
     }
 
     getConversation() { return this.#conversation; }
@@ -179,10 +171,6 @@ class MessagesBox extends EzUI {
 
     scrollToBottom() { this.wrapper.scrollTop = this.wrapper.scrollHeight; }
 
-    // One bubble is not one message. A turn that went text, call A, text,
-    // call B, answer is five entries on the wire and five messages here: the
-    // sequence a bubble holds is flattened in arrival order, and the bubble's
-    // own text is used only when the turn produced no sequence at all.
     getHistory() {
         const history = [];
 
@@ -223,10 +211,6 @@ class MessagesBox extends EzUI {
                 }
             }
 
-            // Dropped when genuinely empty. An assistant message carrying
-            // entries is structurally valid even with no text — it is the
-            // message that asked for the tool — and the branch above is why it
-            // survives rather than being filtered out here.
             if (isAssistant && message.content === '') continue;
 
             history.push({

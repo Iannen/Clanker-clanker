@@ -106,6 +106,10 @@ class SharedDomain(Domain): pass
 @dataclass
 class PudDomain(Domain): pass
 
+@dataclass
+class Agent(Entity):
+    name: str
+
 class RepoItem: pass
 
 @dataclass

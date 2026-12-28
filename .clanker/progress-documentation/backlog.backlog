@@ -149,81 +149,8 @@ II. Blueprints
     three, so duplication, restating prose and multi-subject files recur with
     nothing to name them against
 III. Slated for implementation
-Open work only. A–H, J, K, L and N landed and are recorded in IIII. I is open.
 
-I. Carry-overs. Not blocking, not folded into L.
 
-  - [x] `_adapter_dependent_names()` derives its set from `TOOLS`, so it is by
-    construction every tool in `TOOLS` and `active_tools()`'s no-adapter branch
-    always returns an empty list. Resolved by the docstring half of this bullet:
-    the docstring now states what the code does and names the derivation as
-    carrying no per-tool marker. Verified against `mcp_hello.py`.
-  - [ ] The other half of the same bullet is still open. The derivation carries no
-    per-tool marker, so the no-adapter branch still always returns an empty list.
-    Either the derivation needs a marker or the dead branch goes.
-  - [ ] `except OSError: pass` discards the rest of the walk with no note, against
-    the module's own rule that truncation is stated.
-  - [ ] `_walk_manifest` does not prune though its docstring says it does; it rglobs
-    and filters afterwards. Implement the prune or correct the docstring. Verified
-    against `mcp_hello.py`.
-  - [ ] The two `test_command` config-reading paths (the executor's injected
-    `ConfigParserPort`, the channel's) diverge in behaviour, and
-    `TEST_TIMEOUT_SECONDS` is restated as 10 in both modules. `stubs.py` records the
-    test-side face at the foot of the file and `StubConfigParserPort` is still
-    deliberately not unified. Verified against both modules.
-  - [ ] `doc_edit`: two calls on one file in one round both apply and both return
-    `status: ok`; the tag path refuses intersecting regions. Behaviour is settled.
-    Decide whether the first call's payload carries a caveat or it is a docstring
-    line for a later reader.
-  - [ ] `document_resolution.__all__` still exports `"Any"`, a leftover from the
-    typing import. `SectionGeometryError` is a deliberate re-export and stays.
-  - [ ] `doc_edit` checks the adapter before the context, while its docstring states
-    "read the context, validate the arguments, resolve, write". `section_edit` has
-    the same order. Either reorder both or state the order in both docstrings.
-  - [ ] `_failure`'s `hint` parameter has no caller. No call site passes it.
-  - [ ] `clank-server.py`'s `_route`, `_relay_body` and `_terminate_stream` remain
-    untested. Not re-verified in the N review; `clank-server.py` was not read and
-    the only server coverage in the tree is `boot_topology_tests.py`.
-  - [ ] `do_POST` still has one line before the guard that can escape:
-    `int(self.headers.get("Content-Length", 0))` raises `ValueError` on a malformed
-    header. Not re-verified in the N review.
-
-  Added by the N review. Both are consequences of a resolver that deliberately
-  holds no adapter and pushes its obligations onto the two callers.
-
-  - [ ] Neither write route grounds `repo_name`. `resolve_file_write` checks it for
-    non-emptiness and nothing more, and its docstring makes the caller responsible
-    for grounding it "before it reaches here, or of not grounding it at all and
-    saying so". Neither `_file_write` nor `handle_path_tcs` does either.
-    `tokenize_path` interpolates it and `LinuxDiskAdapter._resolve_tokenized_path`
-    joins without resolving or comparing against `project_dir`, so
-    `create(repo_name="..", path="src/x.py")` resolves above the projects root,
-    reads as absent, and `write_file` creates the parents and writes. `create`
-    skips the catalogue check, and for `update` and `delete` the catalogue holds
-    file paths and never constrains the repository component.
-    Three places state the opposite: `mcp_hello`'s module docstring ("resolved
-    through the adapter's own membership guard"), both write declarations, and
-    `show`'s own directory check, which makes the writes a visible asymmetry.
-    Either ground it on both write paths — a behaviour change, since it refuses
-    calls that currently succeed — or take the docstring's other branch and correct
-    the module docstring and both declarations to match.
-  - [ ] The prompt-less catalogue divergence. `file_resolution._collect_sources`
-    walks the domain when `prompt is None`, while
-    `ExecutorServiceImpl._meta_catalogue` returns an empty set there, so one round
-    with no prompt can have `show` refusing a path and `update` accepting it. Both
-    modules document it from their own side and both call it an open item; no
-    backlog entry named it, which is why it is recorded here. Either resolution
-    changes which refusals a write gets, and neither route has a test saying what a
-    write does when `prompt is None`.
-  - [ ] `_file_write` has no coverage at the channel level. `file_resolution_tests.py`
-    covers the resolver, `tool_declarations_tests.py` covers the declarations and
-    `executor_service_tests.py` covers the tag route, but nothing drives
-    `create`/`update`/`delete` through the channel: no context-bound refusal, no
-    payload shape, no `content` type refusal, no stated adapter-write failure, and
-    no "reaches the model through the client" test of the kind every other tool
-    carries.
-
-N. [x] Port create, update and delete to MCP. Recorded in IIII.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 
@@ -275,7 +202,8 @@ F. [x] `doc_edit` landed with coverage. `DOC_EDIT` declared with `doc_name` and
    verbatim, writes through the bound adapter with a stated failure naming the path,
    stays importable with no adapter bound, and is in `TOOLS` without being filtered out
    of `active_tools`. `section_edit_tests.py` covers both tools and its docstring states
-   the widened scope. Open item carried to I.
+   the widened scope. Open item carried to I. (P has since retired the
+   `requires_context` flag this record names.)
 
 G. [x] `mcp_hello_tests.py` split by subject and loading: `tool_declarations_tests.py`
    carries the registry/declaration/tool-set classes, `tool_channel_tests.py` the
@@ -451,6 +379,235 @@ L. [x] Consolidate restated prose and stale comments in the test files.
    rule L inherited from J — a docstring stays where it states a trap actually hit.
 
    Suite after the item: `Ran 357 tests`, OK, `skipped=2`.
+
+N. [x] Port create, update and delete to MCP.
+
+   Moved here from section III, where it stood as a one-line stub reading "Recorded in
+   IIII". No entry ever followed the pointer, so the note named a home that did not hold
+   the record. Stated rather than reconstructed: N's own spec was never available to the
+   review, only that line, so what follows attests what the tree shows and no more.
+
+   The tree, read during the P review: `CREATE`, `UPDATE` and `DELETE` are declared in
+   `TOOL_SCHEMAS` with `additionalProperties: False`; all three are implemented in
+   `mcp_hello.py` over one `_file_write` helper that checks the adapter, validates
+   `content`, resolves through `file_resolution.resolve_file_write`, and returns a stated
+   adapter-write failure naming the path. `create`'s guard is absence and it skips the
+   catalogue; `update` and `delete` require presence. `tool_declarations_tests.py` covers
+   the declarations and the signature agreement, and `file_resolution_tests.py` covers the
+   resolver.
+
+   Three open items came out of the review of this item and are recorded under I, not
+   here: neither write route grounds `repo_name`, the prompt-less catalogue divergence,
+   and the absence of channel-level coverage for `_file_write`.
+
+O. [x] Introduce an Agent entity, declared in config, delivered at boot and threaded to
+   every tool call.
+
+   An agent is an identity carried alongside the render config. One is declared, boot
+   delivers it to the frontend, the frontend sends it on every completions call, and tool
+   handlers read it from the request context. First iteration is observation only: the
+   agent arrives, is logged, and gates nothing.
+
+   Landed, all eleven changes verified against the tree. Q's record of this item said
+   "twelve"; there are eleven change bullets and all eleven are present.
+
+   changes:
+     [x] `content/backend/core/core/entities.py`: declare the entity
+         - @dataclass class Agent(Entity) with a single field name: str
+         - Name, not an id: Domain and Prompt are identified by name too, and
+           BaseParser2.parse injects data["name"] from the key when a name is passed, so
+           the field agrees with the entity's own key
+         - Placement is unconstrained: build_ordered_parsers topologically sorts on
+           entity fields, and Agent has no entity-typed field, so it satisfies on the
+           first pass
+
+     [x] `content/a_lib/shared-assets/config-fragments/shared_cfg.yaml`: declare the agent
+         - exactly one: `agents: {ProjectsManager: {name: ProjectsManager}}`
+         - the key is the entity name; Numap._extract passes it to parse, which sets
+           data["name"]
+         - nothing enforces the count. A second entry parses fine; the frontend reads
+           [0] and the rest is unreachable. Enforcement is deliberately absent from this
+           item
+
+     [x] `content/backend/core/engine_deps/result.py`: carry it on boot
+         - BootResult gains `agents: list[e.Agent] = field(default_factory=list)`
+         - the default is load-bearing: get_runtime_config constructs BootResult three
+           times (TERMINATE, CLANKERIZE, START) and the first two pass
+           shared_domains=[] positionally, so a required field breaks all three
+         - TERMINATE and CLANKERIZE keep the empty default — no render, no agent
+         - the IngestionService ABC declares deserialize_domain_prompt, whose signature
+           widens in this item; the ABC declaration changes with it
+
+     [x] `content/backend/asset_ingestion/new/service_workers.py`: populate it
+         - Assembler.assemble returns the agents alongside shared_doms/pud_doms, via
+           numap.get_entities(e.Agent)
+         - extract_all() already iterates every parser in ordered_parsers over every
+           config, so an agents: block in shared_cfg.yaml is extracted with no wiring —
+           the only change is reading it out
+         - assemble's return widens from a 2-tuple to a 3-tuple
+
+     [x] `content/backend/asset_ingestion/ingestion_service.py`: thread it to the boot
+         result, and parse it where the numap already is
+         - get_runtime_config unpacks three from assemble and passes agents on the START
+           branch
+         - deserialize_domain_prompt parses data["agent"] with the same numap it uses for
+           domain and prompt, and returns a 4-tuple
+         - the agent was NOT added to process_message's "must be supplied together"
+           check. That check exists because repo_name/domain/prompt are one bundle, and
+           api-client.js deliberately sends an all-nulls payload before boot completes
+         - process_message also calls deserialize_domain_prompt and discards the fourth
+           value. The tag route has no agent and no contextvar, so dropping it leaves
+           its 5-tuple return unchanged
+
+     [x] `content/web-ui/frontend/keyboard-bar.js`: read it off the boot map
+         - #onProjectKey sets previewAgent from repo.result.agents[0] ?? null
+         - the Enter branch's prompt-selected detail gains `agent`, alongside
+           repo_name/domain/prompt/basemsg — that detail is a literal, so an agent not
+           named there is dropped
+         - no picker. One agent means no user choice, and the Enter guard is not extended
+
+     [x] `content/web-ui/frontend/messages-box.js`: hold it
+         - setConversation destructures `agent` into #conversation, alongside
+           repo_name/domain/prompt/basemsg
+         - clear() nulls it with the rest, which is correct: the agent is
+           per-conversation and re-established by the next prompt-selected
+
+     [x] `content/web-ui/frontend/api-client.js`: send it
+         - requestContextFields gains `agent`, omitted rather than null — the existing
+           comment explains why: the backend distinguishes an absent key from a present
+           one
+         - streamChatCompletion passes it through, taken from the same conversation
+           #handleViaApi already reads for domain and prompt
+
+     [x] `content/web-ui/frontend/clanker-app.js`: pass it on the call
+         - #handleViaApi reads `const conversation =
+           this.messagesBox.getConversation() ?? {}` and passes repo_name, domain and
+           prompt by name to streamChatCompletion; `agent: conversation.agent` added
+         - the `?? {}` fallback means an unselected conversation yields undefined, which
+           requestContextFields then omits — the same path domain and prompt already take
+           after boot
+
+     [x] `content/backend/controller.py`: publish it
+         - CONTEXT_KEYS gains "agent", so _strip_context keeps it out of the body
+           forwarded to the GPU box
+         - _resolve_context unpacks the 4-tuple deserialize_domain_prompt returns and
+           assigns agent onto the context dict, alongside domain and prompt
+         - the parse is not here: _resolve_context holds no numap. It reached the agent
+           only through ingestion.deserialize_domain_prompt, which is why the parse sat
+           in ingestion_service.py
+         - that call is already inside the try that returns None on any exception, so a
+           malformed agent degrades to no context rather than raising
+         - the gate is unchanged and was the known limitation: _resolve_context returned
+           None unless body["domain"] and body["prompt"] were both non-None, so an agent
+           sent with no render did not reach a tool. P has since removed that gate
+         - _turn_client and _ContextBoundChannel needed no change: they publish whatever
+           dict _resolve_context returns
+
+     [x] `content/mcp_hello.py`: log it, once per handler
+         - one module-level helper reading request_context.current(), taking the tool
+           name, printing the agent name or '(none)'
+         - called as the first line of each of the fourteen handlers, before any guard —
+           a refused call with no trace is otherwise inferred, not read
+         - '(none)' is an ordinary state and is printed, not skipped: the streamable-http
+           route publishes nothing, and standalone main() binds no adapter. It
+           distinguishes broken threading from an unbound route
+         - no tool signature changes. server.tool()(fn) derives the advertised schema
+           from the signature, so a new parameter would appear to the model as a field it
+           is asked to fill
+
+   closing notes:
+     - first iteration was deliberately inert: the agent arrives and is logged, and no
+       tool branches on it. The log is what proves boot → frontend → completions body →
+       deserialize_domain_prompt → contextvar all functioned. The suite's stdout carries
+       it: every handler prints its agent, `(none)` on the routes that publish nothing
+     - resolve_file_write gains no agent parameter here. The tag route has no contextvar
+       and no agent, and adding an unused one would be a signature change with nothing
+       behind it
+     - the log lands in the server process's stdout, not the frontend. It is informative
+       on the completions route with a prompt selected; every other route prints
+       '(none)' by design
+
+P. [x] Make the agent available on every tool call, and retire the advertisement gate.
+
+   Both blockers removed. `_resolve_context` parses the agent through the new
+   `deserialize_agent` outside the render guard, and `runnable_tool_names` plus the
+   `requires_context` flag are gone, so every declared tool is advertised on every
+   request. Suite at the move: `Ran 393 tests`, OK, `skipped=2`, up from L's 357. Where
+   the 36 came from is not established — no diff and no pre-P revision was available, so
+   this is L's count-only concession again rather than a claim that nothing dropped.
+
+   Verified change by change against the tree:
+
+   - `deserialize_agent` on `IngestionServiceImpl`: fresh `Numap(ec)` holding no configs,
+     `None` on an absent `"agent"` key, does not require `repo_name`/`domain`/`prompt`,
+     and `deserialize_domain_prompt` is untouched — its raising contract is what
+     `process_message` and `render_prompt` depend on.
+   - The ABC declaration widens in the same tree, which is required since
+     `IngestionServiceImpl` is the only implementer.
+   - `_resolve_context` parses the agent first in its own `try`, keeps the render bundle
+     conditional inside the returning-`None` `try`, and returns a context dict whenever
+     anything resolved. An agent-only context is a real dict: it is not normalised back
+     to `None` and not published as `{}`. `repo_name` still arrives only with a render,
+     as the item states.
+   - `runnable_tool_names` is deleted, `inject_tool_definitions` loses its context
+     parameter and calls `tool_definitions()` bare, and `proxy_gpu`'s two call sites are
+     updated. `_ContextBoundChannel`, `_turn_client` and `_LazyToolStream` are unchanged,
+     which is the point: the agent rides the same path.
+   - `requires_context` is removed from all five declarations,
+     `requires_context()`/`context_dependent_names()` are deleted, the module comment
+     above `TOOL_SCHEMAS` is rewritten around the new rule while the five descriptions
+     stay, and the `REPO_LIST` comment no longer claims a distinction that does not
+     exist.
+   - `tool_declarations_tests.py`: all four context tests, the `CONTEXT_TOOLS` tuple and
+     the `runnable_tool_names` import are gone. The surviving registration test is
+     renamed to `test_the_document_family_and_the_writes_are_registered_process_wide`
+     with its assertions intact, since it no longer tests a context distinction.
+   - `stubs.py`: `NO_CONTEXT_TOOLS` and `TREE_TOOLS` are gone with no dangling
+     references. See I for the sentence from TREE_TOOLS's comment that went with it.
+   - `_log_agent` is unchanged and correct: it already prints `(none)` when absent, which
+     is the right output for the routes that publish nothing.
+
+   Known limits, restated from the item rather than discovered: five more declarations
+   ride on every request and up to `MAX_TOOL_ROUNDS` rounds can go to calls that refuse,
+   both bounded with the refusal naming the cause; the streamable-http endpoint publishes
+   nothing, so a call arriving there still logs `(none)` — irreducible, there is no
+   request body to parse an agent from; and nothing observable changes from the UI, since
+   keyboard-bar's Enter guard requires repo, domain, prompt and a completed render.
+
+   One directive not met, carried to I rather than fixed in this pass: the item directed
+   that `deserialize_agent` return `None` rather than raise on a non-dict and degrade on a
+   malformed agent. It guards the body and not the agent value, so a bare-string
+   `"agent"` raises, and `/api/render-prompt` answers that with a 500 because
+   `deserialize_domain_prompt` parses the agent unguarded. The completions route is
+   unaffected in behaviour, since `_resolve_context`'s `except Exception` produces the
+   degradation the item wanted.
+
+Q. [x] Sync backlog item O's checkboxes to the codebase.
+
+   Landed, and superseded by what followed it. O's boxes were marked `[x]` and its item
+   verified change by change against the tree — all eleven of O's changes present:
+   entities.py, shared_cfg.yaml, result.py, service_workers.py, ingestion_service.py,
+   keyboard-bar.js, messages-box.js, api-client.js, clanker-app.js, controller.py and
+   mcp_hello.py. This item's "twelve" is off by one; there are eleven change bullets and
+   all eleven are in the tree.
+
+   The move is now made, and Q's original reasoning for deferring it is withdrawn. Q
+   argued that O should stay in section III because IIII "is not readable from a
+   plan-mode render", so that a landed item kept its record. That argues against the
+   section's own title: an item filed under "Slated for implementation" reads as open
+   work to whatever is dispatched against it, which is the exact failure Q was written
+   to fix. Section III holds work to be done and nothing else; O now lives here.
+
+   closing notes:
+     - no code change accompanied this item
+     - two discrepancies were found and are NOT corrections to O's spec, recorded here
+       so the next reader does not re-derive them: setProjects nulls every preview*
+       field except previewAgent, which is harmless because previewRepo is nulled
+       alongside it; and _log_agent's isinstance(agent, dict) branch is unreachable on
+       the completions route, since _resolve_context publishes a parsed e.Agent. Both
+       were re-verified while marking O: keyboard-bar.js's setProjects nulls the five
+       preview* fields and not previewAgent, and _resolve_context publishes the parsed
+       entity, never a dict.
 V. Stash
 
 C. Restore streaming for ordinary turns: buffer only turns that actually

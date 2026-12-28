@@ -14,11 +14,8 @@ CREATE = "create"
 UPDATE = "update"
 DELETE = "delete"
 
-# Repository discovery and read-side git. None of these declares
-# ``requires_context``: the repository is a model-supplied argument, and the two
-# discovery tools read the tree rather than render config. A context-bound tool
-# refuses over streamable-http, and discovery being unusable there would be the
-# worse outcome.
+# Repository discovery and read-side git. The repository is a model-supplied
+# argument, and the discovery tools read the tree rather than render config.
 REPO_LIST = "get_repos"
 REPO_MANIFEST = "repo_manifest"
 RUN_TESTS = "run_tests"
@@ -31,11 +28,13 @@ GIT_CAN_REBASE = "git_can_rebase"
 # name -> declaration. `parameters` is a JSON Schema object; every tool refuses
 # unknown keys.
 #
-# A declaration may carry ``requires_context: True``. That marks a tool whose
-# behaviour is defined by config the render was assembled from, which a
-# completions request supplies in its body rather than in the tool arguments,
-# so the tool can only run on a request that carries that config. The filtering
-# it drives therefore removes it from what such a request is shown.
+# Every declared tool is advertised on every request, including the five whose
+# subject is config the render was assembled from. Each of those five says in
+# its own description that the document or the catalogue entry is resolved from
+# the render, and each refuses with a stated cause when a request carries none.
+# A refusal a model can read is the shape used throughout this channel; hiding
+# the declaration instead would narrow what the model is offered without saying
+# why.
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     SHOW: {
         "name": SHOW,
@@ -115,7 +114,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "required": ["doc_name", "section_header", "content"],
             "additionalProperties": False,
         },
-        "requires_context": True,
     },
     DOC_EDIT: {
         "name": DOC_EDIT,
@@ -150,7 +148,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "required": ["doc_name", "content"],
             "additionalProperties": False,
         },
-        "requires_context": True,
     },
     CREATE: {
         "name": CREATE,
@@ -194,7 +191,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "required": ["repo_name", "path", "content"],
             "additionalProperties": False,
         },
-        "requires_context": True,
     },
     UPDATE: {
         "name": UPDATE,
@@ -237,7 +233,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "required": ["repo_name", "path", "content"],
             "additionalProperties": False,
         },
-        "requires_context": True,
     },
     DELETE: {
         "name": DELETE,
@@ -273,7 +268,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "required": ["repo_name", "path"],
             "additionalProperties": False,
         },
-        "requires_context": True,
     },
     REPO_LIST: {
         "name": REPO_LIST,
@@ -542,10 +536,9 @@ def _declaration(schema: dict[str, Any]) -> dict[str, Any]:
 def tool_definitions(names: Iterable[str] | None = None) -> list[dict[str, Any]]:
     """The declaration list in the shape a completions request expects.
 
-    ``names`` restricts the list; None means every declared tool. The filter
-    exists because this list is what the model is told it may call, and a tool
-    that refuses without a resolved request context would be advertised to a
-    request that cannot supply one.
+    ``names`` restricts the list; None means every declared tool. The proxy
+    passes no restriction, so a request is advertised the whole set and a tool
+    that needs config it does not carry says so when it is called.
     """
     if names is None:
         return [_declaration(schema) for schema in TOOL_SCHEMAS.values()]
@@ -554,22 +547,6 @@ def tool_definitions(names: Iterable[str] | None = None) -> list[dict[str, Any]]
         for name in names
         if name in TOOL_SCHEMAS
     ]
-
-
-def requires_context(name: str) -> bool:
-    """Whether ``name`` can only run on a request carrying config context.
-
-    An undeclared name is not context-dependent: the caller is filtering a list
-    it is about to build, and a name it does not have cannot be refused on
-    this ground.
-    """
-    schema = TOOL_SCHEMAS.get(name)
-    return bool(schema) and bool(schema.get("requires_context", False))
-
-
-def context_dependent_names() -> list[str]:
-    """The declared tools that need a resolved request context."""
-    return [name for name in TOOL_SCHEMAS if requires_context(name)]
 
 
 def lookup(name: str) -> dict[str, Any] | None:

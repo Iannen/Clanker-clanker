@@ -1,130 +1,3 @@
-"""The clanker MCP server.
-
-Fourteen tools, declared once in ``tool_registry.TOOL_SCHEMAS`` and served through
-one list here. ``show`` reads one project-relative file, ``section_edit``
-replaces the body of one section of one rendered document, ``doc_edit`` replaces
-a rendered document in full, ``create`` / ``update`` / ``delete`` write one file,
-and ``get_repos`` lists the repositories the render names. ``repo_manifest`` lists
-one repository's paths so a path can be grounded before ``show`` reads it, and
-``run_tests`` runs the operator's configured test command. The remaining five —
-``git_status``, ``git_diff``, ``git_branches``, ``git_can_merge`` and
-``git_can_rebase`` — read git state from one named repository.
-
-The git tools are read side only. They compare refs, list branches and predict
-what a merge or rebase would do; no merge, no rebase, no branch and no commit is
-created, moved or deleted. That boundary is the reason ``git_ops.GitCliReader``
-is the only git surface imported here, and the write contract stays ABC-only.
-``run_tests`` is the one tool that runs something, and it is the exception that
-proves the rule: the command comes from operator configuration and never from a
-model argument, which is why its declaration takes a repository and nothing
-else. ``doc_edit`` is destructive in the sense that the document it replaces is
-discarded rather than superseded; ``update`` is destructive in the same sense for
-a file.
-
-``create``, ``update`` and ``delete`` are the MCP face of the tag shapes of the
-same names. They are a port, not a retirement: the tag grammar in
-``assistant_message_parser`` still dispatches, so the write side answers on two
-routes. What both routes share is ``file_resolution``, which owns the guards, the
-tokenization and the refusal sentence, so a model told a path already exists is
-told the same thing either way. ``show`` is deliberately not part of that: the
-resolver is write-side, and show's catalogue and presence refusals stay inline.
-
-Every one of the fourteen needs somewhere to read from, so the module gains a
-bound disk adapter. It is bound by ``build_server`` / ``build_dispatch`` /
-``build_channel_handle`` when the caller passes one — ``clank-server.py`` hands
-in the adapter it built in ``main()``. With nothing bound there is no tree, so
-no tool can produce a reading: every call refuses rather than falling back to
-the asset root or the projects root, ``active_tools`` returns nothing, and
-``clank-server._start_mcp_server`` returns no handle at all so the box body is
-sent unmodified. A call reaching the channel with no adapter bound is still
-answered by the refusal inside the tool, which is what happens over the
-streamable-http endpoint if the process was started without a tree.
-
-The git readers, ``repo_manifest`` and ``run_tests`` return a plain string, and
-refusals from them do too. A formatted string passes through
-``MCPClient.as_tool_content`` untouched; a dict would arrive as JSON, and a
-refusal rendered as JSON is harder to read than the same words as prose.
-``show``, ``section_edit``, ``doc_edit`` and the three writes keep their dict
-payloads — they predate this change, and the model reads either shape from them.
-
-No absolute filesystem path reaches the model from any of them. ``show``, the
-three writes and the git tools name a repository and a project-relative path,
-and ``run_tests`` names the command and the exit code without echoing the
-directory it ran in, which is a filesystem fact about the host rather than
-something the model can act on. The tokenized path the resolver returns is an
-internal value; it is not echoed into a result.
-
-``section_edit``, ``doc_edit`` and the three writes differ from ``show`` in what
-they are given. A path is something the model can supply, so ``show`` takes it as
-an argument; which document ``doc_name`` names, and where it sits, is a fact
-about the render, so neither takes a repository or path argument and both resolve
-from the request context the channel publishes. The three writes take a path, but
-their catalogue is a fact about the render, so they resolve against the same
-context. A call that arrives with no context bound — the streamable-http
-endpoint carries none — is refused with a stated reason rather than guessed at.
-Neither ``repo_manifest`` nor ``run_tests`` sets ``requires_context``: both read
-the tree, and discovery being unusable over streamable-http would be the worse
-outcome.
-
-The repository argument is model-supplied everywhere a repository is needed, and
-grounded the same way everywhere: ``get_repos`` reads it from the adapter, and
-the rest resolve it through the adapter's own membership guard, so the accepted
-set cannot drift from the projects the render names. A refusal names the
-repository that was asked for and lists the ones that exist.
-
-The formatting here is deliberately duplicated rather than shared with
-``render_service.py``. The two routes format independently — one renders a
-harness reply from parsed tag nodes, this one answers a tool call — and the tag
-route is retired rather than merged into, so there is no shared consumer to
-factor into. Carrying the same reading matters, though, because the two must not
-disagree about what the data means. In particular an empty ``conflicting_files``
-beside a non-empty hint means conflicts were never simulated and must never be
-phrased as clean, and ``can_rebase`` declines on every call and must surface its
-hint.
-
-Output is capped where a reading can be arbitrarily long: 60 listed paths, 400
-patch lines and 400 lines of test output, with truncation stated in the output
-rather than applied silently. An uncapped ``git_diff`` patch or an uncapped test
-run is a context blow-up, not a useful answer.
-
-Three surfaces, all built from the same tool list:
-
-- streamable-http, started by ``clank-server.py`` for external MCP clients and
-  selectable here with ``--http``;
-- an in-process channel (``InProcessChannel``), which is what the proxy uses to
-  execute a call. It dispatches through ``build_dispatch`` and so needs no HTTP
-  round trip and no running server;
-- stdio, the default here, so ``python mcp_hello.py`` is a manual check: a
-  client writes JSON-RPC ``tools/list`` and ``tools/call`` to stdin and reads
-  the replies on stdout.
-
-The stdio and ``--http`` routes bind no adapter, because wiring a tree needs
-``--projects-root`` and friends that the manual path does not have. They
-therefore advertise no tool. ``python mcp_hello.py`` still answers
-``tools/list`` and reports the empty set rather than failing.
-
-python-mcp is imported inside ``build_server`` and nowhere at module scope, so
-this module stays importable when the library is absent — the dispatch table
-and the in-process channel cost nothing.
-
-The two halves are built separately for that reason. ``start_streamable_http``
-needs the library and a bindable port; ``build_channel_handle`` needs neither,
-and is what the caller falls back to when the endpoint cannot start. A missing
-library therefore costs the MCP endpoint, not the proxy's ability to run the
-tool.
-
-``build_server`` registers via ``server.tool()``, which derives the wire
-schema from the function signature. ``TOOL_SCHEMAS`` is hand-written. Nothing
-here reconciles them; the tests assert the two agree. The three write tools are
-additionally named ``create``, ``update`` and ``delete`` to match their declared
-names, because registration records the function's ``__name__``.
-
-``SERVER_NAME`` and this module's own name are misnomers for a server carrying
-fourteen tools rather than a hello-world probe. Cosmetic, and deliberately left
-alone: renaming either touches every importer, and nothing here depends on the
-names being accurate.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -157,7 +30,7 @@ from backend.tooling.tool_registry import (
     UPDATE,
 )
 
-if TYPE_CHECKING:  # typing only: keeps the module importable when the backend is absent
+if TYPE_CHECKING:
     from backend.core import entities as e
     from backend.core.engine_deps import DiskPort
 
@@ -193,7 +66,6 @@ _MANIFEST_SHOW_ASYMMETRY = (
 
 
 def bind_disk_adapter(adapter: "DiskPort | None") -> None:
-    """Bind the adapter the tools read and write through. None unbinds it."""
     global _DISK_ADAPTER
     _DISK_ADAPTER = adapter
 
@@ -202,11 +74,19 @@ def get_disk_adapter() -> "DiskPort | None":
     return _DISK_ADAPTER
 
 
+def _log_agent(tool_name: str) -> None:
+    context = request_context.current()
+    agent = context.get("agent") if context is not None else None
+    name = getattr(agent, "name", None)
+    if name is None and isinstance(agent, dict):
+        name = agent.get("name")
+    print(f"[{SERVER_NAME}] {tool_name}: agent {name if name else '(none)'}")
+
+
 def _failure(
     message: str,
     path: str | None = None,
 ) -> dict[str, Any]:
-    """A stated per-call failure, as a dict. Used by ``show``, the document tools and the three writes."""
     payload: dict[str, Any] = {"status": "error", "error": message}
     if path is not None:
         payload["path"] = path
@@ -214,7 +94,6 @@ def _failure(
 
 
 def _path_string(path: Any) -> str:
-    """The path or repository as the caller supplied it, for echoing in a failure."""
     return path if isinstance(path, str) else ""
 
 
@@ -226,14 +105,12 @@ def _no_adapter_message() -> str:
 
 
 def _refusal(message: str, repo_name: Any) -> str:
-    """A git tool's refusal, as prose naming the repository it was about."""
     return (
         f"{message} (repo_name: {_path_string(repo_name) or '(missing)'})"
     )
 
 
 def _git_failure(ex: GitOpsError, repo_name: Any) -> str:
-    """A raised ``GitOpsError`` as prose, carrying both halves of it."""
     hint = getattr(ex, "hint", None)
     return _refusal(
         f"{ex.message}" + (f" — note: {hint}" if hint else ""), repo_name
@@ -241,7 +118,6 @@ def _git_failure(ex: GitOpsError, repo_name: Any) -> str:
 
 
 def _resolve_repo_root(repo_name: Any) -> tuple[Path | None, str | None]:
-    """``repo_name`` to a repository path, or the refusal that says why not."""
     adapter = _DISK_ADAPTER
     if adapter is None:
         return None, _refusal(_no_adapter_message(), repo_name)
@@ -280,12 +156,10 @@ def _resolve_repo_root(repo_name: Any) -> tuple[Path | None, str | None]:
 
 
 def _reader(root: Path) -> GitCliReader:
-    """A reader for one already-validated repository, built per call."""
     return GitCliReader(root)
 
 
 def _require_ref(name: str, value: Any, repo_name: Any) -> str | None:
-    """Why a ref argument may not be used, or None if it may be."""
     if not isinstance(value, str) or not value.strip():
         return _refusal(
             f"{name} is required and must be a non-empty ref naming a commit in "
@@ -296,7 +170,6 @@ def _require_ref(name: str, value: Any, repo_name: Any) -> str | None:
 
 
 def _list_or_none(items: tuple[str, ...] | list[str], cap: int = MAX_LISTED_FILES) -> list[str]:
-    """Render a path list, saying so when it was capped."""
     listed = list(items[:cap])
     if len(items) > cap:
         listed.append(f"… and {len(items) - cap} more")
@@ -316,7 +189,6 @@ def _format_repos(entries: list[str]) -> str:
 
 
 def _format_repo_entry(name: str, status) -> str:
-    """One repository's line in ``get_repos``, carrying more than the branch."""
     branch = status.current_branch if status.current_branch else "(detached head)"
     parts = [f"branch: {branch}", f"dirty: {'yes' if status.is_dirty else 'no'}"]
     if status.has_main and status.has_dev:
@@ -395,7 +267,6 @@ def _format_branches(names: tuple[str, ...], prefix: str | None) -> str:
 
 
 def _format_preflight(tool: str, report) -> str:
-    """Format a merge or rebase prediction."""
     lines = [f"<{tool}>"]
     lines.append(
         "prediction only: this call reads git state and applies nothing — "
@@ -429,21 +300,12 @@ def _format_preflight(tool: str, report) -> str:
 
 
 def _manifest_is_excluded(path: Path) -> bool:
-    """Whether ``path`` matches the exclusion set, at any depth.
-
-    Every component is tested, not only the leaf. ``path.name`` is the last
-    component alone, so on a relative path ``.git/config`` compares as
-    "config": testing only the leaf listed every file beneath an excluded
-    directory, and the set printed in the output was then not the set applied.
-    The suffix is a property of the file, so it is read off the leaf.
-    """
     if any(part in MANIFEST_EXCLUDED_DIRS for part in path.parts):
         return True
     return path.suffix in MANIFEST_EXCLUDED_SUFFIXES
 
 
 def _walk_manifest(base: Path, scope: Path) -> list[Path]:
-    """Every file beneath ``scope`` that survives the fixed exclusion set."""
     found: list[Path] = []
     try:
         for candidate in sorted(scope.rglob("*")):
@@ -458,7 +320,7 @@ def _walk_manifest(base: Path, scope: Path) -> list[Path]:
 
 
 def show(repo_name: str, path: str) -> dict[str, Any]:
-    """Read one file from one project."""
+    _log_agent(SHOW)
     adapter = _DISK_ADAPTER
     if adapter is None:
         return _failure(_no_adapter_message(), _path_string(path))
@@ -524,11 +386,6 @@ def show(repo_name: str, path: str) -> dict[str, Any]:
 
 
 def _write_context() -> tuple[Any, Any]:
-    """The domain and prompt bound to this call, or None where nothing is bound.
-
-    An unbound context is not a failure here — the resolver says so, with the
-    same sentence the tag route is given. Reading it is a lookup, not a verdict.
-    """
     context = request_context.current()
     if context is None:
         return None, None
@@ -536,12 +393,6 @@ def _write_context() -> tuple[Any, Any]:
 
 
 def _path_present(adapter: "DiskPort", tokenized_path: str) -> bool:
-    """Presence, as the resolver asks it.
-
-    Any read failure answers absent, which is the same reading the tag route's
-    fingerprint takes. Narrowing that is a separate item, and the two routes must
-    agree on it before either can be changed.
-    """
     try:
         adapter.get_file_contents(tokenized_path)
     except Exception:
@@ -555,12 +406,6 @@ def _file_write(
     path: str,
     content: str | None = None,
 ) -> dict[str, Any]:
-    """The shared body of ``create``, ``update`` and ``delete``.
-
-    Order is: adapter, then the resolver's guards, then the disk. Nothing touches
-    the disk before the last refusal. ``content`` is None for ``delete``, which
-    takes no content argument at all.
-    """
     adapter = _DISK_ADAPTER
     if adapter is None:
         return _failure(_no_adapter_message(), _path_string(path))
@@ -612,22 +457,22 @@ def _file_write(
 
 
 def create(repo_name: str, path: str, content: str) -> dict[str, Any]:
-    """Write a new file. Refuses a path that already exists."""
+    _log_agent(CREATE)
     return _file_write(file_resolution.CREATE, repo_name, path, content)
 
 
 def update(repo_name: str, path: str, content: str) -> dict[str, Any]:
-    """Replace an existing file in full. Refuses a path that does not exist."""
+    _log_agent(UPDATE)
     return _file_write(file_resolution.UPDATE, repo_name, path, content)
 
 
 def delete(repo_name: str, path: str) -> dict[str, Any]:
-    """Remove one file. Refuses a path that does not exist."""
+    _log_agent(DELETE)
     return _file_write(file_resolution.DELETE, repo_name, path)
 
 
 def repo_manifest(repo_name: str, path: str | None = None) -> str:
-    """One repository's paths, so a path can be grounded before ``show``."""
+    _log_agent(REPO_MANIFEST)
     root, failure = _resolve_repo_root(repo_name)
     if failure is not None:
         return failure
@@ -717,7 +562,6 @@ def repo_manifest(repo_name: str, path: str | None = None) -> str:
 
 
 def _read_test_command(root: Path) -> tuple[str, str | None]:
-    """The configured test command, or a stated reading saying there is none."""
     try:
         from backend.core import entities as e
 
@@ -757,7 +601,7 @@ def _read_test_command(root: Path) -> tuple[str, str | None]:
 
 
 def run_tests(repo_name: str) -> str:
-    """Run the repository's configured test command and report the output."""
+    _log_agent(RUN_TESTS)
     root, failure = _resolve_repo_root(repo_name)
     if failure is not None:
         return failure
@@ -822,7 +666,7 @@ def run_tests(repo_name: str) -> str:
 
 
 def section_edit(doc_name: str, section_header: str, content: str) -> dict[str, Any]:
-    """Replace the body of one section of one rendered document."""
+    _log_agent(SECTION_EDIT)
     adapter = _DISK_ADAPTER
     if adapter is None:
         return _failure(_no_adapter_message())
@@ -897,29 +741,7 @@ def section_edit(doc_name: str, section_header: str, content: str) -> dict[str, 
 
 
 def doc_edit(doc_name: str, content: str) -> dict[str, Any]:
-    """Replace one rendered document in full.
-
-    ``content`` is the whole new document, section markers included. Nothing is
-    merged and nothing is preserved: the previous document is discarded, so a
-    caller sending a body rather than a document silently destroys the rest of
-    the file. That is why the declaration says the whole document is replaced,
-    and why ``section_edit`` — not this — is the tool for a partial change.
-
-    There is no region computation and no truncation spec consulted. The
-    executor's ``spec is None -> (0, len(raw))`` branch exists for a file
-    declaring no sections; here the spec is irrelevant, which is the difference
-    from ``section_edit`` rather than a subset of it. The document is read only
-    to be replaced, so nothing is read at all.
-
-    Order is: adapter, then the context, then the arguments, then resolve, then
-    write. Nothing touches the disk before the last refusal.
-
-    Two ``doc_edit`` calls on one document in one round are both applied, and
-    both return ``status: ok``. Each call rewrites the whole file, so the second
-    wins and the first is gone without either caller being told. That is the
-    settled behaviour of this route and not a defect to fix here; the tag route
-    refuses intersecting regions instead, so the two disagree by design.
-    """
+    _log_agent(DOC_EDIT)
     adapter = _DISK_ADAPTER
     if adapter is None:
         return _failure(_no_adapter_message())
@@ -970,7 +792,7 @@ def doc_edit(doc_name: str, content: str) -> dict[str, Any]:
 
 
 def get_repos() -> str:
-    """Every project the render names, with its git identity where readable."""
+    _log_agent(REPO_LIST)
     adapter = _DISK_ADAPTER
     if adapter is None:
         return _refusal(_no_adapter_message(), "")
@@ -1010,7 +832,7 @@ def get_repos() -> str:
 
 
 def git_status(repo_name: str) -> str:
-    """One repository's working state."""
+    _log_agent(GIT_STATUS)
     root, failure = _resolve_repo_root(repo_name)
     if failure is not None:
         return failure
@@ -1028,7 +850,7 @@ def git_status(repo_name: str) -> str:
 
 
 def git_diff(repo_name: str, base: str, target: str, patch: bool = False) -> str:
-    """The paths differing between two refs, and optionally the diff body."""
+    _log_agent(GIT_DIFF)
     root, failure = _resolve_repo_root(repo_name)
     if failure is not None:
         return failure
@@ -1058,15 +880,13 @@ def git_diff(repo_name: str, base: str, target: str, patch: bool = False) -> str
 
 
 def git_branches(repo_name: str, prefix: str | None = None) -> str:
-    """The local branches of one repository."""
+    _log_agent(GIT_BRANCHES)
     root, failure = _resolve_repo_root(repo_name)
     if failure is not None:
         return failure
 
     if prefix is not None and not isinstance(prefix, str):
-        return _refusal(
-            "prefix is optional and must be a string or omitted", repo_name
-        )
+        return _refusal("prefix is optional and must be a string or omitted", repo_name)
 
     prefix = prefix.strip() if isinstance(prefix, str) else None
 
@@ -1083,7 +903,7 @@ def git_branches(repo_name: str, prefix: str | None = None) -> str:
 
 
 def git_can_merge(repo_name: str, child: str, parent: str) -> str:
-    """Predict whether ``child`` would merge into ``parent``. Applies nothing."""
+    _log_agent(GIT_CAN_MERGE)
     root, failure = _resolve_repo_root(repo_name)
     if failure is not None:
         return failure
@@ -1106,7 +926,7 @@ def git_can_merge(repo_name: str, child: str, parent: str) -> str:
 
 
 def git_can_rebase(repo_name: str, child: str, parent: str) -> str:
-    """Predict whether ``child`` would rebase onto ``parent``. Applies nothing."""
+    _log_agent(GIT_CAN_REBASE)
     root, failure = _resolve_repo_root(repo_name)
     if failure is not None:
         return failure
@@ -1147,17 +967,10 @@ TOOLS: list[tuple[str, Callable[..., Any]]] = [
 
 
 def _adapter_dependent_names() -> frozenset[str]:
-    """The declared tools that need somewhere to read from.
-
-    Derived from ``TOOLS``, so by construction it is every declared tool and the
-    no-adapter branch of ``active_tools`` returns an empty list. The derivation
-    carries no per-tool marker today; the carry-over about that is open under I.
-    """
     return frozenset(name for name, _fn in TOOLS)
 
 
 def active_tools() -> list[tuple[str, Callable[..., Any]]]:
-    """The tools this process can serve right now."""
     if _DISK_ADAPTER is None:
         unavailable = _adapter_dependent_names()
         return [entry for entry in TOOLS if entry[0] not in unavailable]
@@ -1165,23 +978,20 @@ def active_tools() -> list[tuple[str, Callable[..., Any]]]:
 
 
 def build_dispatch(disk_adapter: "DiskPort | None" = None) -> dict[str, Callable[..., Any]]:
-    """The call table the in-process channel dispatches through."""
     if disk_adapter is not None:
         bind_disk_adapter(disk_adapter)
     return {name: fn for name, fn in active_tools()}
 
 
 def python_mcp_available() -> bool:
-    """Whether the server library is importable."""
     try:
-        import mcp.server.mcpserver  # noqa: F401
+        import mcp.server.mcpserver
     except ImportError:
         return False
     return True
 
 
 def build_server(disk_adapter: "DiskPort | None" = None):
-    """The MCP server, registered but not started."""
     if disk_adapter is not None:
         bind_disk_adapter(disk_adapter)
 
@@ -1194,8 +1004,6 @@ def build_server(disk_adapter: "DiskPort | None" = None):
 
 
 class ServerHandle:
-    """A tool channel, optionally a running streamable-http server."""
-
     def __init__(
         self,
         server,
@@ -1212,17 +1020,14 @@ class ServerHandle:
 
     @classmethod
     def channel_only(cls) -> "ServerHandle":
-        """A handle with a channel and no server, no transport, no thread."""
         return cls(server=None, uvicorn_server=None, thread=None)
 
     @property
     def channel(self):
-        """The in-process dispatch surface the proxy executes through."""
         return self._channel
 
     @property
     def has_endpoint(self) -> bool:
-        """Whether this handle exposes an MCP endpoint."""
         return self.url is not None
 
     @property
@@ -1230,7 +1035,6 @@ class ServerHandle:
         return self.thread is not None and self.thread.is_alive()
 
     def stop(self) -> None:
-        """Ask the server to exit and wait for the thread, best effort."""
         if self.uvicorn_server is not None:
             self.uvicorn_server.should_exit = True
         if self.thread is not None:
@@ -1238,7 +1042,6 @@ class ServerHandle:
 
 
 def build_channel_handle(disk_adapter: "DiskPort | None" = None) -> ServerHandle:
-    """The channel-only route to ``InProcessChannel``."""
     if disk_adapter is not None:
         bind_disk_adapter(disk_adapter)
     return ServerHandle.channel_only()
@@ -1250,7 +1053,6 @@ def start_streamable_http(
     port: int = DEFAULT_PORT,
     path: str = DEFAULT_HTTP_PATH,
 ) -> ServerHandle:
-    """Serve ``server`` over streamable-http on a daemon thread."""
     import uvicorn
 
     app = server.streamable_http_app()
@@ -1284,8 +1086,6 @@ def start_streamable_http(
 
 
 class InProcessChannel:
-    """Dispatches a tool call inside this process."""
-
     def __init__(self, dispatch: dict[str, Callable[..., Any]] | None = None):
         self._dispatch = dispatch if dispatch is not None else build_dispatch()
 

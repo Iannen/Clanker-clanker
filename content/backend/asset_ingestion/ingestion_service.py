@@ -43,8 +43,6 @@ class IngestionServiceImpl(d.IngestionService):
         except d.FileAccessError as ex: return d.UnreadableRepo(filereq.name, filereq.value, str(ex))
 
     def get_runtime_config(self, repo_name: str) -> d.BootResult:
-        """Total over repo_name: an unreadable repo yields TERMINATE with a populated
-        report rather than raising, so one bad directory cannot take the boot map down."""
         ec = ErrorCollector()
         clank_classifier = ItemClassifier(ec)
         pud_classifier = ItemClassifier(ec)
@@ -92,20 +90,15 @@ class IngestionServiceImpl(d.IngestionService):
 
         clank_classifier.complain()
         pud_result = pud_classifier.evaluate()
-        # Unconditional: complaints must reach the collector whatever the verdict, or
-        # a critical raised under NONE_PRESENT would be dropped and the boot served as
-        # CLANKERIZE instead of TERMINATE.
         pud_classifier.complain()
 
-        shared_doms, pud_doms = assembler.assemble(pud_result)
+        shared_doms, pud_doms, agents = assembler.assemble(pud_result)
 
         if ec.has_crits():
             return d.BootResult(type=d.BootResultType.TERMINATE, shared_domains=[], pud_domains=[], report=ec)
         if pud_result is ClassificationResult.NONE_PRESENT:
             return d.BootResult(type=d.BootResultType.CLANKERIZE, shared_domains=[], pud_domains=[], report=ec)
-        # ALL_PRESENT, and MIXED carrying only soft complaints: something is present, so
-        # the repo boots. No branch may fall through without a verdict.
-        return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, report=ec)
+        return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, agents=agents, report=ec)
 
     def get_projects_boot_map(self) -> dict[str, d.BootResult]:
         dirs = self.files.get_project_directories()
@@ -150,14 +143,14 @@ class IngestionServiceImpl(d.IngestionService):
         domain: e.Domain | None = None
         prompt: e.Prompt | None = None
         if raw_domain is not None and raw_prompt is not None:
-            repo_name, domain, prompt = self.deserialize_domain_prompt(body)
+            repo_name, domain, prompt, _agent = self.deserialize_domain_prompt(body)
 
         mod = import_module("backend.asset_ingestion.assistant_message_parser")
         tree = mod.ParseResult.from_text(body["content"])
 
         return repo_name, domain, prompt, tree, error_count
 
-    def deserialize_domain_prompt(self, data: dict) -> tuple[str | None, e.Domain, e.Prompt]:
+    def deserialize_domain_prompt(self, data: dict) -> tuple[str | None, e.Domain, e.Prompt, e.Agent | None]:
         if not isinstance(data, dict):
             raise ValueError("Expected a dict")
         if "domain" not in data:
@@ -173,7 +166,25 @@ class IngestionServiceImpl(d.IngestionService):
         domain = numap.get_parser(e.Domain).parse(None, data["domain"], numap)
         prompt = numap.get_parser(e.Prompt).parse(None, data["prompt"], numap)
 
+        agent: e.Agent | None = None
+        raw_agent = data.get("agent")
+        if raw_agent is not None:
+            agent = numap.get_parser(e.Agent).parse(None, raw_agent, numap)
+
         if domain is None or prompt is None:
             raise ValueError(f"Domain/prompt parse failed: {ec.get_all_complaints()}")
 
-        return repo_name, domain, prompt
+        return repo_name, domain, prompt, agent
+
+    def deserialize_agent(self, data: dict) -> e.Agent | None:
+        if not isinstance(data, dict):
+            return None
+
+        raw_agent = data.get("agent")
+        if raw_agent is None:
+            return None
+
+        ec = ErrorCollector()
+        numap = Numap(ec)
+
+        return numap.get_parser(e.Agent).parse(None, raw_agent, numap)

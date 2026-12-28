@@ -5,27 +5,14 @@ from types import SimpleNamespace
 from typing import get_args, get_origin, get_type_hints
 from unittest import mock
 
-from backend.controller import runnable_tool_names
 from backend.tooling import MCPClient, tool_registry
 
 import mcp_hello
 
-from stubs import NO_CONTEXT_TOOLS, TREE_TOOLS, _FakeAdapter
+from stubs import _FakeAdapter
 
 
 _JSON_TYPES = {str: "string", bool: "boolean", int: "integer", float: "number"}
-
-# The document family and the three file writes. The first resolves a document
-# from the render; the last three resolve a path's catalogue entry from the same
-# render. Both therefore behave as defined by config the completions body
-# carries, and both are filtered out of a request that carries none.
-CONTEXT_TOOLS = (
-    tool_registry.SECTION_EDIT,
-    tool_registry.DOC_EDIT,
-    tool_registry.CREATE,
-    tool_registry.UPDATE,
-    tool_registry.DELETE,
-)
 
 
 def _json_type(hint) -> str | None:
@@ -165,25 +152,6 @@ class TestRegistry(unittest.TestCase):
             self.assertIn("function", entry)
             self.assertTrue(entry["function"]["name"])
 
-    def test_the_context_dependent_set_is_the_document_family_and_the_writes(self):
-        """Which sections a document has, and which paths a render declares as
-        repository files, are defined by the render's domain and prompt. All five
-        resolve through that config, so all five can only run on a request that
-        carries it.
-        """
-        self.assertEqual(
-            sorted(tool_registry.context_dependent_names()),
-            sorted(CONTEXT_TOOLS),
-        )
-        for name in CONTEXT_TOOLS:
-            with self.subTest(tool=name):
-                schema = tool_registry.lookup(name)
-                self.assertTrue(schema["requires_context"])
-        for name in TREE_TOOLS:
-            if name in CONTEXT_TOOLS:
-                continue
-            self.assertFalse(tool_registry.requires_context(name))
-
     def test_doc_edit_takes_a_document_and_content_and_no_section(self):
         """The declaration refuses unknown keys, which is what makes a
         model-supplied ``section_header`` an argument the call is refused on
@@ -200,32 +168,6 @@ class TestRegistry(unittest.TestCase):
         self.assertNotIn("repo_name", parameters["properties"])
         self.assertNotIn("path", parameters["properties"])
         self.assertFalse(parameters["additionalProperties"])
-
-    def test_the_context_dependent_tools_are_the_only_thing_filtering_removes(self):
-        without = runnable_tool_names(None)
-        for name in CONTEXT_TOOLS:
-            self.assertNotIn(name, without)
-        self.assertEqual(without, list(NO_CONTEXT_TOOLS))
-
-        with_context = runnable_tool_names({"domain": {}, "prompt": {}})
-        self.assertEqual(with_context, list(tool_registry.TOOL_SCHEMAS))
-
-    def test_a_context_dependent_declaration_is_filtered_only_when_no_context_is_bound(self):
-        declared = {
-            "doc_edit": {
-                "name": "doc_edit",
-                "description": "needs a resolved domain and prompt",
-                "parameters": {"type": "object", "properties": {}},
-                "requires_context": True,
-            }
-        }
-        with mock.patch.dict(tool_registry.TOOL_SCHEMAS, declared, clear=True):
-            self.assertEqual(tool_registry.context_dependent_names(), ["doc_edit"])
-            self.assertEqual(runnable_tool_names(None), [])
-            self.assertEqual(runnable_tool_names({"domain": {}}), ["doc_edit"])
-
-    def test_an_undeclared_name_is_not_refused_on_context_grounds(self):
-        self.assertFalse(tool_registry.requires_context("no_such_tool"))
 
     def test_the_definitions_can_be_restricted_by_name(self):
         restricted = tool_registry.tool_definitions([tool_registry.SHOW])
@@ -396,10 +338,17 @@ class TestToolSetAgreement(unittest.TestCase):
         for name in tool_registry.TOOL_SCHEMAS:
             self.assertRaises(KeyError, channel.call_tool, name, {})
 
-    def test_a_context_dependent_tool_is_still_registered_process_wide(self):
+    def test_the_document_family_and_the_writes_are_registered_process_wide(self):
         mcp_hello.bind_disk_adapter(_FakeAdapter())
-        for name in CONTEXT_TOOLS:
-            self.assertIn(name, [name for name, _fn in mcp_hello.active_tools()])
+        registered = [name for name, _fn in mcp_hello.active_tools()]
+        for name in (
+            tool_registry.SECTION_EDIT,
+            tool_registry.DOC_EDIT,
+            tool_registry.CREATE,
+            tool_registry.UPDATE,
+            tool_registry.DELETE,
+        ):
+            self.assertIn(name, registered)
         self.assertEqual(
             sorted(_registered_tool_names()),
             sorted(tool_registry.TOOL_SCHEMAS),

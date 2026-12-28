@@ -177,29 +177,11 @@ class TestDeclarationAndSignature(_BoundContext):
         self.assertIn("must be present", description)
         self.assertNotIn("must not be repeated", description)
 
-    def test_the_context_dependent_tools_are_declared_as_such(self):
-        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
-            with self.subTest(tool=name):
-                self.assertIn(name, tool_registry.context_dependent_names())
-                self.assertTrue(tool_registry.requires_context(name))
-        self.assertFalse(tool_registry.requires_context(tool_registry.SHOW))
+    def test_they_stay_registered_process_wide(self):
+        """``active_tools`` is process-level, so the declaration set is too.
 
-    def test_they_are_absent_without_context_and_present_with_it(self):
-        without = runnable(tool_registry, None)
-        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
-            self.assertNotIn(name, without)
-        self.assertIn(tool_registry.SHOW, without)
-
-        with_context = runnable(tool_registry, self.bound())
-        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
-            self.assertIn(name, with_context)
-
-    def test_they_stay_registered_process_wide_regardless_of_context(self):
-        """``active_tools`` is process-level; context is per-request.
-
-        Filtering them out for want of context would break the streamable-http
-        endpoint, whose calls never carry one. Those are covered by the
-        no-context refusal instead.
+        Every declared tool is advertised on every request; the two that need
+        the render say so when a request carries none.
 
         Compared against the declared set rather than a hand-written order: the
         tool set has grown past these tools, and a literal here would fail on the
@@ -214,13 +196,6 @@ class TestDeclarationAndSignature(_BoundContext):
         )
         self.assertIn(tool_registry.SECTION_EDIT, mcp_hello.build_dispatch())
         self.assertIn(tool_registry.DOC_EDIT, mcp_hello.build_dispatch())
-
-
-def runnable(registry, context) -> list[str]:
-    """The controller's filter, imported rather than reimplemented."""
-    from backend.controller import runnable_tool_names
-
-    return runnable_tool_names(context)
 
 
 class TestContextRequirement(_BoundContext):

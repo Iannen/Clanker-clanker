@@ -15,8 +15,6 @@ class Malformed(Critical):
 class Missing(Critical):
     name: str; paths: str | list[str]
 
-# Distinct from Missing: the path was found but could not be read, so the repo
-# exists and is merely unusable for this boot.
 @dataclass
 class UnreadableRepo(Critical):
     name: str; path: str; details: str
@@ -70,10 +68,9 @@ class BootResult:
     shared_domains: list[e.SharedDomain]
     pud_domains: list[e.PudDomain]
     report: "Report"
+    agents: list[e.Agent] = field(default_factory=list)
 
 
-# errors carries either complaint/node objects or bare reason strings; the
-# harness reply renders both via its match arms.
 @dataclass
 class CallResult:
     errors: list[Any] = field(default_factory=list)
@@ -92,7 +89,9 @@ class IngestionService(ABC):
     @abstractmethod
     def get_projects_boot_map(self) -> dict[str, BootResult]: ...
     @abstractmethod
-    def deserialize_domain_prompt(self, data: dict) -> tuple[str | None, e.Domain, e.Prompt]: ...
+    def deserialize_domain_prompt(self, data: dict) -> tuple[str | None, e.Domain, e.Prompt, e.Agent | None]: ...
+    @abstractmethod
+    def deserialize_agent(self, data: dict) -> e.Agent | None: ...
 
 
 class ExecutorService(ABC):

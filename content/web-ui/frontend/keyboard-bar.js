@@ -67,6 +67,7 @@ class KeyboardBar extends EzUI {
         previewDomain: null,
         previewPrompt: null,
         previewRendered: null,
+        previewAgent: null,
         collapsed: true,
     };
 
@@ -187,6 +188,7 @@ class KeyboardBar extends EzUI {
                     repo_name: this.previewRepo.name,
                     domain: this.previewDomain,
                     prompt: this.previewPrompt,
+                    agent: this.previewAgent,
                     basemsg: { role: 'user', content: this.previewRendered.text },
                 }
             }));
@@ -218,6 +220,7 @@ class KeyboardBar extends EzUI {
         if (!repo) return;
 
         this.previewRepo = repo;
+        this.previewAgent = repo.result?.agents?.[0] ?? null;
         this.previewDomains = [
             ...(repo.result.shared_domains || []),
             ...(repo.result.pud_domains || [])

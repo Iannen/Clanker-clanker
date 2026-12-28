@@ -15,14 +15,12 @@ from backend.controller import (
     _as_bytes,
     _split_complete_lines,
     inject_tool_definitions,
-    runnable_tool_names,
 )
 from backend.tooling import MCPClient, tool_registry
 
 import mcp_hello
 
 from stubs import (
-    NO_CONTEXT_TOOLS,
     SIMPLE_TOOL,
     _FakeAdapter,
     _FakeReader,
@@ -111,16 +109,25 @@ def _http_error(body: bytes, code: int = 503):
 
 
 class _StubIngestion:
-    def __init__(self, result=("alpha", {"domain": "d"}, {"prompt": "p"}), raises=None):
+    def __init__(
+        self,
+        result=("alpha", {"domain": "d"}, {"prompt": "p"}, None),
+        raises=None,
+        agent=None,
+    ):
         self.requested: list[dict] = []
         self._result = result
         self._raises = raises
+        self._agent = agent
 
     def deserialize_domain_prompt(self, data: dict):
         self.requested.append(data)
         if self._raises is not None:
             raise self._raises
         return self._result
+
+    def deserialize_agent(self, data: dict):
+        return self._agent
 
 
 def _controller(channel=None, mcp=True, ingestion=None) -> ClankController:
@@ -167,7 +174,7 @@ def _body_of(open_box, index: int = -1) -> dict:
 
 def _injected_declarations() -> list[dict]:
     client = MCPClient(_StubHandle(_StubChannel()))
-    return inject_tool_definitions({"messages": []}, client, None)["tools"]
+    return inject_tool_definitions({"messages": []}, client)["tools"]
 
 
 def _frames_in(raw) -> list[dict]:
@@ -268,46 +275,9 @@ class TestInjectionSite(unittest.TestCase):
         self.assertEqual(status, 200)
         sent = json.loads(open_box.call_args[0][0].data.decode("utf-8"))
         self.assertEqual(
-            [entry["function"]["name"] for entry in sent["tools"]],
-            runnable_tool_names(None),
+            sorted(entry["function"]["name"] for entry in sent["tools"]),
+            sorted(tool_registry.TOOL_SCHEMAS),
         )
-
-    def test_a_context_dependent_tool_is_not_advertised_without_context(self):
-        declared = {
-            "doc_edit": {
-                "name": "doc_edit",
-                "description": "needs the render's domain and prompt",
-                "parameters": {"type": "object", "properties": {}},
-                "requires_context": True,
-            }
-        }
-        body = {
-            "messages": [{"role": "user", "content": "hi"}],
-            "domain": {"domain": "d"},
-            "prompt": {"prompt": "p"},
-        }
-        unbound = list(NO_CONTEXT_TOOLS)
-
-        with mock.patch.dict(tool_registry.TOOL_SCHEMAS, declared):
-            without = _controller(_StubChannel())
-            with mock.patch("urllib.request.urlopen") as open_box:
-                open_box.return_value = _StubSSE([_content_frame("ok")])
-                with _recording_context_channel():
-                    without.proxy_gpu(body, "/v1/chat/completions")
-            self.assertEqual(
-                [entry["function"]["name"] for entry in _body_of(open_box, 0)["tools"]],
-                unbound,
-            )
-
-            with_context = _controller(_StubChannel(), ingestion=_StubIngestion())
-            with mock.patch("urllib.request.urlopen") as open_box:
-                open_box.return_value = _StubSSE([_content_frame("ok")])
-                with _recording_context_channel():
-                    with_context.proxy_gpu(body, "/v1/chat/completions")
-            self.assertEqual(
-                [entry["function"]["name"] for entry in _body_of(open_box, 0)["tools"]],
-                list(tool_registry.TOOL_SCHEMAS),
-            )
 
     def test_every_mode_path_injects_too(self):
         controller = _controller(_StubChannel())
@@ -376,7 +346,7 @@ class TestRequestContextOnTheCompletionsPath(unittest.TestCase):
 
     def test_a_completions_request_carrying_the_three_keys_reaches_tool_dispatch(self):
         channel = _StubChannel()
-        ingestion = _StubIngestion(("alpha", {"domain": "d"}, {"prompt": "p"}))
+        ingestion = _StubIngestion(("alpha", {"domain": "d"}, {"prompt": "p"}, None))
         controller = _controller(channel, ingestion=ingestion)
 
         responses = [
@@ -494,6 +464,32 @@ class TestRequestContextOnTheCompletionsPath(unittest.TestCase):
         self.assertEqual(_body_of(open_box, 0), {**body, "tools": _injected_declarations()})
         self.assertIsNone(controller._resolve_context(body))
         self.assertEqual(_bound_contexts(), [{}])
+
+    def test_an_agent_without_a_render_bundle_publishes_the_agent_alone(self):
+        agent = SimpleNamespace(name="ProjectsManager")
+        ingestion = _StubIngestion(agent=agent)
+        controller = _controller(_StubChannel(), ingestion=ingestion)
+
+        resolved = controller._resolve_context(
+            {"messages": [{"role": "user", "content": "hi"}], "agent": {"name": "ProjectsManager"}}
+        )
+
+        self.assertIsInstance(resolved, dict)
+        self.assertIs(resolved["agent"], agent)
+        self.assertNotIn("domain", resolved)
+        self.assertNotIn("prompt", resolved)
+        self.assertNotIn("repo_name", resolved)
+        self.assertEqual(ingestion.requested, [])
+
+    def test_a_deserialize_agent_reading_of_none_with_no_bundle_resolves_to_no_context(self):
+        ingestion = _StubIngestion(agent=None)
+        controller = _controller(_StubChannel(), ingestion=ingestion)
+
+        self.assertIsNone(
+            controller._resolve_context(
+                {"messages": [{"role": "user", "content": "hi"}], "agent": {"name": "X"}}
+            )
+        )
 
     def test_a_non_dict_body_never_reaches_ingestion(self):
         controller = _controller(_StubChannel(), ingestion=_StubIngestion())
