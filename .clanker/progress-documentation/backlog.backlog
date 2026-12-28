@@ -149,7 +149,157 @@ II. Blueprints
     three, so duplication, restating prose and multi-subject files recur with
     nothing to name them against
 III. Slated for implementation
-Nothing is slated. Item A — send the boot agent with every completions request — was reviewed, found in the tree, and moved to IIII as `[x]` with its discrepancies and one follow-up recorded there. This section is intentionally empty rather than unreviewed; the next slated item goes here.
+A. One app-level agent, declared in the system config
+
+The agent is a single entity belonging to the Clanker app, not to any project.
+It is declared in the shared config today, which every project's boot assembly
+reads — so N projects each parse one identical copy of one declaration. This
+moves the declaration to the system config, reads it once per boot, and lifts it
+out of the per-project boot result into the top of the boot envelope.
+
+How the agent travels is unchanged: it is sent on every completions request and
+published into the tool-call context. Only its declaration site and its position
+in the boot result change.
+
+context:
+  - <show path="content/backend/asset_ingestion/extractors/map_extractor2.py"/>
+    (read-only)
+  - <show path="content/backend/asset_ingestion/commons/error_collector.py"/>
+    (read-only)
+
+changes:
+  [ ] <show path="content/a_lib/shared-assets/config-fragments/system_cfg.yaml"/>:
+      declare the agent here, and remove the keyboard block
+    - delete the `keyboard:` section in full. Nothing parses it: there is no
+      `Keyboard` entity, so `Numap._extract` finds no `keyboard` or `keyboards`
+      key. The frontend hardcodes its own rows in keyboard-bar.js and already
+      disagrees with the values here.
+    - the file must still exist afterwards. `_asset_canary_path` derives a canary
+      path from this config's location and `_assert_topology` refuses boot when
+      the canary is absent. Replacing its contents is fine; removing or relocating
+      it is not.
+    - declare instead:
+
+        agent:
+          name: ProjectsManager
+
+  [ ] <show path="content/a_lib/shared-assets/config-fragments/shared_cfg.yaml"/>:
+      remove the agent declaration
+    - delete the `agents:` block declaring `ProjectsManager`.
+    - required, not cosmetic: shared_cfg is handed to every project's `Assembler`
+      numap, so leaving it declares the same agent once per project and populates
+      `get_entities(e.Agent)` with the result.
+
+  [ ] <show path="content/backend/core/engine_deps/result.py"/>: the boot result
+      carries no agent
+    - remove `agents: list[e.Agent] = field(default_factory=list)` from
+      `BootResult`. It is the only field with a default and `report` has none, so
+      removing it leaves the dataclass valid.
+    - `IngestionService.get_projects_boot_map` is annotated `-> dict[str,
+      BootResult]`; change it to `-> dict[str, Any]` to match the envelope the
+      implementation returns.
+
+  [ ] <show path="content/backend/asset_ingestion/new/service_workers.py"/>:
+      assemble domains only
+    - `Assembler.assemble` returns `tuple[list[e.SharedDomain], list[e.PudDomain]]`
+      and returns `shared_doms, pud_doms`. Remove the `agents =
+      numap.get_entities(e.Agent)` line.
+
+  [ ] <show path="content/backend/asset_ingestion/ingestion_service.py"/>: read
+      the agent once, and return the envelope
+    - unpack two values, not three: `shared_doms, pud_doms =
+      assembler.assemble(pud_result)`.
+    - in the final `return` of `get_runtime_config` — the one that returns
+      `BootResultType.START` — drop `agents=agents`. The TERMINATE and CLANKERIZE
+      early returns already construct `BootResult` without it and are not touched.
+    - add a one-off read over the single system config:
+
+        def _get_app_agent(self) -> e.Agent | None:
+            ec = ErrorCollector()
+            cfg = self._get_config(e.ClankerAssets.Configs.sys_cfg)
+            if isinstance(cfg, d.Complaint):
+                return None
+            numap = Numap(ec, cfg)
+            numap.extract_all()
+            agents = numap.get_entities(e.Agent)
+            return agents[0] if agents else None
+
+      `ErrorCollector`, `Numap` and `d` are already imported in this module.
+      `extract_all` is used rather than a direct `get_parser(e.Agent).parse`
+      because `_extract` already resolves both the plural and singular config
+      keys, so this read keeps working if the key is later renamed or pluralised.
+      It parses every entity class against this one config; `Agent` is the only
+      one with a key present, the rest are absent rather than wrong.
+    - `get_projects_boot_map` returns the envelope, one agent for the whole app:
+
+        def get_projects_boot_map(self) -> dict[str, Any]:
+            res = {
+                dirname: self.get_runtime_config(dirname)
+                for dirname in self.files.get_project_directories()
+            }
+            return {"agent": self._get_app_agent(), "projects": res}
+
+  [ ] <show path="content/backend/controller.py"/>: serialise the envelope
+    - `boot()` currently maps every entry through `asdict` as though each were a
+      project. Replace the return expression with:
+
+        result = self.ingestion.get_projects_boot_map()
+        return (200, "application/json", {
+            "agent": asdict(result["agent"]) if result["agent"] is not None else None,
+            "projects": {dirname: asdict(br) for dirname, br in result["projects"].items()},
+        })
+
+    - the None guard is required: `agent` may be null and `asdict` on None raises.
+
+  [ ] <show path="content/web-ui/frontend/keyboard-bar.js"/>: read the new
+      envelope
+    - `setProjects` builds its project list from `bootMap.projects` and takes the
+      agent from `bootMap.agent`:
+
+        setProjects(bootMap) {
+            this.#projects = Object.entries(bootMap?.projects || {}).map(([name, result]) => ({ name, result }));
+            this.agent = bootMap?.agent ?? null;
+            this.selectedRepo = null;
+            this.selectedDomain = null;
+            this.selectedPrompt = null;
+            this.selectedRendered = null;
+            this.previewRepo = null;
+            this.previewDomains = null;
+            this.previewDomain = null;
+            this.previewPrompt = null;
+            this.previewRendered = null;
+            this.#refreshAllStates();
+        }
+
+    - the reset lines and `#refreshAllStates` are carried over unchanged from the
+      current method, minus the `#projects[0]?.result?.agents?.[0]` lookup. The
+      `agent` prop already exists in `props`.
+
+closing notes:
+  - Ordering: the `service_workers.py` and `ingestion_service.py` edits change
+    `assemble`'s return arity and its unpack site together. The `result.py`,
+    `controller.py` and `keyboard-bar.js` edits change the envelope shape on all
+    three sides at once. All seven files land as one unit; no partial state is
+    functional.
+  - The frontend transport is untouched. `prompt-selected` already carries
+    `agent: this.agent`, `#handleViaApi` already sends it on every completions
+    request, `requestContextFields` already omits it when null, and
+    `_resolve_context` → `request_context.publish` → `_log_agent` already carries
+    it into every tool call. Only the source of `this.agent` changes.
+  - `deserialize_agent` stays as it is. It parses an agent off a request body and
+    is the mechanism that puts the agent into the tool-call context.
+  - `clanker-app.js` needs no change: it passes the boot map straight to
+    `setProjects` and never reads an agent itself.
+  - `/api/clankerize` still returns a plain per-project `BootResult`, now without
+    an agent field. Clankerizing a repository is a project operation; do not wrap
+    it in the envelope.
+  - A system config with no `agent:` key, or one that fails to parse, yields
+    `agent: null`. This is the decided behaviour, not a placeholder: null is
+    already the handled state end to end (`bootMap?.agent ?? null` in the frontend,
+    `?? null` in `requestContextFields`, `(none)` in `_log_agent`), and the
+    canary guarantees the file exists, so the reachable failure mode is a
+    malformed `agent:` block. Making a parse failure visible instead would need an
+    app-level report slot, which this item does not add.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 

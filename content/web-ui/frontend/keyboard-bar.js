@@ -99,11 +99,11 @@ class KeyboardBar extends EzUI {
     #projects = [];
 
     setProjects(bootMap) {
-        this.#projects = Object.entries(bootMap || {}).map(([name, result]) => ({
+        this.#projects = Object.entries(bootMap?.projects || {}).map(([name, result]) => ({
             name,
             result
         }));
-        this.agent = this.#projects[0]?.result?.agents?.[0] ?? null;
+        this.agent = bootMap?.agent ?? null;
         this.selectedRepo = null;
         this.selectedDomain = null;
         this.selectedPrompt = null;

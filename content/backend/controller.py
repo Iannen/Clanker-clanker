@@ -249,7 +249,7 @@ def _reasoning_of(data: bytes) -> str:
     for line in data.splitlines():
         delta = _delta_of(_frame(line))
         reasoning = delta.get("reasoning_content")
-        if not reasoning:
+        if reasoning is None:
             reasoning = delta.get("reasoning")
         text = _text_of(reasoning)
         if text:
@@ -294,7 +294,7 @@ def _read_box_turn(resp) -> _BoxTurn:
             turn.content_parts.append(content)
 
         reasoning = delta.get("reasoning_content")
-        if not reasoning:
+        if reasoning is None:
             reasoning = delta.get("reasoning")
         if isinstance(reasoning, str) and reasoning:
             turn.reasoning_parts.append(reasoning)
@@ -645,7 +645,10 @@ class ClankController:
             result = self.ingestion.get_projects_boot_map()
         except Exception as ex:
             return (500, "text/plain", f"Boot failed: {ex}")
-        return (200, "application/json", {dirname: asdict(boot_res) for dirname, boot_res in result.items()})
+        return (200, "application/json", {
+            "agent": asdict(result["agent"]) if result["agent"] is not None else None,
+            "projects": {dirname: asdict(br) for dirname, br in result["projects"].items()},
+        })
 
     @POST("/api/clankerize")
     def clankerize(self, body: dict, path: str) -> tuple[int, str, dict | str]:

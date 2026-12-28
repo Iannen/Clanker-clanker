@@ -68,7 +68,6 @@ class BootResult:
     shared_domains: list[e.SharedDomain]
     pud_domains: list[e.PudDomain]
     report: "Report"
-    agents: list[e.Agent] = field(default_factory=list)
 
 
 @dataclass
@@ -87,7 +86,7 @@ class IngestionService(ABC):
     @abstractmethod
     def process_message(self, body: dict) -> tuple[str | None, e.Domain | None, e.Prompt | None, Any, int]: ...
     @abstractmethod
-    def get_projects_boot_map(self) -> dict[str, BootResult]: ...
+    def get_projects_boot_map(self) -> dict[str, Any]: ...
     @abstractmethod
     def deserialize_domain_prompt(self, data: dict) -> tuple[str | None, e.Domain, e.Prompt, e.Agent | None]: ...
     @abstractmethod

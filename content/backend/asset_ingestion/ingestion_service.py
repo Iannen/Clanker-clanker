@@ -42,6 +42,16 @@ class IngestionServiceImpl(d.IngestionService):
         except d.NoSuchFile: return d.Missing(filereq.name, filereq.value)
         except d.FileAccessError as ex: return d.UnreadableRepo(filereq.name, filereq.value, str(ex))
 
+    def _get_app_agent(self) -> e.Agent | None:
+        ec = ErrorCollector()
+        cfg = self._get_config(e.ClankerAssets.Configs.sys_cfg)
+        if isinstance(cfg, d.Complaint):
+            return None
+        numap = Numap(ec, cfg)
+        numap.extract_all()
+        agents = numap.get_entities(e.Agent)
+        return agents[0] if agents else None
+
     def get_runtime_config(self, repo_name: str) -> d.BootResult:
         ec = ErrorCollector()
         clank_classifier = ItemClassifier(ec)
@@ -92,20 +102,20 @@ class IngestionServiceImpl(d.IngestionService):
         pud_result = pud_classifier.evaluate()
         pud_classifier.complain()
 
-        shared_doms, pud_doms, agents = assembler.assemble(pud_result)
+        shared_doms, pud_doms = assembler.assemble(pud_result)
 
         if ec.has_crits():
             return d.BootResult(type=d.BootResultType.TERMINATE, shared_domains=[], pud_domains=[], report=ec)
         if pud_result is ClassificationResult.NONE_PRESENT:
             return d.BootResult(type=d.BootResultType.CLANKERIZE, shared_domains=[], pud_domains=[], report=ec)
-        return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, agents=agents, report=ec)
+        return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, report=ec)
 
-    def get_projects_boot_map(self) -> dict[str, d.BootResult]:
-        dirs = self.files.get_project_directories()
-        res = {}
-        for dirname in dirs:
-            res[dirname] = self.get_runtime_config(dirname)
-        return res
+    def get_projects_boot_map(self) -> dict[str, Any]:
+        res = {
+            dirname: self.get_runtime_config(dirname)
+            for dirname in self.files.get_project_directories()
+        }
+        return {"agent": self._get_app_agent(), "projects": res}
 
     def initialize_workspace(self, repo_name: str) -> d.BootResult:
         projects_base = f"{e.PathTokens.PROJECTS}/{repo_name}"

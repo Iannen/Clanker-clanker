@@ -1,6 +1,3 @@
-agents:
-    ProjectsManager: {name: ProjectsManager}
-
 shared_base_resolver:
     {anchor: general instructions, type: multi-document-retrieval, files: [general-rules.md, output-rules.md]}
 
