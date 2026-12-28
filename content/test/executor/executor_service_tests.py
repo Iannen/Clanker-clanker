@@ -5,6 +5,7 @@ from importlib import import_module
 from backend.core import entities as e
 from backend.core import engine_deps as d
 from backend.executor.executor_service import ExecutorServiceImpl
+from backend.tooling import file_resolution as fr
 
 from stubs import StubDiskPort, _envelope
 
@@ -22,7 +23,6 @@ REPO_NAME = "repo"
 BACKLOG_PATH = e.PudAssets.Documentation.BACKLOG
 RESOLVED_BACKLOG_PATH = f"{e.PathTokens.PROJECTS}/{REPO_NAME}/{BACKLOG_PATH}"
 BACKLOG_NAME = BACKLOG_PATH.rsplit("/", 1)[-1]
-
 
 
 # ── stubs ──────────────────────────────────────────────────────────────
@@ -51,7 +51,6 @@ def _make_file(path: str, spec: e.TruncationSpec | None = None) -> e.File:
     name = path.rsplit("/", 1)[-1]
     resolved = path if path.startswith(f"{e.PathTokens.PROJECTS}/") else f"{e.PathTokens.PROJECTS}/{REPO_NAME}/{path}"
     return e.File(name=name, truncation_spec=spec, path=resolved)
-
 
 
 def _entities_no_docs() -> tuple[e.Domain | None, e.Prompt | None]:
@@ -88,6 +87,13 @@ def _entities_with_meta_files(meta_files: list[str]) -> tuple[e.Domain | None, e
         expanded_paths=[],
     )
     return None, prompt
+
+
+def _resolver_sentence(service, tool: str, path: str, domain, prompt) -> str:
+    """The sentence the shared resolver produces for this exact call."""
+    return fr.resolve_file_write(
+        tool, REPO_NAME, path, domain, prompt, service._path_exists
+    )[0].message
 
 
 # ── pre-flight rejection tests ─────────────────────────────────────────
@@ -133,6 +139,14 @@ class TestExecutorPreFlight(unittest.TestCase):
         self._assert_all_or_nothing(result)
         self.assertIsInstance(result.errors[0], _parser.WrongToolCallError)
         self.assertEqual(result.valids, [])
+        # The message is the resolver's own sentence, so the two routes say the same
+        # thing about the same guard.
+        self.assertEqual(
+            str(result.errors[0]),
+            _resolver_sentence(service, fr.CREATE, "src/calculator.py", domain, prompt),
+        )
+        self.assertIn("already exists", str(result.errors[0]))
+        self.assertIn("update", str(result.errors[0]))
 
     def test_failed_preflight_reports_no_expansions(self):
         tokenized = "<PROJECTS>/repo/src/calculator.py"
@@ -165,6 +179,12 @@ class TestExecutorPreFlight(unittest.TestCase):
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
         self.assertIsInstance(result.errors[0], _parser.WrongToolCallError)
+        self.assertEqual(
+            str(result.errors[0]),
+            _resolver_sentence(service, fr.UPDATE, "src/ghost.py", domain, prompt),
+        )
+        self.assertIn("no such file", str(result.errors[0]))
+        self.assertIn("create", str(result.errors[0]))
 
     def test_reject_delete_on_missing_path(self):
         _, service = _service()
@@ -177,6 +197,56 @@ class TestExecutorPreFlight(unittest.TestCase):
         self.assertEqual(err_count, 1)
         self._assert_all_or_nothing(result)
         self.assertIsInstance(result.errors[0], _parser.WrongToolCallError)
+        self.assertEqual(
+            str(result.errors[0]),
+            _resolver_sentence(service, fr.DELETE, "src/phantom.py", domain, prompt),
+        )
+        self.assertIn("no such file", str(result.errors[0]))
+
+    def test_reject_a_write_outside_the_catalogue(self):
+        _, service = _service({"<PROJECTS>/repo/src/ghost.py": "x"})
+
+        raw = _envelope(Update(["y"], path="src/ghost.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["src/other.py"])
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertIsInstance(result.errors[0], _parser.PathNotInMetaError)
+        self.assertEqual(
+            str(result.errors[0]),
+            _resolver_sentence(service, fr.UPDATE, "src/ghost.py", domain, prompt),
+        )
+
+    def test_an_escaping_path_is_refused_before_any_disk_work(self):
+        files, service = _service({"<PROJECTS>/repo/src/ghost.py": "x"})
+
+        raw = _envelope(Delete(path="../outside.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["../outside.py"])
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertEqual(result.valids, [])
+        self.assertEqual(files._writes, [])
+        self.assertIn("..", str(result.errors[0]))
+
+    def test_an_absolute_path_is_refused_on_every_write(self):
+        _, service = _service()
+        domain, prompt = _entities_with_meta_files(["src/ghost.py"])
+
+        for node in (
+            Create(["x = 1"], path="/etc/passwd"),
+            Update(["x = 1"], path="/etc/passwd"),
+            Delete(path="/etc/passwd"),
+        ):
+            with self.subTest(tool=type(node).__name__):
+                raw = _envelope(node)
+                tree = ParseResult.from_text(raw)
+                result, err_count = service.execute("repo", domain, prompt, tree, 0)
+
+                self.assertEqual(err_count, 1)
+                self.assertIn("project-relative", str(result.errors[0]))
 
     def test_error_count_increments_on_validation_errors(self):
         _, service = _service()
@@ -245,6 +315,26 @@ class TestExecutorMutations(unittest.TestCase):
         self.assertEqual(len(result.valids), 1)
         self.assertIsInstance(result.valids[0], Delete)
         self.assertEqual(result.errors, [])
+
+    def test_the_tokenized_path_the_resolver_returned_is_what_is_written(self):
+        files, service = _service({"<PROJECTS>/repo/src/foo.py": "old"})
+
+        raw = _envelope(Update(["new"], path="src/foo.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["src/foo.py"])
+        service.execute("repo", domain, prompt, tree, 0)
+
+        self.assertEqual(files._writes, [("<PROJECTS>/repo/src/foo.py", "new")])
+
+    def test_delete_is_pruned_through_the_adapter(self):
+        files, service = _service({"<PROJECTS>/repo/src/foo.py": "existing"})
+
+        raw = _envelope(Delete(path="src/foo.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["src/foo.py"])
+        service.execute("repo", domain, prompt, tree, 0)
+
+        self.assertNotIn("<PROJECTS>/repo/src/foo.py", files._contents)
 
     def test_multiple_mixed_mutations(self):
         _, service = _service({"<PROJECTS>/repo/src/existing.py": "old"})
@@ -498,3 +588,7 @@ class TestExecutorDocumentEdit(unittest.TestCase):
         self.assertEqual(len(result.valids), 0)
         self.assertEqual(len(result.errors), 1)
         self.assertIn("no domain/prompt context", result.errors[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

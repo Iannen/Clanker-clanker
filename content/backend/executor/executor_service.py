@@ -8,6 +8,7 @@ from backend.core import engine_deps as d
 from backend.executor.git_ops import GitCliReader
 from backend.render_pipeline.content_shaper import PromptContentShaper, SectionGeometryError
 from backend.tooling import document_resolution
+from backend.tooling import file_resolution
 
 TEST_TIMEOUT_SECONDS = 10
 
@@ -15,6 +16,18 @@ TEST_TIMEOUT_SECONDS = 10
 # local assignments inside handle_path_tcs and execute re-bind it to the same
 # module; a method cannot see another method's local.
 mod = import_module("backend.asset_ingestion.assistant_message_parser")
+
+# Which resolver call a write node asks for. The three names are the declared
+# tool names, so the refusal a model is told names the tool it asked for.
+#
+# Consulted with ``get``, not indexed: ``handle_path_tcs`` is handed whatever
+# ``path_tcs`` holds, and an exact-type miss must produce a sentence rather than
+# a ``KeyError`` raised from inside validation and crossing a channel boundary.
+_WRITE_TOOL_NAMES = {
+    mod.Create: file_resolution.CREATE,
+    mod.Update: file_resolution.UPDATE,
+    mod.Delete: file_resolution.DELETE,
+}
 
 # Lock-collision markers in git's own diagnostics. Reads are not retried: a retry
 # loop would need the write side's lock discipline, and RepoBusyError lives in the
@@ -46,6 +59,30 @@ class ExecutorServiceImpl(d.ExecutorService):
         except Exception:
             return None
 
+    def _path_exists(self, tokenized_path: str) -> bool:
+        """The resolver's presence question, answered from this class's adapter.
+
+        Deliberately the same reading as ``_get_fingerprint(...) is not None``:
+        any read failure counts as absent, and narrowing that is a separate item.
+        """
+        return self._get_fingerprint(tokenized_path) is not None
+
+    @staticmethod
+    def _path_error(node: Any, refusal: file_resolution.FileWriteRefusal) -> Any:
+        """A refusal as the thing this route has always appended.
+
+        ``errs`` carries objects and strings alike and keeps doing so; the two
+        codes the tag route has an object for are mapped to them, with the
+        resolver's sentence as the message so the text is identical on both
+        routes. Everything else arrives as the sentence itself.
+        """
+        match refusal.code:
+            case file_resolution.NOT_IN_CATALOGUE:
+                return mod.PathNotInMetaError(node, refusal.message)
+            case file_resolution.WRONG_TOOL:
+                return mod.WrongToolCallError(node, refusal.message)
+        return refusal.message
+
     def _get_config(self, config: StrEnum, repo_name: str) -> e.Config | d.Missing | d.Malformed:
         # Only ever handed a project-relative PudAssets path, so this is plain
         # concatenation with no tokenization check.
@@ -66,6 +103,17 @@ class ExecutorServiceImpl(d.ExecutorService):
         return resolvers
 
     def _meta_catalogue(self, domain: e.Domain | None, prompt: e.Prompt | None) -> set[str]:
+        """The catalogue the ``Show`` branch checks paths against.
+
+        This is the second of the two collectors, and the two do not agree in the
+        prompt-less case: this returns an empty set when ``prompt is None``, while
+        ``file_resolution._collect_sources`` walks the domain there. A round with no
+        prompt therefore has ``show`` refusing every path and the writes accepting
+        whatever the domain declares. ``file_resolution._collect_sources`` records
+        the same divergence from its own side; reconciling the two is an open item
+        and is not made here, because either resolution changes which refusals a
+        write gets and that is a behaviour decision, not a refactor.
+        """
         catalogue: set[str] = set()
         for resolver in self._collect_resolvers(domain, prompt):
             if isinstance(resolver, e.RepoContentResolver):
@@ -76,6 +124,9 @@ class ExecutorServiceImpl(d.ExecutorService):
     def _prefix_path(path: str, repo_name: str) -> str:
         # Model-authored node paths are project-relative; a tokenized path here has
         # already been rejected by the catalogue check upstream.
+        #
+        # Reached by ``Show`` alone. The three writes take their tokenized path
+        # from the shared resolver, which owns the one prefix site.
         return f"{e.PathTokens.PROJECTS}/{repo_name}/{path}"
 
     @staticmethod
@@ -173,7 +224,7 @@ class ExecutorServiceImpl(d.ExecutorService):
             # take down a request the rest of which was valid.
             node.error = f"the read could not be completed: {ex}"
 
-    def handle_path_tcs(self, path_tcs: list[Any], catalogue: set[str], ledger: dict[str, str], valids: list[Any], no_ops: list[Any], errs: list[Any], repo_name: str) -> None:
+    def handle_path_tcs(self, path_tcs: list[Any], catalogue: set[str], ledger: dict[str, str], valids: list[Any], no_ops: list[Any], errs: list[Any], repo_name: str, domain: e.Domain | None = None, prompt: e.Prompt | None = None) -> None:
         seen_shows: set[str] = set()
 
         for node in path_tcs:
@@ -187,39 +238,55 @@ class ExecutorServiceImpl(d.ExecutorService):
                 errs.append("create: no repository is selected, so there is no project root to create in")
                 continue
 
-            if not isinstance(node, mod.Create) and path not in catalogue:
-                errs.append(mod.PathNotInMetaError(node)) #@consultant, this should be a toolpatherror class, not pathnotinmetaerror. 
+            if isinstance(node, mod.Show):
+                # Show keeps its guards inline. The resolver is write-side, so
+                # show's catalogue and presence refusals are not part of this
+                # port by decision.
+                if path not in catalogue:
+                    errs.append(mod.PathNotInMetaError(node))
+                    continue
+
+                tokenized = self._prefix_path(path, repo_name)
+                fp = self._get_fingerprint(tokenized)
+                if fp is None:
+                    errs.append(mod.WrongToolCallError(node))
+                elif ledger.get(path) == fp:
+                    no_ops.append(node)
+                elif path in seen_shows:
+                    no_ops.append(node)
+                else:
+                    seen_shows.add(path)
+                    valids.append(node)
                 continue
 
-            tokenized = self._prefix_path(path, repo_name)
-            fp = self._get_fingerprint(tokenized)
+            # ``get``, not an index: an exact-type miss is a condition this loop
+            # must answer, not a ``KeyError`` raised from inside validation and
+            # crossing a channel boundary.
+            tool_name = _WRITE_TOOL_NAMES.get(type(node))
+            if tool_name is None:
+                errs.append(
+                    f"{type(node).__name__} is not a dispatched path tool, so "
+                    "there is nothing to resolve"
+                )
+                continue
 
-            match node:
-                case mod.Create():
-                    if fp is not None:
-                        errs.append(mod.WrongToolCallError(node))
-                    else:
-                        valids.append(node)
-                case mod.Update():
-                    if fp is None:
-                        errs.append(mod.WrongToolCallError(node))
-                    else:
-                        valids.append(node)
-                case mod.Delete():
-                    if fp is None:
-                        errs.append(mod.WrongToolCallError(node))
-                    else:
-                        valids.append(node)
-                case mod.Show():
-                    if fp is None:
-                        errs.append(mod.WrongToolCallError(node))
-                    elif ledger.get(path) == fp:
-                        no_ops.append(node)
-                    elif path in seen_shows:
-                        no_ops.append(node)
-                    else:
-                        seen_shows.add(path)
-                        valids.append(node)
+            refusal, tokenized = file_resolution.resolve_file_write(
+                tool_name,
+                repo_name,
+                path,
+                domain,
+                prompt,
+                self._path_exists,
+            )
+            if refusal is not None:
+                errs.append(self._path_error(node, refusal))
+                continue
+
+            # Carried to the write loop rather than recomputed there: the
+            # resolution already happened, and a second pass would resolve a
+            # second time.
+            node.tokenized_path = tokenized
+            valids.append(node)
 
     def execute(self, repo_name: str, domain: e.Domain | None, prompt: e.Prompt | None, tree: Any, error_count: int) -> tuple[d.CallResult, int]:
         path_tcs = [*tree.get(mod.Create), *tree.get(mod.Show), *tree.get(mod.Update), *tree.get(mod.Delete)]
@@ -239,7 +306,7 @@ class ExecutorServiceImpl(d.ExecutorService):
         catalogue = self._meta_catalogue(domain, prompt)
         ledger = prompt.read_ledger if prompt is not None else {}
         
-        self.handle_path_tcs(path_tcs, catalogue, ledger, valids, no_ops, errs, repo_name)
+        self.handle_path_tcs(path_tcs, catalogue, ledger, valids, no_ops, errs, repo_name, domain, prompt)
 
         valids.extend(run_tests)
         # Read-side tags carry no project path, so there is no catalogue to check
@@ -331,7 +398,7 @@ class ExecutorServiceImpl(d.ExecutorService):
                 case mod.Create():
                     path = node.path.strip()
                     content = node.to_persist()
-                    tokenized = self._prefix_path(path, repo_name)
+                    tokenized = node.tokenized_path
                     try:
                         self.files.write_file(tokenized, content)
                     except Exception as ex:
@@ -339,15 +406,14 @@ class ExecutorServiceImpl(d.ExecutorService):
                 case mod.Update():
                     path = node.path.strip()
                     content = node.to_persist()
-                    tokenized = self._prefix_path(path, repo_name)
+                    tokenized = node.tokenized_path
                     try:
                         self.files.write_file(tokenized, content)
                     except Exception as ex:
                         raise RuntimeError(f"Update failed for {path}: {ex}") from ex
                 case mod.Delete():
                     path = node.path.strip()
-                    content = node.to_persist()
-                    tokenized = self._prefix_path(path, repo_name)
+                    tokenized = node.tokenized_path
                     try:
                         self.files.delete_file(tokenized)
                     except Exception as ex:

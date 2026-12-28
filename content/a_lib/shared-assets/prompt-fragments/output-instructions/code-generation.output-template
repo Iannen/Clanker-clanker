@@ -1,12 +1,16 @@
-ParseResult([
-    "rules:",
-    "1. Full replacement rule: update and create must hold complete file contents — never a diff or snippet.",
-    "2. Tag selection rule: use update for existing files, create for new files, and delete (self-closing, with a path attribute) to remove files.",
-    "3. Envelopment rule: always wrap calls in the envelopment tag tool_calls, carrying a num_calls attribute matching the child count.",
-    "4. Closing tag rule: repeat all opening attributes on the matching close tag of every call, including the envelopment close tag.",
-    ToolCalls([
-        Update(["#complete contents for existing file"], path="existing_file.py"),
-        Create(["#complete contents for new file"], path="new_file.py"),
-        Delete(path="obsolete_file.py"),
-    ], num_calls="3"),
-])
+rules:
+1. Full replacement rule: update and create must hold complete file contents — never a diff or snippet.
+2. Tag selection rule: use update for existing files, create for new files, and delete (self-closing, with a path attribute) to remove files.
+3. Envelopment rule: always wrap calls in the envelopment tag, carrying a num_calls attribute matching the child count.
+4. Closing tag rule: repeat all opening attributes on the matching close tag of every call, including the envelopment close tag.
+5. Path rule: every path is project-relative — never absolute, and never carrying a '..' component.
+
+the three calls, read as written rather than reproduced here:
+- a create call is a tag pair. Its open tag carries a path attribute, its body holds the complete new file, and its close tag repeats that same path. A close tag carrying a different path is not a close tag, and the envelope is reported unclosed.
+- an update call has the same shape, and its body holds the complete replacement file. Sending only the changed lines writes only those lines, because the previous contents are discarded rather than merged.
+- a delete call is self-closing and carries a path attribute. It has no body and no close tag of its own; there is nothing between an open and a close because there is no close.
+
+three further points the shapes settle:
+- num_calls counts the calls in the envelope. The three above are one envelope of three, opened and closed once around them, not once per call.
+- every body is a whole file. A body holding a fragment is written as if it were the whole file.
+- the write side is complete on both routes: these shapes and the create, update and delete tools accept the same paths and refuse the same conditions, so a path refused by one is refused by the other.

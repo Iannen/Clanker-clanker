@@ -15,6 +15,9 @@ TREE_TOOLS = (
     tool_registry.SHOW,
     tool_registry.SECTION_EDIT,
     tool_registry.DOC_EDIT,
+    tool_registry.CREATE,
+    tool_registry.UPDATE,
+    tool_registry.DELETE,
     tool_registry.REPO_LIST,
     tool_registry.REPO_MANIFEST,
     tool_registry.RUN_TESTS,
@@ -25,10 +28,11 @@ TREE_TOOLS = (
     tool_registry.GIT_CAN_REBASE,
 )
 
-# The tools a context-free request is still served. The document family is
-# absent from this list on purpose: ``section_edit`` and ``doc_edit`` resolve
-# against the render's domain and prompt, so a request carrying neither is
-# refused by the tool rather than filtered out of what it may call.
+# The tools a context-free request is still served. The document family and the
+# three file writes are absent from this list on purpose: ``section_edit`` and
+# ``doc_edit`` resolve against the render's domain and prompt, and the writes
+# resolve their catalogue against the same render, so a request carrying neither
+# is refused by the tool rather than filtered out of what it may call.
 NO_CONTEXT_TOOLS = (
     tool_registry.SHOW,
     tool_registry.REPO_LIST,

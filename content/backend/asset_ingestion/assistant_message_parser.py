@@ -1,5 +1,7 @@
 import re
 
+from backend.tooling.file_resolution import clean_content
+
 
 class EndToken:
     pass
@@ -19,13 +21,29 @@ class UnclosedTagError:
 
 
 class PathNotInMetaError:
-    def __init__(self, node):
+    def __init__(self, node, message: str | None = None):
         self.node = node
+        self.message = (
+            message
+            if message is not None
+            else f"{type(node).__name__} names a path the render did not declare as a meta file"
+        )
+
+    def __str__(self):
+        return self.message
 
 
 class WrongToolCallError:
-    def __init__(self, node):
+    def __init__(self, node, message: str | None = None):
         self.node = node
+        self.message = (
+            message
+            if message is not None
+            else f"{type(node).__name__} does not apply to the current state of '{getattr(node, 'path', '')}'"
+        )
+
+    def __str__(self):
+        return self.message
 
 
 class Parser:
@@ -176,38 +194,12 @@ class Parser:
         parts.append(close_tag)
         return "".join(parts)
 
-    @staticmethod
-    def _clean_for_persistence_text(text: str) -> str:
-        """Trim outer blank lines and remove matching enveloping fences (with optional info string)."""
-        lines = text.splitlines()
-
-        def _strip_blank_lines(seq: list[str]) -> list[str]:
-            start = 0
-            end = len(seq)
-            while start < len(seq) and seq[start].strip() == "":
-                start += 1
-            while end > start and seq[end - 1].strip() == "":
-                end -= 1
-            return seq[start:end]
-
-        lines = _strip_blank_lines(lines)
-        if len(lines) >= 2:
-            open_match = re.match(r"^[ \t]*(`{3,}|'{3,})[^\n]*$", lines[0])
-            close_line = lines[-1].strip()
-            if open_match:
-                fence_run = open_match.group(1)
-                fence_char = fence_run[0]
-                if close_line == fence_char * len(fence_run):
-                    lines = lines[1:-1]
-
-        return "\n".join(lines)
-
     def to_persist(self) -> str:
         """Return cleaned text/content for disk persistence without mutating children."""
         parts: list[str] = []
         for child in self.children:
             if isinstance(child, str):
-                parts.append(self._clean_for_persistence_text(child))
+                parts.append(clean_content(child))
             elif isinstance(child, Parser):
                 parts.append(child.to_persist())
         return "\n".join(p for p in parts if p != "")

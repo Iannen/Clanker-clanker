@@ -256,6 +256,56 @@ class TestSlotAwareClosers(unittest.TestCase):
         self.assertEqual(tree.get(SectionEdit), [])
 
 
+class TestStrayAngleBracketTerminates(unittest.TestCase):
+    """The parser's walk must advance past text it cannot match.
+
+    ``open_tag`` returning ``None`` for an unmatched opener meant ``parse``
+    returned ``None`` rather than a ``NoMatch``, and ``None`` matches no arm of
+    the caller's ``match`` statement — so ``idx`` never moved and the walk spun.
+    Ordinary text reaches this: the executor's path comments, the render service's
+    tag builders, and ``file_validation_tests`` feeding every repo file to the
+    parser.
+
+    What an unmatched opener yields depends on the declaration. The self-closing
+    show tag declares no opener at all, so a non-self-closing one matches nothing,
+    no transition opens, and the text is copied through as content — the walk
+    advances and reports no error. That is the case below, not an ``Unclosed`` one.
+
+    ``UnclosedTagError`` is what the root parser reports when the envelope itself
+    never closes. Nesting does not produce one: a child's opener is closed out by
+    the envelope's own ``EndToken`` before the child's closer is ever required, so
+    the child survives as text inside the envelope. ``test_slot_mismatch_yields_
+    single_unclosed_error`` above is the nesting case that does report, and it
+    reports on slot mismatch rather than on absence of a closer.
+    """
+
+    def test_a_stray_angle_bracket_at_the_root_does_not_stall(self):
+        raw = "a < b and <not a tag> here\n<PROJECTS>/alpha/src/a.py\n"
+        tree = ParseResult.from_text(raw)
+        self.assertEqual(tree.reassemble(), raw)
+        self.assertEqual(tree.errs, [])
+        self.assertEqual(tree.get(ToolCalls), [])
+
+    def test_an_unmatched_self_closing_opener_inside_an_envelope_advances(self):
+        open_tag = ToolCalls.render_open_tag(1)
+        close_tag = ToolCalls.render_close_tag(1)
+        raw = open_tag + "<show> prose</show>" + close_tag
+        tree = ParseResult.from_text(raw)
+        self.assertEqual(tree.reassemble(), raw)
+        self.assertEqual(tree.get(Show), [])
+        self.assertEqual(tree.errs, [])
+
+    def test_an_envelope_that_never_closes_is_reported(self):
+        raw = ToolCalls.render_open_tag(1) + "<show> prose"
+        tree = ParseResult.from_text(raw)
+        self.assertEqual(len(tree.errs), 1)
+        self.assertIsInstance(tree.errs[0], UnclosedTagError)
+        self.assertEqual(tree.get(Show), [])
+
+    def test_a_self_closing_tag_that_mismatches_returns_no_match_not_none(self):
+        self.assertEqual(Delete.open_tag("x = 1", 0), (None, 0))
+
+
 class TestInstantiation(unittest.TestCase):
 
     def test_slot_kwargs_build_children_and_attrs(self):

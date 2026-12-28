@@ -149,97 +149,81 @@ II. Blueprints
     three, so duplication, restating prose and multi-subject files recur with
     nothing to name them against
 III. Slated for implementation
-Open work only. A–H, J, K and L landed and are recorded in IIII. I is open, as is N.
+Open work only. A–H, J, K, L and N landed and are recorded in IIII. I is open.
 
 I. Carry-overs. Not blocking, not folded into L.
 
-  - `_walk_manifest` does not prune though its docstring says it does; it rglobs and
-    filters afterwards. Implement the prune or correct the docstring.
-  - `except OSError: pass` discards the rest of the walk with no note, against the
-    module's own rule that truncation is stated.
-  - The two `test_command` config-reading paths (the executor's injected
-    `ConfigParserPort`, the channel's) diverge in behaviour, and `TEST_TIMEOUT_SECONDS`
-    is restated as 10 in both modules. L recorded the test-side face of this in
-    `stubs.py` and left the divergence in place; the carry-over is still open.
-  - `doc_edit`: two calls on one file in one round both apply and both return
+  - [x] `_adapter_dependent_names()` derives its set from `TOOLS`, so it is by
+    construction every tool in `TOOLS` and `active_tools()`'s no-adapter branch
+    always returns an empty list. Resolved by the docstring half of this bullet:
+    the docstring now states what the code does and names the derivation as
+    carrying no per-tool marker. Verified against `mcp_hello.py`.
+  - [ ] The other half of the same bullet is still open. The derivation carries no
+    per-tool marker, so the no-adapter branch still always returns an empty list.
+    Either the derivation needs a marker or the dead branch goes.
+  - [ ] `except OSError: pass` discards the rest of the walk with no note, against
+    the module's own rule that truncation is stated.
+  - [ ] `_walk_manifest` does not prune though its docstring says it does; it rglobs
+    and filters afterwards. Implement the prune or correct the docstring. Verified
+    against `mcp_hello.py`.
+  - [ ] The two `test_command` config-reading paths (the executor's injected
+    `ConfigParserPort`, the channel's) diverge in behaviour, and
+    `TEST_TIMEOUT_SECONDS` is restated as 10 in both modules. `stubs.py` records the
+    test-side face at the foot of the file and `StubConfigParserPort` is still
+    deliberately not unified. Verified against both modules.
+  - [ ] `doc_edit`: two calls on one file in one round both apply and both return
     `status: ok`; the tag path refuses intersecting regions. Behaviour is settled.
     Decide whether the first call's payload carries a caveat or it is a docstring
     line for a later reader.
-  - `document_resolution.__all__` still exports `"Any"`, a leftover from the typing
-    import. `SectionGeometryError` is a deliberate re-export and stays.
-  - `doc_edit` checks the adapter before the context, while its docstring states
-    context-first. Same note recorded for `section_edit`. Either reorder both or
-    state the order in both docstrings.
-  - `_adapter_dependent_names()` derives its set from `TOOLS`, so it is by construction
-    every tool in `TOOLS` and `active_tools()`'s no-adapter branch always returns an
-    empty list. The docstring's stated benefit cannot hold. Either the derivation needs
-    a per-tool marker or the docstring should claim only what the code does.
-  - `_failure`'s `hint` parameter has no caller.
-  - `clank-server.py`'s `_route`, `_relay_body` and `_terminate_stream` remain untested.
-  - `do_POST` still has one line before the guard that can escape:
+  - [ ] `document_resolution.__all__` still exports `"Any"`, a leftover from the
+    typing import. `SectionGeometryError` is a deliberate re-export and stays.
+  - [ ] `doc_edit` checks the adapter before the context, while its docstring states
+    "read the context, validate the arguments, resolve, write". `section_edit` has
+    the same order. Either reorder both or state the order in both docstrings.
+  - [ ] `_failure`'s `hint` parameter has no caller. No call site passes it.
+  - [ ] `clank-server.py`'s `_route`, `_relay_body` and `_terminate_stream` remain
+    untested. Not re-verified in the N review; `clank-server.py` was not read and
+    the only server coverage in the tree is `boot_topology_tests.py`.
+  - [ ] `do_POST` still has one line before the guard that can escape:
     `int(self.headers.get("Content-Length", 0))` raises `ValueError` on a malformed
-    header.
+    header. Not re-verified in the N review.
 
-N. Port create, update and delete to MCP.
+  Added by the N review. Both are consequences of a resolver that deliberately
+  holds no adapter and pushes its obligations onto the two callers.
 
-  context:
-    - <show path="content/backend/asset_ingestion/assistant_message_parser.py"/>
-    - <show path="content/backend/adapters/disk_adapter.py"/>
-    - <show path="content/backend/tooling/document_resolution.py"/>
-    - <show path="content/backend/tooling/request_context.py"/>
+  - [ ] Neither write route grounds `repo_name`. `resolve_file_write` checks it for
+    non-emptiness and nothing more, and its docstring makes the caller responsible
+    for grounding it "before it reaches here, or of not grounding it at all and
+    saying so". Neither `_file_write` nor `handle_path_tcs` does either.
+    `tokenize_path` interpolates it and `LinuxDiskAdapter._resolve_tokenized_path`
+    joins without resolving or comparing against `project_dir`, so
+    `create(repo_name="..", path="src/x.py")` resolves above the projects root,
+    reads as absent, and `write_file` creates the parents and writes. `create`
+    skips the catalogue check, and for `update` and `delete` the catalogue holds
+    file paths and never constrains the repository component.
+    Three places state the opposite: `mcp_hello`'s module docstring ("resolved
+    through the adapter's own membership guard"), both write declarations, and
+    `show`'s own directory check, which makes the writes a visible asymmetry.
+    Either ground it on both write paths — a behaviour change, since it refuses
+    calls that currently succeed — or take the docstring's other branch and correct
+    the module docstring and both declarations to match.
+  - [ ] The prompt-less catalogue divergence. `file_resolution._collect_sources`
+    walks the domain when `prompt is None`, while
+    `ExecutorServiceImpl._meta_catalogue` returns an empty set there, so one round
+    with no prompt can have `show` refusing a path and `update` accepting it. Both
+    modules document it from their own side and both call it an open item; no
+    backlog entry named it, which is why it is recorded here. Either resolution
+    changes which refusals a write gets, and neither route has a test saying what a
+    write does when `prompt is None`.
+  - [ ] `_file_write` has no coverage at the channel level. `file_resolution_tests.py`
+    covers the resolver, `tool_declarations_tests.py` covers the declarations and
+    `executor_service_tests.py` covers the tag route, but nothing drives
+    `create`/`update`/`delete` through the channel: no context-bound refusal, no
+    payload shape, no `content` type refusal, no stated adapter-write failure, and
+    no "reaches the model through the client" test of the kind every other tool
+    carries.
 
-  changes:
-    [ ] content/backend/tooling/file_resolution.py: new shared module, modelled on
-        document_resolution.py
-        - resolve_file_write(tool_name, repo_name, path, domain, prompt) ->
-          (tokenized_path | None, error | None); first element a string is a
-          sentence for the model
-        - guards, in this order: repo_name present and non-empty; path in the
-          meta catalogue for update and delete; create requires absence, update
-          and delete require presence
-        - catalogue from domain.resolvers then prompt.render.resolvers over
-          RepoContentResolver.meta_files, as document_resolution._collect_sources does
-        - refuse an absolute path and any path with a '..' component, on all three
-        - clean_content(text) -> str: the body of Parser._clean_for_persistence_text
-        - do not prefix paths here; the executor owns tokenization
-
-    [ ] content/backend/asset_ingestion/assistant_message_parser.py: delegate the clean
-        - to_persist keeps its walk-and-join behaviour and calls clean_content
-        - _clean_for_persistence_text becomes clean_content's body
-        - no tag shape, slot or transition list changes
-
-    [ ] content/backend/executor/executor_service.py: handle_path_tcs uses the resolver
-        - refusals come from the resolver, not from inline checks
-        - PathNotInMetaError and WrongToolCallError keep their role on this route
-        - RuntimeError wrapping on write_file / delete_file is unchanged
-        - the create repo_name guard stays ahead of any path construction
-
-    [ ] content/backend/tooling/tool_registry.py: declare CREATE, UPDATE, DELETE
-        - CREATE: repo_name, path, content; all required
-        - UPDATE: repo_name, path, content; all required
-        - DELETE: repo_name, path; no content
-        - requires_context: True on all three
-        - content is the complete file, never a diff
-
-    [ ] content/mcp_hello.py: serve the three, appended to TOOLS
-        - read domain and prompt from request_context.current(); refuse when absent
-        - resolve via resolve_file_write, then adapter.write_file or delete_file
-          on the returned tokenized path
-        - refusals as prose in _failure's shape; success as a dict
-        - no create_dir call: delete_file prunes to the repository boundary,
-          write_file creates parent directories
-
-    [ ] content/a_lib/shared-assets/prompt-fragments/output-instructions/code-generation.output-template:
-        replace the ParseResult repr with rules prose plus a concrete example
-    [ ] content/a_lib/shared-assets/prompt-fragments/output-instructions/run_tests.output-template:
-        same
-
-    [ ] content/test/tooling/: tests
-        - each guard's refusal text asserted identical between routes
-        - create refused when the path exists; update and delete refused when it does not
-        - absolute path and '..' refused on all three
-        - missing render context refused
-        - clean_content against the cases to_persist already covered
+N. [x] Port create, update and delete to MCP. Recorded in IIII.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 

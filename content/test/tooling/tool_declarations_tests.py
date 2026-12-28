@@ -15,6 +15,18 @@ from stubs import NO_CONTEXT_TOOLS, TREE_TOOLS, _FakeAdapter
 
 _JSON_TYPES = {str: "string", bool: "boolean", int: "integer", float: "number"}
 
+# The document family and the three file writes. The first resolves a document
+# from the render; the last three resolve a path's catalogue entry from the same
+# render. Both therefore behave as defined by config the completions body
+# carries, and both are filtered out of a request that carries none.
+CONTEXT_TOOLS = (
+    tool_registry.SECTION_EDIT,
+    tool_registry.DOC_EDIT,
+    tool_registry.CREATE,
+    tool_registry.UPDATE,
+    tool_registry.DELETE,
+)
+
 
 def _json_type(hint) -> str | None:
     if get_origin(hint) is not None:
@@ -76,6 +88,45 @@ class TestRegistry(unittest.TestCase):
         self.assertEqual(sorted(parameters["required"]), ["path", "repo_name"])
         self.assertFalse(parameters["additionalProperties"])
 
+    def test_the_three_writes_are_declared_with_their_guards(self):
+        """Each declaration states the guard it is subject to, and that the path
+        is project-relative and resolved against the repository. A model that
+        cannot see the guard cannot choose between the three."""
+        expected = {
+            tool_registry.CREATE: ["content", "path", "repo_name"],
+            tool_registry.UPDATE: ["content", "path", "repo_name"],
+            tool_registry.DELETE: ["path", "repo_name"],
+        }
+        for name, required in expected.items():
+            with self.subTest(tool=name):
+                schema = tool_registry.lookup(name)
+                self.assertIsNotNone(schema)
+                parameters = schema["parameters"]
+                self.assertEqual(sorted(parameters["required"]), required)
+                self.assertFalse(parameters["additionalProperties"])
+
+        self.assertIn("refuses a path that already exists",
+                      tool_registry.lookup(tool_registry.CREATE)["description"])
+        self.assertIn("refuses a path that does not exist",
+                      tool_registry.lookup(tool_registry.UPDATE)["description"])
+        self.assertIn("refuses a path that does not exist",
+                      tool_registry.lookup(tool_registry.DELETE)["description"])
+
+    def test_delete_takes_no_content(self):
+        parameters = tool_registry.lookup(tool_registry.DELETE)["parameters"]
+        self.assertNotIn("content", parameters["properties"])
+        self.assertEqual(
+            {name: spec["type"] for name, spec in parameters["properties"].items()},
+            {"repo_name": "string", "path": "string"},
+        )
+
+    def test_the_write_descriptions_state_the_path_is_project_relative(self):
+        for name in (tool_registry.CREATE, tool_registry.UPDATE, tool_registry.DELETE):
+            with self.subTest(tool=name):
+                description = tool_registry.lookup(name)["description"]
+                self.assertIn("project-relative", description)
+                self.assertIn("repo_name", description)
+
     def test_git_status_takes_a_repository_and_no_ref(self):
         parameters = tool_registry.lookup(tool_registry.GIT_STATUS)["parameters"]
         self.assertEqual(sorted(parameters["properties"]), ["repo_name"])
@@ -114,21 +165,22 @@ class TestRegistry(unittest.TestCase):
             self.assertIn("function", entry)
             self.assertTrue(entry["function"]["name"])
 
-    def test_the_document_family_is_the_declared_context_dependent_set(self):
-        """Which sections a document has, and where in it they sit, are defined by
-        the render's domain and prompt. ``doc_edit`` resolves through the same
-        render, so it can only run on a request that carries that config.
+    def test_the_context_dependent_set_is_the_document_family_and_the_writes(self):
+        """Which sections a document has, and which paths a render declares as
+        repository files, are defined by the render's domain and prompt. All five
+        resolve through that config, so all five can only run on a request that
+        carries it.
         """
         self.assertEqual(
             sorted(tool_registry.context_dependent_names()),
-            sorted([tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT]),
+            sorted(CONTEXT_TOOLS),
         )
-        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+        for name in CONTEXT_TOOLS:
             with self.subTest(tool=name):
                 schema = tool_registry.lookup(name)
                 self.assertTrue(schema["requires_context"])
         for name in TREE_TOOLS:
-            if name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+            if name in CONTEXT_TOOLS:
                 continue
             self.assertFalse(tool_registry.requires_context(name))
 
@@ -151,7 +203,7 @@ class TestRegistry(unittest.TestCase):
 
     def test_the_context_dependent_tools_are_the_only_thing_filtering_removes(self):
         without = runnable_tool_names(None)
-        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+        for name in CONTEXT_TOOLS:
             self.assertNotIn(name, without)
         self.assertEqual(without, list(NO_CONTEXT_TOOLS))
 
@@ -184,6 +236,7 @@ class TestRegistry(unittest.TestCase):
     def test_lookup_resolves_a_declared_name_and_refuses_an_unknown_one(self):
         self.assertIsNotNone(tool_registry.lookup(tool_registry.SHOW))
         self.assertIsNotNone(tool_registry.lookup(tool_registry.REPO_LIST))
+        self.assertIsNotNone(tool_registry.lookup(tool_registry.CREATE))
         self.assertIsNone(tool_registry.lookup("hello_world"))
         self.assertIsNone(tool_registry.lookup("no_such_tool"))
 
@@ -242,6 +295,9 @@ class TestDeclarationAgreement(unittest.TestCase):
         tool_registry.SHOW: mcp_hello.show,
         tool_registry.SECTION_EDIT: mcp_hello.section_edit,
         tool_registry.DOC_EDIT: mcp_hello.doc_edit,
+        tool_registry.CREATE: mcp_hello.create,
+        tool_registry.UPDATE: mcp_hello.update,
+        tool_registry.DELETE: mcp_hello.delete,
         tool_registry.REPO_LIST: mcp_hello.get_repos,
         tool_registry.REPO_MANIFEST: mcp_hello.repo_manifest,
         tool_registry.RUN_TESTS: mcp_hello.run_tests,
@@ -275,6 +331,14 @@ class TestDeclarationAgreement(unittest.TestCase):
                     sorted(declared.get("required", [])),
                     sorted(derived["required"]),
                 )
+
+    def test_the_writes_are_named_their_declared_names(self):
+        """``build_server`` registers the function itself, so the name the model is
+        told it may call is the function's ``__name__``.
+        """
+        self.assertEqual(mcp_hello.create.__name__, tool_registry.CREATE)
+        self.assertEqual(mcp_hello.update.__name__, tool_registry.UPDATE)
+        self.assertEqual(mcp_hello.delete.__name__, tool_registry.DELETE)
 
     def test_get_repos_takes_nothing(self):
         self.assertEqual(_derived_schema(mcp_hello.get_repos), {
@@ -334,7 +398,7 @@ class TestToolSetAgreement(unittest.TestCase):
 
     def test_a_context_dependent_tool_is_still_registered_process_wide(self):
         mcp_hello.bind_disk_adapter(_FakeAdapter())
-        for name in (tool_registry.SECTION_EDIT, tool_registry.DOC_EDIT):
+        for name in CONTEXT_TOOLS:
             self.assertIn(name, [name for name, _fn in mcp_hello.active_tools()])
         self.assertEqual(
             sorted(_registered_tool_names()),

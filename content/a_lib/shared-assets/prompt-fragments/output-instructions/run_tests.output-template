@@ -1,9 +1,10 @@
-ParseResult([
-    "rules:",
-    "1. Use the run_tests call (self-closing) to run the configured test command and receive the output.",
-    "2. Envelopment rule: always wrap calls in the envelopment tag tool_calls, carrying a num_calls attribute matching the child count.",
-    "3. Closing tag rule: repeat all opening attributes on the matching envelopment close tag.",
-    ToolCalls([
-        RunTests(),
-    ], num_calls="1"),
-])
+rules:
+1. Use the run_tests call (self-closing) to run the configured test command and receive the output.
+2. Envelopment rule: always wrap calls in the envelopment tag, carrying a num_calls attribute matching the child count.
+3. Closing tag rule: repeat all opening attributes on the matching envelopment close tag.
+4. Argument rule: run_tests takes no arguments. The test command is operator configuration, not a model argument, and there is no argument that selects one.
+
+the call, read as written rather than reproduced here:
+- run_tests is self-closing. It carries no attributes and has no body, so it has no close tag of its own — the one tag stands alone.
+- num_calls counts the calls in the envelope, so this single call is one envelope of one.
+- the result arrives once, carrying the command's exit code and its output, and a run with no command configured is reported as such rather than refused. There is nothing to follow the call with.

@@ -1,21 +1,3 @@
-"""Tool declarations, in one place.
-
-Pure data. Nothing here imports python-mcp, so the registry stays importable
-where the library is absent — the normal state for a bare checkout or a test
-run. The injection side (what the model is told it may call) and the execution
-side (what the proxy dispatches) both read from this module and nowhere else,
-so a tool cannot be declared to the model in one shape and dispatched in
-another.
-
-The declarations are hand-written. ``build_server`` in ``mcp_hello`` registers
-via ``server.tool()``, which derives the wire schema from the function
-signature instead. For a tool taking no arguments the two cannot disagree, but
-for a tool taking named string arguments — and for one carrying an optional
-argument, where the hand-written ``required`` list is the thing that can drift —
-they can. So the pair is kept in agreement by the tests in
-``content/test/tooling/mcp_hello_tests.py``.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -24,6 +6,13 @@ from typing import Any
 SHOW = "show"
 SECTION_EDIT = "section_edit"
 DOC_EDIT = "doc_edit"
+
+# The write side of the file tools. These three are the MCP face of the create,
+# update and delete tag shapes: same guards, same refusal text, reached from
+# ``file_resolution`` on both routes.
+CREATE = "create"
+UPDATE = "update"
+DELETE = "delete"
 
 # Repository discovery and read-side git. None of these declares
 # ``requires_context``: the repository is a model-supplied argument, and the two
@@ -159,6 +148,129 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
             },
             "required": ["doc_name", "content"],
+            "additionalProperties": False,
+        },
+        "requires_context": True,
+    },
+    CREATE: {
+        "name": CREATE,
+        "description": (
+            "Writes a new file. `repo_name` must be one of the projects the "
+            "render names and `path` is project-relative, resolved against "
+            "that repository: it must not be absolute and must not contain "
+            "'..'. `create` refuses a path that already exists — use update to "
+            "replace an existing file. `content` is the complete file, never a "
+            "diff and never a snippet. The path need not be one the render "
+            "declared: nothing declares a file that does not exist yet, and "
+            "absence is the guard. Nothing is written unless the repository, "
+            "the path and the absence all hold."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository the new file attaches to. Must be one "
+                        "of the projects the render named."
+                    ),
+                },
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Project-relative path of the file to create. Resolved "
+                        "against repo_name; must not be absolute and must not "
+                        "contain '..'. Need not be declared by the render — "
+                        "absence is the guard."
+                    ),
+                },
+                "content": {
+                    "type": "string",
+                    "description": (
+                        "The complete file contents. Not a diff."
+                    ),
+                },
+            },
+            "required": ["repo_name", "path", "content"],
+            "additionalProperties": False,
+        },
+        "requires_context": True,
+    },
+    UPDATE: {
+        "name": UPDATE,
+        "description": (
+            "Replaces an existing file in full. `repo_name` must be one of the "
+            "projects the render names and `path` is project-relative, resolved "
+            "against that repository: it must not be absolute and must not "
+            "contain '..'. `update` refuses a path that does not exist — use "
+            "create to make a new file. `content` is the complete file, never a "
+            "diff and never a snippet: the existing contents are discarded, not "
+            "merged. The path must be one the render declared as a repository "
+            "file. Nothing is written unless the repository, the path and the "
+            "presence all hold."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository the file attaches to. Must be one of "
+                        "the projects the render named."
+                    ),
+                },
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Project-relative path of the file to replace. Resolved "
+                        "against repo_name; must not be absolute and must not "
+                        "contain '..'. The path must already exist."
+                    ),
+                },
+                "content": {
+                    "type": "string",
+                    "description": (
+                        "The complete replacement file contents. Not a diff."
+                    ),
+                },
+            },
+            "required": ["repo_name", "path", "content"],
+            "additionalProperties": False,
+        },
+        "requires_context": True,
+    },
+    DELETE: {
+        "name": DELETE,
+        "description": (
+            "Removes one file. `repo_name` must be one of the projects the "
+            "render names and `path` is project-relative, resolved against that "
+            "repository: it must not be absolute and must not contain '..'. "
+            "`delete` refuses a path that does not exist, and takes no content "
+            "argument. The path must be one the render declared as a repository "
+            "file. Removal stops at the repository boundary: the repository "
+            "directory itself is never removed, whatever it holds. Nothing is "
+            "deleted unless the repository, the path and the presence all hold."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "The repository the file attaches to. Must be one of "
+                        "the projects the render named."
+                    ),
+                },
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Project-relative path of the file to remove. Resolved "
+                        "against repo_name; must not be absolute and must not "
+                        "contain '..'. The path must already exist."
+                    ),
+                },
+            },
+            "required": ["repo_name", "path"],
             "additionalProperties": False,
         },
         "requires_context": True,

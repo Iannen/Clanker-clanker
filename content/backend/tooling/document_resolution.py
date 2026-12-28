@@ -17,16 +17,12 @@ resolved path is what the write is handed.
 
 from __future__ import annotations
 
-from typing import Any
-
 from backend.core import entities as e
 from backend.render_pipeline.content_shaper import (
     PromptContentShaper,
     SectionGeometryError,
 )
 
-# Module-level: the shaper holds no per-call state, and constructing one per
-# resolution would put a second identity behind the same offsets.
 _SHAPER = PromptContentShaper()
 
 
@@ -130,4 +126,4 @@ def splice(raw: str, start: int, end: int, content: str) -> str:
     return raw[:start] + new + raw[end:]
 
 
-__all__ = ["resolve_document_edit", "region_offsets", "splice", "SectionGeometryError", "Any"]
+__all__ = ["resolve_document_edit", "region_offsets", "splice", "SectionGeometryError"]

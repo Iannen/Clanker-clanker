@@ -1,14 +1,14 @@
 """The clanker MCP server.
 
-Eleven tools, declared once in ``tool_registry.TOOL_SCHEMAS`` and served through
+Fourteen tools, declared once in ``tool_registry.TOOL_SCHEMAS`` and served through
 one list here. ``show`` reads one project-relative file, ``section_edit``
 replaces the body of one section of one rendered document, ``doc_edit`` replaces
-a rendered document in full, and ``get_repos`` lists the repositories the render
-names. ``repo_manifest`` lists one repository's paths so a path can be grounded
-before ``show`` reads it, and ``run_tests`` runs the operator's configured test
-command. The remaining five — ``git_status``, ``git_diff``, ``git_branches``,
-``git_can_merge`` and ``git_can_rebase`` — read git state from one named
-repository.
+a rendered document in full, ``create`` / ``update`` / ``delete`` write one file,
+and ``get_repos`` lists the repositories the render names. ``repo_manifest`` lists
+one repository's paths so a path can be grounded before ``show`` reads it, and
+``run_tests`` runs the operator's configured test command. The remaining five —
+``git_status``, ``git_diff``, ``git_branches``, ``git_can_merge`` and
+``git_can_rebase`` — read git state from one named repository.
 
 The git tools are read side only. They compare refs, list branches and predict
 what a merge or rebase would do; no merge, no rebase, no branch and no commit is
@@ -17,11 +17,20 @@ is the only git surface imported here, and the write contract stays ABC-only.
 ``run_tests`` is the one tool that runs something, and it is the exception that
 proves the rule: the command comes from operator configuration and never from a
 model argument, which is why its declaration takes a repository and nothing
-else. ``doc_edit`` is the one destructive write: the document it replaces is
-discarded rather than superseded.
+else. ``doc_edit`` is destructive in the sense that the document it replaces is
+discarded rather than superseded; ``update`` is destructive in the same sense for
+a file.
 
-Every one of the eleven needs somewhere to read from, so the module gains a bound
-disk adapter. It is bound by ``build_server`` / ``build_dispatch`` /
+``create``, ``update`` and ``delete`` are the MCP face of the tag shapes of the
+same names. They are a port, not a retirement: the tag grammar in
+``assistant_message_parser`` still dispatches, so the write side answers on two
+routes. What both routes share is ``file_resolution``, which owns the guards, the
+tokenization and the refusal sentence, so a model told a path already exists is
+told the same thing either way. ``show`` is deliberately not part of that: the
+resolver is write-side, and show's catalogue and presence refusals stay inline.
+
+Every one of the fourteen needs somewhere to read from, so the module gains a
+bound disk adapter. It is bound by ``build_server`` / ``build_dispatch`` /
 ``build_channel_handle`` when the caller passes one — ``clank-server.py`` hands
 in the adapter it built in ``main()``. With nothing bound there is no tree, so
 no tool can produce a reading: every call refuses rather than falling back to
@@ -35,23 +44,27 @@ The git readers, ``repo_manifest`` and ``run_tests`` return a plain string, and
 refusals from them do too. A formatted string passes through
 ``MCPClient.as_tool_content`` untouched; a dict would arrive as JSON, and a
 refusal rendered as JSON is harder to read than the same words as prose.
-``show``, ``section_edit`` and ``doc_edit`` keep their dict payloads — they
-predate this change, and the model reads either shape from them.
+``show``, ``section_edit``, ``doc_edit`` and the three writes keep their dict
+payloads — they predate this change, and the model reads either shape from them.
 
-No absolute filesystem path reaches the model from any of them. ``show`` and the
-git tools name a repository and a project-relative path, and ``run_tests`` names
-the command and the exit code without echoing the directory it ran in, which is
-a filesystem fact about the host rather than something the model can act on.
+No absolute filesystem path reaches the model from any of them. ``show``, the
+three writes and the git tools name a repository and a project-relative path,
+and ``run_tests`` names the command and the exit code without echoing the
+directory it ran in, which is a filesystem fact about the host rather than
+something the model can act on. The tokenized path the resolver returns is an
+internal value; it is not echoed into a result.
 
-``section_edit`` and ``doc_edit`` differ from ``show`` in what they are given. A
-path is something the model can supply, so ``show`` takes it as an argument;
-which document ``doc_name`` names, and where it sits, is a fact about the render,
-so neither takes a repository or path argument and both resolve from the request
-context the channel publishes. A call that arrives with no context bound — the
-streamable-http endpoint carries none — is refused with a stated reason rather
-than guessed at. Neither ``repo_manifest`` nor ``run_tests`` sets
-``requires_context``: both read the tree, and discovery being unusable over
-streamable-http would be the worse outcome.
+``section_edit``, ``doc_edit`` and the three writes differ from ``show`` in what
+they are given. A path is something the model can supply, so ``show`` takes it as
+an argument; which document ``doc_name`` names, and where it sits, is a fact
+about the render, so neither takes a repository or path argument and both resolve
+from the request context the channel publishes. The three writes take a path, but
+their catalogue is a fact about the render, so they resolve against the same
+context. A call that arrives with no context bound — the streamable-http
+endpoint carries none — is refused with a stated reason rather than guessed at.
+Neither ``repo_manifest`` nor ``run_tests`` sets ``requires_context``: both read
+the tree, and discovery being unusable over streamable-http would be the worse
+outcome.
 
 The repository argument is model-supplied everywhere a repository is needed, and
 grounded the same way everywhere: ``get_repos`` reads it from the adapter, and
@@ -102,10 +115,12 @@ tool.
 
 ``build_server`` registers via ``server.tool()``, which derives the wire
 schema from the function signature. ``TOOL_SCHEMAS`` is hand-written. Nothing
-here reconciles them; the tests assert the two agree.
+here reconciles them; the tests assert the two agree. The three write tools are
+additionally named ``create``, ``update`` and ``delete`` to match their declared
+names, because registration records the function's ``__name__``.
 
 ``SERVER_NAME`` and this module's own name are misnomers for a server carrying
-eleven tools rather than a hello-world probe. Cosmetic, and deliberately left
+fourteen tools rather than a hello-world probe. Cosmetic, and deliberately left
 alone: renaming either touches every importer, and nothing here depends on the
 names being accurate.
 """
@@ -116,14 +131,18 @@ import argparse
 import subprocess
 import threading
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from backend.core.engine_deps import GitOpsError
 from backend.executor.git_ops import GitCliReader
 from backend.tooling import document_resolution
+from backend.tooling import file_resolution
 from backend.tooling import request_context
+from backend.tooling.file_resolution import containment_refusal as _containment_refusal
 from backend.tooling.tool_registry import (
+    CREATE,
+    DELETE,
     DOC_EDIT,
     GIT_BRANCHES,
     GIT_CAN_MERGE,
@@ -135,6 +154,7 @@ from backend.tooling.tool_registry import (
     RUN_TESTS,
     SECTION_EDIT,
     SHOW,
+    UPDATE,
 )
 
 if TYPE_CHECKING:  # typing only: keeps the module importable when the backend is absent
@@ -185,14 +205,11 @@ def get_disk_adapter() -> "DiskPort | None":
 def _failure(
     message: str,
     path: str | None = None,
-    hint: str | None = None,
 ) -> dict[str, Any]:
-    """A stated per-call failure, as a dict. Used by ``show`` and the document tools."""
+    """A stated per-call failure, as a dict. Used by ``show``, the document tools and the three writes."""
     payload: dict[str, Any] = {"status": "error", "error": message}
     if path is not None:
         payload["path"] = path
-    if hint is not None:
-        payload["hint"] = hint
     return payload
 
 
@@ -411,18 +428,6 @@ def _format_preflight(tool: str, report) -> str:
     return "\n".join(lines)
 
 
-def _containment_refusal(path: str) -> str | None:
-    """Why ``path`` may not be resolved, or None if it may be attempted."""
-    if path.startswith("/"):
-        return "path must be project-relative; an absolute path was refused"
-    if ".." in PurePosixPath(path.replace("\\", "/")).parts:
-        return (
-            "path must stay inside the repository; a '..' component was "
-            "refused rather than resolved"
-        )
-    return None
-
-
 def _manifest_is_excluded(path: Path) -> bool:
     """Whether ``path`` matches the exclusion set, at any depth.
 
@@ -516,6 +521,109 @@ def show(repo_name: str, path: str) -> dict[str, Any]:
         )
 
     return {"status": "ok", "repo_name": repo_name, "path": path, "content": content}
+
+
+def _write_context() -> tuple[Any, Any]:
+    """The domain and prompt bound to this call, or None where nothing is bound.
+
+    An unbound context is not a failure here — the resolver says so, with the
+    same sentence the tag route is given. Reading it is a lookup, not a verdict.
+    """
+    context = request_context.current()
+    if context is None:
+        return None, None
+    return context.get("domain"), context.get("prompt")
+
+
+def _path_present(adapter: "DiskPort", tokenized_path: str) -> bool:
+    """Presence, as the resolver asks it.
+
+    Any read failure answers absent, which is the same reading the tag route's
+    fingerprint takes. Narrowing that is a separate item, and the two routes must
+    agree on it before either can be changed.
+    """
+    try:
+        adapter.get_file_contents(tokenized_path)
+    except Exception:
+        return False
+    return True
+
+
+def _file_write(
+    tool_name: str,
+    repo_name: str,
+    path: str,
+    content: str | None = None,
+) -> dict[str, Any]:
+    """The shared body of ``create``, ``update`` and ``delete``.
+
+    Order is: adapter, then the resolver's guards, then the disk. Nothing touches
+    the disk before the last refusal. ``content`` is None for ``delete``, which
+    takes no content argument at all.
+    """
+    adapter = _DISK_ADAPTER
+    if adapter is None:
+        return _failure(_no_adapter_message(), _path_string(path))
+
+    if content is not None and not isinstance(content, str):
+        return _failure(
+            "content is required and must be the complete file contents as a "
+            "string",
+            _path_string(path),
+        )
+
+    domain, prompt = _write_context()
+    refusal, tokenized = file_resolution.resolve_file_write(
+        tool_name,
+        repo_name,
+        path,
+        domain,
+        prompt,
+        lambda candidate: _path_present(adapter, candidate),
+    )
+    if refusal is not None:
+        return _failure(str(refusal), _path_string(path))
+
+    supplied = _path_string(path).strip()
+
+    try:
+        if tool_name == file_resolution.DELETE:
+            adapter.delete_file(tokenized)
+            message = f"delete '{supplied}': file successfully deleted."
+        else:
+            adapter.write_file(tokenized, content or "")
+            message = (
+                f"{tool_name} '{supplied}': file successfully "
+                f"{'created' if tool_name == file_resolution.CREATE else 'updated'}."
+            )
+    except Exception as ex:
+        return _failure(
+            f"{supplied} could not be written to '{repo_name}': "
+            f"{type(ex).__name__}: {ex}",
+            supplied,
+        )
+
+    return {
+        "status": "ok",
+        "repo_name": _path_string(repo_name).strip(),
+        "path": supplied,
+        "message": message,
+    }
+
+
+def create(repo_name: str, path: str, content: str) -> dict[str, Any]:
+    """Write a new file. Refuses a path that already exists."""
+    return _file_write(file_resolution.CREATE, repo_name, path, content)
+
+
+def update(repo_name: str, path: str, content: str) -> dict[str, Any]:
+    """Replace an existing file in full. Refuses a path that does not exist."""
+    return _file_write(file_resolution.UPDATE, repo_name, path, content)
+
+
+def delete(repo_name: str, path: str) -> dict[str, Any]:
+    """Remove one file. Refuses a path that does not exist."""
+    return _file_write(file_resolution.DELETE, repo_name, path)
 
 
 def repo_manifest(repo_name: str, path: str | None = None) -> str:
@@ -803,8 +911,14 @@ def doc_edit(doc_name: str, content: str) -> dict[str, Any]:
     from ``section_edit`` rather than a subset of it. The document is read only
     to be replaced, so nothing is read at all.
 
-    Order is: read the context, validate the arguments, resolve, write. Nothing
-    touches the disk before the last refusal.
+    Order is: adapter, then the context, then the arguments, then resolve, then
+    write. Nothing touches the disk before the last refusal.
+
+    Two ``doc_edit`` calls on one document in one round are both applied, and
+    both return ``status: ok``. Each call rewrites the whole file, so the second
+    wins and the first is gone without either caller being told. That is the
+    settled behaviour of this route and not a defect to fix here; the tag route
+    refuses intersecting regions instead, so the two disagree by design.
     """
     adapter = _DISK_ADAPTER
     if adapter is None:
@@ -1018,6 +1132,9 @@ TOOLS: list[tuple[str, Callable[..., Any]]] = [
     (SHOW, show),
     (SECTION_EDIT, section_edit),
     (DOC_EDIT, doc_edit),
+    (CREATE, create),
+    (UPDATE, update),
+    (DELETE, delete),
     (REPO_LIST, get_repos),
     (REPO_MANIFEST, repo_manifest),
     (RUN_TESTS, run_tests),
@@ -1030,7 +1147,12 @@ TOOLS: list[tuple[str, Callable[..., Any]]] = [
 
 
 def _adapter_dependent_names() -> frozenset[str]:
-    """The declared tools that need somewhere to read from."""
+    """The declared tools that need somewhere to read from.
+
+    Derived from ``TOOLS``, so by construction it is every declared tool and the
+    no-adapter branch of ``active_tools`` returns an empty list. The derivation
+    carries no per-tool marker today; the carry-over about that is open under I.
+    """
     return frozenset(name for name, _fn in TOOLS)
 
 
@@ -1182,7 +1304,7 @@ def main(argv: list[str] | None = None) -> int:
         help="serve streamable-http instead of the stdio default",
     )
     parser.add_argument("--host", default=DEFAULT_HOST)
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--port", type=DEFAULT_PORT)
     args = parser.parse_args(argv)
 
     server = build_server()
