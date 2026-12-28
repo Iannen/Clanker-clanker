@@ -236,7 +236,7 @@ class ClankerApp extends EzUI {
                     repo_name: conversation.repo_name,
                     domain: conversation.domain,
                     prompt: conversation.prompt,
-                    agent: conversation.agent,
+                    agent: conversation.agent ?? this.keyboardBar.agent ?? null,
                     onContent: (token) => assistantMsg.onContent(token),
                     onReasoning: (reasoningToken) => assistantMsg.onReasoning(reasoningToken),
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),

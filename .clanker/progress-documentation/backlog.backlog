@@ -149,8 +149,7 @@ II. Blueprints
     three, so duplication, restating prose and multi-subject files recur with
     nothing to name them against
 III. Slated for implementation
-
-
+Nothing is slated. Item A — send the boot agent with every completions request — was reviewed, found in the tree, and moved to IIII as `[x]` with its discrepancies and one follow-up recorded there. This section is intentionally empty rather than unreviewed; the next slated item goes here.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 
@@ -608,6 +607,63 @@ Q. [x] Sync backlog item O's checkboxes to the codebase.
        were re-verified while marking O: keyboard-bar.js's setProjects nulls the five
        preview* fields and not previewAgent, and _resolve_context publishes the parsed
        entity, never a dict.
+
+R. [x] Send the boot agent with every completions request.
+
+   Moved here from section III, whose only occupant it was. The behaviour the item
+   directed is in the tree and the suite is green: `Ran 393 tests`, OK, `skipped=2`,
+   unchanged from the P record. That suite is Python only — there is no frontend test
+   coverage — so this item is verified by reading the tree, not by the run.
+
+   Verified against the tree, in `content/web-ui/frontend/clanker-app.js`'s
+   `#handleViaApi`:
+
+   - the `agent` field passed to `apiClient.streamChatCompletion` is
+     `conversation.agent ?? this.keyboardBar.agent ?? null`, so a turn reached without a
+     committed selection carries the boot agent rather than none
+   - committed selection keeps precedence: `conversation.agent` is read first, and turns
+     reached through `prompt-selected` behave as before
+   - no reset or reassignment accompanies the fallback, and the field is a declared prop
+     on `KeyboardBar`, so the parent can read it
+   - no backend change, as the item stated: `CONTEXT_KEYS` already carries `"agent"`,
+     `_resolve_context` parses the agent before the domain/prompt block, and
+     `_strip_context` keeps it off the outbound body
+
+   The item's three notes hold as written: `/api/ingest` is unchanged and still carries no
+   agent (`ingestFileChanges` destructures `{repo_name, domain, prompt}`, and nothing on
+   that path reads one); `section_edit` and `doc_edit` still refuse without domain and
+   prompt (`section_edit_tests.py`'s `TestContextRequirement` covers both refusals), so
+   this makes the log accurate rather than unlocking tools; and `(none)` in the run's
+   stdout is expected, since no test drives the frontend.
+
+   Two stale identifiers in the item's text, recorded rather than corrected in the spec,
+   because the reasoning they carried survives intact:
+
+   - the field is `agent`, not `previewAgent`. `KeyboardBar`'s props declare `agent: null`
+     and the parent reads `this.keyboardBar.agent`. Q's closing notes name
+     `previewAgent` too, which suggests the rename landed after O and Q were recorded and
+     the backlog never picked it up.
+   - the assignment site is `setProjects`, not `#onProjectKey`. The item states that
+     `#onProjectKey` already assigns the agent; it does not. `#onProjectKey` touches only
+     `previewRepo`, `previewDomains`, `previewDomain`, `previewPrompt` and
+     `previewRendered`. The assignment is in `setProjects`:
+     `this.agent = this.#projects[0]?.result?.agents?.[0] ?? null`.
+     The item's point — the value is already stored, so no new wiring is needed — is
+     unaffected.
+
+   One follow-up, deliberately not fixed here because it is outside this item's
+   directive. `setProjects` takes `#projects[0]`, so the stored agent is the first
+   project's agent whichever project key is pressed. The committed path shares that
+   shape but is masked by the Enter guard and by `repo_name` travelling with the agent;
+   the uncommitted fallback exposes it, since the body carries no `repo_name` and still
+   carries an agent, so the log attributes the turn to an agent that was never selected.
+   Bounded today by `shared_cfg.yaml`, which declares exactly one agent, so every project
+   resolves to the same identity and nothing observable changes. It becomes a wrong
+   identity line the moment a second agent is declared, and O explicitly left the count
+   unenforced. The one-line move — assign in `#onProjectKey` from the pressed
+   `repo.result?.agents?.[0] ?? null` — makes the code match what R's text believed it
+   did, and is not made here. Carried to the next item rather than fixed in a review
+   pass.
 V. Stash
 
 C. Restore streaming for ordinary turns: buffer only turns that actually
