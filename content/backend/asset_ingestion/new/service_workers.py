@@ -34,14 +34,13 @@ class ItemClassifier:
 class Assembler:
     collector: ErrorCollector | None
     clank_cfg: e.Config  | None
-    sys_cfg: e.Config  | None
     clank_doc_assets: e.AssetPack  | None
     pud_cfg: e.Config  | None
     pud_doc_assets: e.AssetPack  | None
     pud_content_assets: e.AssetPack  | None
 
     def assemble(self, pud_res: ClassificationResult) -> tuple[list[e.SharedDomain], list[e.PudDomain]]:
-        numap = Numap(self.collector, self.clank_cfg, self.pud_cfg, self.sys_cfg)
+        numap = Numap(self.collector, self.clank_cfg, self.pud_cfg)
         numap.extract_all()
 
         list_validator = FilelistValidator2(
