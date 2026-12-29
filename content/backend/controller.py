@@ -74,18 +74,26 @@ def _strip_context(body: dict | None) -> tuple[dict | None, bool]:
 def inject_tool_definitions(
     body: dict | None,
     client: MCPClient | None,
+    context: dict | None = None,
 ) -> dict | None:
     if body is None or client is None or not client.available:
         return body
     if tool_registry.is_empty():
         return body
 
-    definitions = tool_registry.tool_definitions()
-    if not definitions:
-        return body
+    agent = (context or {}).get("agent")
+    names = tool_registry.permitted_names(agent)
+    definitions = tool_registry.tool_definitions(names)
 
     injected = dict(body)
-    injected["tools"] = definitions
+    if definitions:
+        injected["tools"] = definitions
+        return injected
+
+    if names is None:
+        return body
+
+    injected["tools"] = []
     return injected
 
 
@@ -606,7 +614,10 @@ class ClankController:
         channel = self.mcp_channel
         if channel is None:
             return None
-        return MCPClient(_ContextBoundChannel(channel, context))
+        return MCPClient(
+            _ContextBoundChannel(channel, context),
+            agent=(context or {}).get("agent"),
+        )
 
     @property
     def tool_channel_active(self) -> bool:
@@ -865,7 +876,7 @@ class ClankController:
             )
 
         client = self._turn_client(resolved_context)
-        outbound = inject_tool_definitions(base_body, client)
+        outbound = inject_tool_definitions(base_body, client, resolved_context)
         messages = outbound.get("messages")
         if not isinstance(messages, list):
             return (400, "text/plain", "Tool rounds require a 'messages' list in the request body.")

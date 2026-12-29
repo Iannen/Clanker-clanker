@@ -7,15 +7,10 @@ SHOW = "show"
 SECTION_EDIT = "section_edit"
 DOC_EDIT = "doc_edit"
 
-# The write side of the file tools. These three are the MCP face of the create,
-# update and delete tag shapes: same guards, same refusal text, reached from
-# ``file_resolution`` on both routes.
 CREATE = "create"
 UPDATE = "update"
 DELETE = "delete"
 
-# Repository discovery and read-side git. The repository is a model-supplied
-# argument, and the discovery tools read the tree rather than render config.
 REPO_LIST = "get_repos"
 REPO_MANIFEST = "repo_manifest"
 RUN_TESTS = "run_tests"
@@ -25,16 +20,6 @@ GIT_BRANCHES = "git_branches"
 GIT_CAN_MERGE = "git_can_merge"
 GIT_CAN_REBASE = "git_can_rebase"
 
-# name -> declaration. `parameters` is a JSON Schema object; every tool refuses
-# unknown keys.
-#
-# Every declared tool is advertised on every request, including the five whose
-# subject is config the render was assembled from. Each of those five says in
-# its own description that the document or the catalogue entry is resolved from
-# the render, and each refuses with a stated cause when a request carries none.
-# A refusal a model can read is the shape used throughout this channel; hiding
-# the declaration instead would narrow what the model is offered without saying
-# why.
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     SHOW: {
         "name": SHOW,
@@ -533,12 +518,30 @@ def _declaration(schema: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def permitted_names(agent: Any) -> list[str] | None:
+    """The agent's whitelist, or None when the agent permits everything.
+
+    The single predicate behind both the advertised set and the permitted set,
+    so the two cannot drift.
+    """
+    tools = getattr(agent, "tools", None)
+    if tools is None:
+        return None
+    return [str(name) for name in tools]
+
+
+def permits(agent: Any, name: str) -> bool:
+    names = permitted_names(agent)
+    if names is None:
+        return True
+    return name in names
+
+
 def tool_definitions(names: Iterable[str] | None = None) -> list[dict[str, Any]]:
     """The declaration list in the shape a completions request expects.
 
-    ``names`` restricts the list; None means every declared tool. The proxy
-    passes no restriction, so a request is advertised the whole set and a tool
-    that needs config it does not carry says so when it is called.
+    ``names`` restricts the list; None means every declared tool. An unknown
+    name is dropped, so a config typo narrows the set quietly.
     """
     if names is None:
         return [_declaration(schema) for schema in TOOL_SCHEMAS.values()]

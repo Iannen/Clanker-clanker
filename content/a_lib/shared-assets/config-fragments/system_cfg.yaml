@@ -1,3 +1,23 @@
 agents:
   ProjectsManager:
     name: ProjectsManager
+    home: "<PROJECTS>"
+    fileset: "¤ projects-home"
+    tools:
+      - show
+      - get_repos
+      - repo_manifest
+      - run_tests
+      - git_status
+      - git_diff
+      - git_branches
+      - git_can_merge
+      - git_can_rebase
+
+agent_filesets:
+  projects-home:
+    name: projects-home
+    root_dir: "<PROJECTS>"
+    includes: []
+    excludes: []
+    branches: []

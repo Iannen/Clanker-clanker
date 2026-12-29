@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import get_args, get_origin, get_type_hints
 from unittest import mock
 
+from backend.controller import inject_tool_definitions
 from backend.tooling import MCPClient, tool_registry
 
 import mcp_hello
@@ -52,6 +53,10 @@ def _registered_tool_names() -> list[str]:
     ):
         mcp_hello.build_server()
     return [fn.__name__ for fn in decorated]
+
+
+def _offered_names(definitions) -> list[str]:
+    return [entry["function"]["name"] for entry in definitions]
 
 
 class TestRegistry(unittest.TestCase):
@@ -392,6 +397,128 @@ class TestToolSetAgreement(unittest.TestCase):
     def test_build_server_returns_a_registered_server_from_the_installed_library(self):
         mcp_hello.bind_disk_adapter(_FakeAdapter())
         self.assertIsNotNone(mcp_hello.build_server())
+
+
+class TestAgentToolWhitelist(unittest.TestCase):
+
+    WHITELIST = (
+        tool_registry.SHOW,
+        tool_registry.REPO_LIST,
+        tool_registry.REPO_MANIFEST,
+        tool_registry.RUN_TESTS,
+        tool_registry.GIT_STATUS,
+        tool_registry.GIT_DIFF,
+        tool_registry.GIT_BRANCHES,
+        tool_registry.GIT_CAN_MERGE,
+        tool_registry.GIT_CAN_REBASE,
+    )
+
+    WITHHELD = (
+        tool_registry.CREATE,
+        tool_registry.UPDATE,
+        tool_registry.DELETE,
+        tool_registry.SECTION_EDIT,
+        tool_registry.DOC_EDIT,
+    )
+
+    def setUp(self):
+        self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
+        mcp_hello.bind_disk_adapter(_FakeAdapter())
+        self.calls: list[tuple[str, dict]] = []
+
+    def _channel(self):
+        def call_tool(name, arguments):
+            self.calls.append((name, arguments))
+            return f"ran {name}"
+
+        return SimpleNamespace(call_tool=call_tool)
+
+    def _agent(self, tools):
+        return SimpleNamespace(tools=list(tools))
+
+    def _offered(self, agent) -> list[str]:
+        return _offered_names(
+            tool_registry.tool_definitions(tool_registry.permitted_names(agent))
+        )
+
+    def test_an_absent_agent_is_offered_everything_and_may_call_anything(self):
+        self.assertIsNone(tool_registry.permitted_names(None))
+        self.assertIsNone(tool_registry.permitted_names(SimpleNamespace(tools=None)))
+        self.assertEqual(self._offered(None), _offered_names(tool_registry.tool_definitions()))
+        for name in tool_registry.TOOL_SCHEMAS:
+            with self.subTest(tool=name):
+                self.assertTrue(tool_registry.permits(None, name))
+                self.calls.clear()
+                result = MCPClient(self._channel(), agent=None).call(name, {})
+                self.assertTrue(result.ok)
+                self.assertEqual([n for n, _args in self.calls], [name])
+
+    def test_a_whitelisted_agent_is_offered_only_its_names(self):
+        agent = self._agent(self.WHITELIST)
+        self.assertEqual(self._offered(agent), list(self.WHITELIST))
+        for name in self.WITHHELD:
+            with self.subTest(tool=name):
+                self.assertNotIn(name, self._offered(agent))
+
+    def test_a_withheld_name_returns_a_failed_result_rather_than_executing(self):
+        agent = self._agent(self.WHITELIST)
+        for name in self.WITHHELD:
+            with self.subTest(tool=name):
+                self.calls.clear()
+                result = MCPClient(self._channel(), agent=agent).call(name, {})
+                self.assertFalse(result.ok)
+                self.assertIn("not permitted", result.error)
+                self.assertIn(name, result.error)
+                self.assertIn(
+                    f"MCP tool call failed: {result.error}", result.as_tool_content()
+                )
+                self.assertEqual(self.calls, [])
+
+    def test_the_advertised_set_and_the_permitted_set_cannot_drift(self):
+        agent = self._agent(self.WHITELIST)
+        offered = set(self._offered(agent))
+        client = MCPClient(self._channel(), agent=agent)
+        for name in tool_registry.TOOL_SCHEMAS:
+            with self.subTest(tool=name):
+                permitted = tool_registry.permits(agent, name)
+                self.assertEqual(name in offered, permitted)
+                self.calls.clear()
+                self.assertEqual(client.call(name, {}).ok, permitted)
+                self.assertEqual(
+                    [n for n, _args in self.calls], [name] if permitted else []
+                )
+
+    def test_an_agent_restricted_to_nothing_is_offered_an_empty_set(self):
+        agent = self._agent([])
+        self.assertEqual(tool_registry.permitted_names(agent), [])
+        self.assertEqual(self._offered(agent), [])
+
+        body = {"messages": [{"role": "user", "content": "hi"}]}
+        client = MCPClient(self._channel(), agent=agent)
+        injected = inject_tool_definitions(body, client, {"agent": agent})
+        self.assertEqual(injected["tools"], [])
+        self.assertNotIn("agent", injected)
+        self.assertEqual(injected["messages"], body["messages"])
+
+    def test_an_unrestricted_agent_is_advertised_the_whole_registry(self):
+        """No restriction is not a withheld set: the request carries the whole
+        registry exactly as it did before an agent named any tool.
+        """
+        body = {"messages": [{"role": "user", "content": "hi"}]}
+        client = MCPClient(self._channel(), agent=None)
+        every = _offered_names(tool_registry.tool_definitions())
+
+        for context in ({}, None, {"agent": None}):
+            with self.subTest(context=context):
+                injected = inject_tool_definitions(body, client, context)
+                self.assertEqual(_offered_names(injected["tools"]), every)
+                self.assertEqual(injected["messages"], body["messages"])
+
+        unrestricted = inject_tool_definitions(
+            body, MCPClient(self._channel(), agent=self._agent(self.WHITELIST)),
+            {"agent": self._agent(self.WHITELIST)},
+        )
+        self.assertEqual(_offered_names(unrestricted["tools"]), list(self.WHITELIST))
 
 
 if __name__ == "__main__":

@@ -60,6 +60,11 @@ class PudFileset(Fileset): pass
 class SharedFileset(Fileset): pass
 
 @dataclass
+class AgentFileset(Fileset):
+    root_dir: str = ""
+    branches: list[str] = field(default_factory=list)
+
+@dataclass
 class Resolver(Entity):
     anchor: str
 
@@ -92,7 +97,7 @@ class Render(Entity):
 class Prompt(Entity):
     name: str
     render: Render
-    expanded_paths: list[str] = field(default_factory=list) # mfd
+    expanded_paths: list[str] = field(default_factory=list)
     read_ledger: dict[str, str] = field(default_factory=dict)
 
 @dataclass
@@ -109,6 +114,9 @@ class PudDomain(Domain): pass
 @dataclass
 class Agent(Entity):
     name: str
+    home: str = ""
+    fileset: AgentFileset | None = None
+    tools: list[str] | None = None
 
 class RepoItem: pass
 

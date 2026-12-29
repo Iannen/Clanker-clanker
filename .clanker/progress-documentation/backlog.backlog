@@ -149,6 +149,110 @@ II. Blueprints
     three, so duplication, restating prose and multi-subject files recur with
     nothing to name them against
 III. Slated for implementation
+A. Agent gains `home` and an `AgentFileset` member; `_log_agent` prints both (II.5)
+
+   changes:
+     [x] content/backend/core/core/entities.py: `AgentFileset(Fileset)` with
+         `root_dir: str = ""`, `branches: list[str] = field(default_factory=list)`,
+         inheriting `name`/`includes`/`excludes`; `Agent` gains
+         `home: str = ""` and `fileset: AgentFileset | None = None`
+       - defaults keep an omitted field parseable rather than `Absent` →
+         `MissingEntityFields` → `None`
+       - the `AgentFileset | None` annotation drives both the `¤` lookup
+         (`inner_type`) and `build_ordered_parsers` ordering
+     [x] content/a_lib/shared-assets/config-fragments/system_cfg.yaml:
+         `agent_filesets` block (`projects-home`), and `ProjectsManager` gains
+         `home: "<PROJECTS>"` and `fileset: ¤ projects-home`
+       - tokens quoted: `<` opens a YAML flow tag
+       - all three lists declared empty, so members are untested
+     [x] content/mcp_hello.py: `_declared` (dict-or-entity read) and
+         `_format_declared` (str / list / `.value`), used for name, home,
+         `root_dir`, `branches`, `includes`, `excludes` in `_log_agent`
+       - `_format_declared` renders both `None` and `[]` as `(none)`
+   verified: `/api/boot` 200; `get_repos` logged
+   `agent ProjectsManager home <PROJECTS> root_dir <PROJECTS> branches (none)
+   includes (none) excludes (none)` — the `¤` reference resolved.
+   inert: no resolution site exists. `FilesetValidator2` classifies by
+   `isinstance(item.ancestor, …)` against `PudFileset` and `SharedFileset` only,
+   and `_get_app_agent`'s Numap never reaches it.
+
+B. Condition the advertised and permitted tool set on the agent's whitelist
+   (II.5)
+
+   A request carries the agent inline: `proxy_gpu` → `_resolve_context(body)` →
+   `ingestion.deserialize_agent(body)`, and the parsed `Agent` lands in
+   `context["agent"]`. `_strip_context` removes it from the outbound body via
+   `CONTEXT_KEYS`, so the GPU box sees the agent only as a schema filter.
+
+   The filter does not exist today. `inject_tool_definitions(body, client)` calls
+   `tool_registry.is_empty()` and `tool_registry.tool_definitions()` with no
+   arguments, so every declared tool is advertised on every request, and `Agent`
+   has no field naming tools.
+
+   context: [relevant contextual files that dont see edits]
+     - content/backend/tooling/tool_registry.py
+     - content/backend/tooling/mcp_client.py
+     - content/test/tooling/tool_declarations_tests.py
+
+   changes:
+     [ ] content/backend/core/core/entities.py: `Agent` gains
+         `tools: list[str] | None = None`
+       - None means unrestricted
+       - a name list, not an entity reference: names are plain strings
+         throughout `tool_registry`, and `build_server` registers the function
+         itself, so the callable name is the registry constant
+     [ ] content/a_lib/shared-assets/config-fragments/system_cfg.yaml:
+         ProjectsManager declares a nine-name whitelist
+       - show, get_repos, repo_manifest, run_tests, git_status, git_diff,
+         git_branches, git_can_merge, git_can_rebase
+       - create, update, delete, section_edit and doc_edit are withheld.
+         Every retained tool reads; every withheld tool writes
+     [ ] content/backend/controller.py: `inject_tool_definitions` accepts the
+         resolved context and forwards the agent's list to
+         `tool_registry.tool_definitions(names)`
+       - `resolved_context` is already in scope at the call site, so the agent
+         is not parsed twice
+       - `if not definitions: return body` must distinguish an empty registry
+         from an agent that selected nothing. One branch serves both today, and
+         a restricted-to-nothing agent would send a request with no `tools` key
+       - an unknown name is dropped by `if name in TOOL_SCHEMAS`, so a typo in
+         config yields a quieter set with no complaint
+     [ ] content/backend/tooling/mcp_client.py: `call` refuses a name the
+         agent's whitelist withholds
+       - beside the existing `tool_registry.lookup(name) is None` gate, so
+         declared and permitted are decided in one place
+       - the refusal is a `ToolResult.failure`, which `as_tool_content` turns
+         into a tool-role message: a refusal never drops the turn
+       - both gates read the same field through one predicate, so the
+         advertised set and the permitted set cannot drift
+       - an absent agent permits everything, matching the injection side
+     [ ] content/test/tooling/tool_declarations_tests.py: assertions for both
+         halves
+       - a whitelisted agent is offered only its names
+       - a withheld name returns a failed result rather than executing
+       - an absent agent is offered everything and may call anything
+       - `tool_definitions` restriction is already covered, so these assert
+         the agent path rather than the mechanism
+
+   when writing: docstrings and inline commentary are not required and need not
+     be preserved. A new file may be written without them; existing commentary
+     in a touched file may be dropped rather than rewritten to match. Keep only
+     what records a decision a reader cannot recover from the code.
+
+   closing notes:
+     enforcement lives in `MCPClient`, the proxy's route.
+     `InProcessChannel.call_tool` enforces nothing today — not even the registry
+     check — and tests drive it directly, so it is left unguarded deliberately.
+     A channel constructed without a client remains callable by name; that is
+     the pre-existing shape, not a gap this item introduces.
+     The paragraph above `TOOL_SCHEMAS` in `tool_registry.py` argues that every
+     tool must be advertised on every request and that a stated refusal beats a
+     hidden declaration. This item overturns that position; the paragraph is to
+     be deleted with it.
+   open: `run_tests` runs the configured command with `shell=True` at the
+     repository root. It reads the tree but executes operator configuration, so
+     it is the one retained tool that is not a pure read. Withheld or retained
+     by choice, not by omission.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 

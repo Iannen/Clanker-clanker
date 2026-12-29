@@ -74,13 +74,52 @@ def get_disk_adapter() -> "DiskPort | None":
     return _DISK_ADAPTER
 
 
+def _declared(holder: Any, key: str) -> Any:
+    if holder is None:
+        return None
+    if isinstance(holder, dict):
+        return holder.get(key)
+    return getattr(holder, key, None)
+
+
+def _format_declared(value: Any) -> str:
+    if value is None:
+        return "(none)"
+    if isinstance(value, str):
+        return value if value.strip() else "(none)"
+    try:
+        items = list(value)
+    except TypeError:
+        return str(value)
+    rendered: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            entry: Any = item
+        elif isinstance(item, dict):
+            entry = item.get("value")
+        else:
+            entry = getattr(item, "value", None)
+        if entry is None:
+            continue
+        entry = str(entry)
+        if entry.strip():
+            rendered.append(entry)
+    return ", ".join(rendered) if rendered else "(none)"
+
+
 def _log_agent(tool_name: str) -> None:
     context = request_context.current()
     agent = context.get("agent") if context is not None else None
-    name = getattr(agent, "name", None)
-    if name is None and isinstance(agent, dict):
-        name = agent.get("name")
-    print(f"[{SERVER_NAME}] {tool_name}: agent {name if name else '(none)'}")
+    fileset = _declared(agent, "fileset")
+    print(
+        f"[{SERVER_NAME}] {tool_name}: "
+        f"agent {_format_declared(_declared(agent, 'name'))} "
+        f"home {_format_declared(_declared(agent, 'home'))} "
+        f"root_dir {_format_declared(_declared(fileset, 'root_dir'))} "
+        f"branches {_format_declared(_declared(fileset, 'branches'))} "
+        f"includes {_format_declared(_declared(fileset, 'includes'))} "
+        f"excludes {_format_declared(_declared(fileset, 'excludes'))}"
+    )
 
 
 def _failure(
