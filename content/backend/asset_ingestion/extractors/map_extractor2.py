@@ -248,7 +248,11 @@ class FileParser(BaseParser2):
 
 class FilesetItemparser(BaseParser2):
     entity_cls = e.FilesetItem
-    def preprocess(self, data): return {"value":data}
+    def preprocess(self, data):
+        if isinstance(data, dict) and "value" in data:
+            return data
+        return {"value": data}
+
 
 class ResolverParser2(BaseParser2):
     entity_cls = e.Resolver

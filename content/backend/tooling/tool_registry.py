@@ -274,19 +274,24 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     REPO_MANIFEST: {
         "name": REPO_MANIFEST,
         "description": (
-            "Lists the file paths of one repository, so a path can be grounded "
-            "before it is passed to `show`. `repo_name` is required and must be "
-            "one of the projects the render names. `path` is optional and "
-            "scopes the listing: omit it for the top level, which names "
-            "directories with the number of files each holds rather than "
-            "files, because a flat listing of a deep tree gives nothing to "
-            "navigate by; supply it for the paths beneath that directory. "
-            "Paths are relative to the repository directory, which is exactly "
-            "what `show` takes. A fixed set of paths is excluded and the "
-            "exclusion is stated in the output, so a filtered path is "
-            "distinguishable from an absent one — and it is still readable by "
-            "naming it, because `show` applies no exclusion of its own. Line "
-            "counts are not computed: that costs a read per file."
+            "Navigates one repository one level at a time, so a path can be "
+            "grounded before it is passed to `show`. `repo_name` is required "
+            "and must be one of the projects the render names. `path` is "
+            "optional and selects the level to read: omit it for the top "
+            "level, supply it for the children of that directory. The listing "
+            "names directories with the number of files each holds "
+            "recursively, rather than listing every file beneath it, because a "
+            "flat listing of a deep tree gives nothing to navigate by and "
+            "reads as complete while omitting almost all of it. A directory "
+            "count says whether the subtree is worth one further call or is "
+            "worth naming paths directly. `path` naming a file is answered "
+            "with its existence and size rather than refused. Paths are "
+            "relative to the repository directory, which is exactly what "
+            "`show` takes. No path is filtered out, so what is listed is what "
+            "is there and a listed or absent entry is distinguishable — and "
+            "`show` applies no exclusion of its own either. Both lists are "
+            "capped and any truncation is stated. Line counts are not "
+            "computed: that costs a read per file."
         ),
         "parameters": {
             "type": "object",
@@ -294,15 +299,15 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "repo_name": {
                     "type": "string",
                     "description": (
-                        "The repository to list. Must be one of the projects "
-                        "the render named."
+                        "The repository to navigate. Must be one of the "
+                        "projects the render named."
                     ),
                 },
                 "path": {
                     "type": "string",
                     "description": (
-                        "Optional repository-relative directory to scope the "
-                        "listing to. Omit it for the top level. Must not be "
+                        "Optional repository-relative directory whose children "
+                        "are listed. Omit it for the top level. Must not be "
                         "absolute and must not contain '..'."
                     ),
                 },

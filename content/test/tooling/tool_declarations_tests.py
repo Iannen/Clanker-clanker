@@ -521,5 +521,174 @@ class TestAgentToolWhitelist(unittest.TestCase):
         self.assertEqual(_offered_names(unrestricted["tools"]), list(self.WHITELIST))
 
 
+class TestAgentPathScope(unittest.TestCase):
+
+    WALK = (
+        "alpha/content/backend/x.py",
+        "alpha/README.md",
+        "beta/lib.py",
+    )
+
+    PATH_TOOLS = (
+        tool_registry.SHOW,
+        tool_registry.CREATE,
+        tool_registry.UPDATE,
+        tool_registry.DELETE,
+        tool_registry.REPO_MANIFEST,
+    )
+
+    NO_PATH_TOOLS = (
+        tool_registry.REPO_LIST,
+        tool_registry.RUN_TESTS,
+        tool_registry.GIT_STATUS,
+        tool_registry.GIT_DIFF,
+        tool_registry.GIT_BRANCHES,
+        tool_registry.GIT_CAN_MERGE,
+        tool_registry.GIT_CAN_REBASE,
+    )
+
+    def setUp(self):
+        self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
+        self.adapter = _ScopedAdapter(self.WALK)
+        mcp_hello.bind_disk_adapter(self.adapter)
+        self.calls: list[tuple[str, dict]] = []
+
+    def _channel(self):
+        def call_tool(name, arguments):
+            self.calls.append((name, arguments))
+            return f"ran {name}"
+
+        return SimpleNamespace(call_tool=call_tool)
+
+    def _fileset(self, includes, excludes=None):
+        return SimpleNamespace(
+            includes=[SimpleNamespace(value=value) for value in includes],
+            excludes=[SimpleNamespace(value=value) for value in (excludes or [])],
+        )
+
+    def _agent(self, fileset=None, home="<PROJECTS>", tools=None):
+        return SimpleNamespace(
+            name="agent",
+            home=home,
+            fileset=fileset,
+            tools=list(tools) if tools is not None else None,
+        )
+
+    def _client(self, agent):
+        return MCPClient(self._channel(), agent=agent, adapter=self.adapter)
+
+    def test_no_fileset_permits_the_whole_walk(self):
+        agent = self._agent(fileset=None)
+        for repo_name, path in (
+            ("alpha", "content/backend/x.py"),
+            ("alpha", "README.md"),
+            ("beta", "lib.py"),
+        ):
+            with self.subTest(path=path):
+                self.calls.clear()
+                result = self._client(agent).call(
+                    tool_registry.SHOW, {"repo_name": repo_name, "path": path}
+                )
+                self.assertTrue(result.ok)
+                self.assertEqual([n for n, _args in self.calls], [tool_registry.SHOW])
+
+    def test_a_declared_fileset_permits_includes_minus_excludes(self):
+        agent = self._agent(fileset=self._fileset(["alpha"], ["alpha/README.md"]))
+        client = self._client(agent)
+
+        permitted = client.call(
+            tool_registry.SHOW,
+            {"repo_name": "alpha", "path": "content/backend/x.py"},
+        )
+        self.assertTrue(permitted.ok)
+
+        for repo_name, path in (("alpha", "README.md"), ("beta", "lib.py")):
+            with self.subTest(path=path):
+                self.calls.clear()
+                refused = client.call(
+                    tool_registry.SHOW, {"repo_name": repo_name, "path": path}
+                )
+                self.assertFalse(refused.ok)
+                self.assertIn(f"{repo_name}/{path}", refused.error)
+                self.assertEqual(self.calls, [])
+
+    def test_an_empty_include_list_refuses_every_path_taking_call(self):
+        agent = self._agent(fileset=self._fileset([]))
+        client = self._client(agent)
+        for name in self.PATH_TOOLS:
+            with self.subTest(tool=name):
+                self.calls.clear()
+                refused = client.call(
+                    name, {"repo_name": "alpha", "path": "README.md"}
+                )
+                self.assertFalse(refused.ok)
+                self.assertIn("alpha/README.md", refused.error)
+                self.assertEqual(self.calls, [])
+
+    def test_a_tool_taking_no_path_is_not_gated_by_the_fileset(self):
+        agent = self._agent(fileset=self._fileset([]))
+        client = self._client(agent)
+        for name in self.NO_PATH_TOOLS:
+            with self.subTest(tool=name):
+                self.calls.clear()
+                result = client.call(name, {"repo_name": "alpha"})
+                self.assertTrue(result.ok)
+                self.assertEqual([n for n, _args in self.calls], [name])
+
+    def test_an_unrestricted_agent_names_no_path_it_may_not_read(self):
+        for name in self.PATH_TOOLS:
+            with self.subTest(tool=name):
+                self.calls.clear()
+                result = self._client(self._agent(fileset=None)).call(
+                    name, {"repo_name": "beta", "path": "lib.py"}
+                )
+                self.assertTrue(result.ok)
+
+    def test_a_path_outside_the_walk_never_reaches_the_channel(self):
+        agent = self._agent(fileset=self._fileset(["alpha"]))
+        client = self._client(agent)
+
+        self.calls.clear()
+        self.assertTrue(
+            client.call(
+                tool_registry.SHOW,
+                {"repo_name": "alpha", "path": "README.md"},
+            ).ok
+        )
+        self.assertEqual(self.calls, [(tool_registry.SHOW, {
+            "repo_name": "alpha", "path": "README.md"
+        })])
+
+        self.calls.clear()
+        refused = client.call(
+            tool_registry.SHOW, {"repo_name": "beta", "path": "lib.py"}
+        )
+        self.assertFalse(refused.ok)
+        self.assertEqual(self.calls, [])
+
+    def test_the_refusal_reaches_the_model_through_the_tool_content(self):
+        agent = self._agent(fileset=self._fileset(["alpha"]))
+        result = self._client(agent).call(
+            tool_registry.SHOW, {"repo_name": "beta", "path": "lib.py"}
+        )
+        self.assertIn("beta/lib.py", result.as_tool_content())
+
+
+class _ScopedAdapter:
+    def __init__(self, paths):
+        self._paths = list(paths)
+        self.calls: list[tuple[str, list[str] | None]] = []
+
+    def get_project_directories(self):
+        return ["alpha", "beta"]
+
+    def get_project_root(self, repo_name):
+        return f"/tmp/{repo_name}"
+
+    def get_dir_manifest(self, basepath_token, rel_roots=None):
+        self.calls.append((basepath_token, rel_roots))
+        return set(self._paths)
+
+
 if __name__ == "__main__":
     unittest.main()

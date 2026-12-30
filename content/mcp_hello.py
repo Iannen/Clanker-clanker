@@ -42,26 +42,16 @@ _STARTUP_GRACE_SECONDS = 5.0
 _STOP_GRACE_SECONDS = 5.0
 
 MAX_LISTED_FILES = 60
+MAX_LISTED_DIRECTORIES = 60
 MAX_PATCH_LINES = 400
 
 TEST_TIMEOUT_SECONDS = 10
-
-MANIFEST_EXCLUDED_DIRS = frozenset(
-    {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
-)
-MANIFEST_EXCLUDED_SUFFIXES = frozenset({".pyc"})
 
 NO_ENDPOINT = None
 
 _NO_CONTEXT = (
     "no render context is bound to this call, so doc_name cannot be "
     "resolved to a document"
-)
-
-_MANIFEST_SHOW_ASYMMETRY = (
-    "note: the exclusion set above governs this listing only. `show` applies no "
-    "exclusion of its own, so a path filtered out here can still be read by "
-    "naming it"
 )
 
 
@@ -115,7 +105,6 @@ def _log_agent(tool_name: str) -> None:
         f"[{SERVER_NAME}] {tool_name}: "
         f"agent {_format_declared(_declared(agent, 'name'))} "
         f"home {_format_declared(_declared(agent, 'home'))} "
-        f"root_dir {_format_declared(_declared(fileset, 'root_dir'))} "
         f"branches {_format_declared(_declared(fileset, 'branches'))} "
         f"includes {_format_declared(_declared(fileset, 'includes'))} "
         f"excludes {_format_declared(_declared(fileset, 'excludes'))}"
@@ -338,24 +327,59 @@ def _format_preflight(tool: str, report) -> str:
     return "\n".join(lines)
 
 
-def _manifest_is_excluded(path: Path) -> bool:
-    if any(part in MANIFEST_EXCLUDED_DIRS for part in path.parts):
-        return True
-    return path.suffix in MANIFEST_EXCLUDED_SUFFIXES
-
-
 def _walk_manifest(base: Path, scope: Path) -> list[Path]:
     found: list[Path] = []
     try:
         for candidate in sorted(scope.rglob("*")):
-            rel = candidate.relative_to(base)
-            if _manifest_is_excluded(rel):
-                continue
             if candidate.is_file():
-                found.append(rel)
+                found.append(candidate.relative_to(base))
     except OSError:
         pass
     return found
+
+
+def _format_manifest_children(
+    root: Path, name: str, scoped: str, scope: Path
+) -> str:
+    try:
+        children = sorted(scope.iterdir())
+    except OSError as ex:
+        return _refusal(
+            f"the directory '{scoped}' of repository '{name}' could not be "
+            f"listed: {type(ex).__name__}: {ex}",
+            name,
+        )
+
+    directories: list[str] = []
+    files: list[str] = []
+    for entry in children:
+        try:
+            if entry.is_dir():
+                directories.append(
+                    f"  {entry.name} ({len(_walk_manifest(root, entry))} files)"
+                )
+            elif entry.is_file():
+                files.append(f"  {entry.name}")
+        except OSError:
+            continue
+
+    lines = ["<repo_manifest>"]
+    lines.append(f"repository: {name}")
+    lines.append(f"scope: {scoped}" if scoped else "scope: repository root")
+    lines.append(
+        "directories: one level only, each with the number of files it holds "
+        "recursively; pass path to read a level deeper"
+    )
+    lines.append("directories:")
+    lines.extend(
+        _list_or_none(directories, MAX_LISTED_DIRECTORIES)
+        if directories
+        else ["  (none)"]
+    )
+    lines.append("files:")
+    lines.extend(_list_or_none(files) if files else ["  (none)"])
+    lines.append("</repo_manifest>")
+    return "\n".join(lines)
 
 
 def show(repo_name: str, path: str) -> dict[str, Any]:
@@ -527,77 +551,34 @@ def repo_manifest(repo_name: str, path: str | None = None) -> str:
         if refusal is not None:
             return _refusal(refusal, name)
 
-    scope = root / scoped if scoped else None
+    scope = root / scoped if scoped else root
 
-    if scope is not None:
-        if scope.is_file():
-            return _refusal(
-                f"path is a file, not a directory to list: {scoped}", name
-            )
-        if not scope.exists():
-            return _refusal(f"path does not exist in '{name}': {scoped}", name)
-
-    excluded = ", ".join(
-        sorted(MANIFEST_EXCLUDED_DIRS | MANIFEST_EXCLUDED_SUFFIXES)
-    )
-
-    lines = ["<repo_manifest>"]
-    lines.append(f"repository: {name}")
-    lines.append(f"scope: {scoped}" if scoped else "scope: top level")
-    lines.append(f"excluded: {excluded}")
-
-    if scope is None:
+    if scope.is_file():
         try:
-            children = sorted(root.iterdir())
+            size = scope.stat().st_size
         except OSError as ex:
             return _refusal(
-                f"the directory of repository '{name}' could not be listed: "
-                f"{type(ex).__name__}: {ex}",
+                f"the size of '{scoped}' in repository '{name}' could not be "
+                f"read: {type(ex).__name__}: {ex}",
                 name,
             )
-
-        directories: list[str] = []
-        top_files: list[str] = []
-        for entry in children:
-            if _manifest_is_excluded(entry):
-                continue
-            if entry.is_dir():
-                directories.append(f"  {entry.name} ({len(_walk_manifest(root, entry))} files)")
-            elif entry.is_file():
-                top_files.append(entry.name)
-
-        lines.append("directories:")
-        lines.extend(directories if directories else ["  (none)"])
-        if top_files:
-            lines.append("files:")
-            lines.extend(
-                f"  {listed}" for listed in _list_or_none(tuple(top_files))
-            )
-        else:
-            lines.append("files: (none)")
-        lines.append(
-            "note: the top level names directories with their file counts "
-            "rather than files; pass path to list recursively"
+        return "\n".join(
+            [
+                "<repo_manifest>",
+                f"repository: {name}",
+                f"path: {scoped}",
+                "exists: yes",
+                f"size_bytes: {size}",
+                "note: this names a file, not a directory, so there is "
+                "nothing to list beneath it",
+                "</repo_manifest>",
+            ]
         )
-    else:
-        relative = _walk_manifest(root, scope)
-        if relative:
-            lines.append("files:")
-            lines.extend(
-                f"  {listed}"
-                for listed in _list_or_none(
-                    tuple(str(item) for item in relative)
-                )
-            )
-        else:
-            lines.append(
-                "files: (none) — nothing beneath this path survives the "
-                "exclusion set"
-            )
 
-    lines.append(_MANIFEST_SHOW_ASYMMETRY)
-    lines.append("</repo_manifest>")
-    return "\n".join(lines)
+    if not scope.is_dir():
+        return _refusal(f"path does not exist in '{name}': {scoped}", name)
+
+    return _format_manifest_children(root, name, scoped, scope)
 
 
 def _read_test_command(root: Path) -> tuple[str, str | None]:
@@ -746,9 +727,7 @@ def section_edit(doc_name: str, section_header: str, content: str) -> dict[str, 
     try:
         raw = adapter.get_file_contents(path)
     except Exception as ex:
-        return _failure(
-            f"cannot read {path}: {type(ex).__name__}: {ex}", path
-        )
+        return _failure(f"cannot read {path}: {type(ex).__name__}: {ex}", path)
 
     spec = file_obj.truncation_spec
     if spec is None:
@@ -1150,7 +1129,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.http:
         handle = start_streamable_http(server, host=args.host, port=args.port)
-        print(f"MCP server listening on {handle.url}. Ctrl-C to stop.")
+        print(f"MCP server listening on {handle.url}. Ctrl-C to exit.")
         try:
             while handle.running:
                 time.sleep(0.2)

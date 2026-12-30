@@ -13,11 +13,16 @@ agents:
       - git_branches
       - git_can_merge
       - git_can_rebase
+      # the five not yet enabled:
+      # - section_edit
+      # - doc_edit
+      # - create
+      - update
+      # - delete
 
 agent_filesets:
   projects-home:
     name: projects-home
-    root_dir: "<PROJECTS>"
-    includes: []
+    includes: [Clanker-clanker, gpu-box]
     excludes: []
     branches: []

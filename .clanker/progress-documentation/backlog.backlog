@@ -149,110 +149,57 @@ II. Blueprints
     three, so duplication, restating prose and multi-subject files recur with
     nothing to name them against
 III. Slated for implementation
-A. Agent gains `home` and an `AgentFileset` member; `_log_agent` prints both (II.5)
+A. Path scoping understands directories, and the manifest navigates [(II.2)]
 
-   changes:
-     [x] content/backend/core/core/entities.py: `AgentFileset(Fileset)` with
-         `root_dir: str = ""`, `branches: list[str] = field(default_factory=list)`,
-         inheriting `name`/`includes`/`excludes`; `Agent` gains
-         `home: str = ""` and `fileset: AgentFileset | None = None`
-       - defaults keep an omitted field parseable rather than `Absent` →
-         `MissingEntityFields` → `None`
-       - the `AgentFileset | None` annotation drives both the `¤` lookup
-         (`inner_type`) and `build_ordered_parsers` ordering
-     [x] content/a_lib/shared-assets/config-fragments/system_cfg.yaml:
-         `agent_filesets` block (`projects-home`), and `ProjectsManager` gains
-         `home: "<PROJECTS>"` and `fileset: ¤ projects-home`
-       - tokens quoted: `<` opens a YAML flow tag
-       - all three lists declared empty, so members are untested
-     [x] content/mcp_hello.py: `_declared` (dict-or-entity read) and
-         `_format_declared` (str / list / `.value`), used for name, home,
-         `root_dir`, `branches`, `includes`, `excludes` in `_log_agent`
-       - `_format_declared` renders both `None` and `[]` as `(none)`
-   verified: `/api/boot` 200; `get_repos` logged
-   `agent ProjectsManager home <PROJECTS> root_dir <PROJECTS> branches (none)
-   includes (none) excludes (none)` — the `¤` reference resolved.
-   inert: no resolution site exists. `FilesetValidator2` classifies by
-   `isinstance(item.ancestor, …)` against `PudFileset` and `SharedFileset` only,
-   and `_get_app_agent`'s Numap never reaches it.
+Two independent defects in one capability. The scope gate tests a directory argument for exact membership in a file-only set, so every scoped repo_manifest call is refused before its handler runs, under any fileset. And the manifest scoped output is a recursive flat list capped at 60, which against a 7028-file tree returns 0.85% of it in sort order and reads as complete.
 
-B. Condition the advertised and permitted tool set on the agent's whitelist
-   (II.5)
+Neither is reachable by the other fix: the gate change yields a listing shape that still loses 99% of the tree, and the output change is never reached.
 
-   A request carries the agent inline: `proxy_gpu` → `_resolve_context(body)` →
-   `ingestion.deserialize_agent(body)`, and the parsed `Agent` lands in
-   `context["agent"]`. `_strip_context` removes it from the outbound body via
-   `CONTEXT_KEYS`, so the GPU box sees the agent only as a schema filter.
+Decisions made here rather than left open:
+- repo_name stays required. A paramless call carries no path, so the gate carries_path=False return means no scope check runs; requiring repo_name is what keeps the paramless form from existing at all. It also keeps containment_refusal wording accurate.
+- the gate does not stat. It tests file membership and directory ancestry, permitting if either holds.
+- this replaces repo_manifest rather than adding a second navigation tool, which is the dual-route ambiguity item II.7 exists to remove.
 
-   The filter does not exist today. `inject_tool_definitions(body, client)` calls
-   `tool_registry.is_empty()` and `tool_registry.tool_definitions()` with no
-   arguments, so every declared tool is advertised on every request, and `Agent`
-   has no field naming tools.
+context: read for convention, not edited
+- mcp_client.py: MCPClient.call orders availability, registry declaration, tool_registry.permits, then agent_scope.scope_refusal, then channel dispatch. The gate fires before any handler runs, and its return becomes the "MCP tool call failed" shape the model sees.
+- file_resolution.py containment_refusal: refuses a leading slash and any dot-dot component. Not edited here, because repo_name stays required and the path stays repo-relative.
 
-   context: [relevant contextual files that dont see edits]
-     - content/backend/tooling/tool_registry.py
-     - content/backend/tooling/mcp_client.py
-     - content/test/tooling/tool_declarations_tests.py
+changes:
+[ ] content/backend/tooling/agent_scope.py: the gate understands directories
+- the permitted set is files only by construction: _walk calls get_dir_manifest(home, None) and disk_adapter appends only under is_file(). A directory is not a member under any fileset, and fileset=None refuses identically because the unfiltered walk is still files only.
+- replace the single membership test with: permit when the exact string is a member, or when some permitted path lies beneath it.
+- the ancestor test must prefix-match joined plus a trailing slash, never bare startswith. _resolve_fileset_paths applies includes with no separator check and test_prefix_matching_has_no_separator_check pins that in, so a bare prefix would read alpha-evil as inside alpha.
+- leave the repo_name guard alone. It returns None when repo_name is absent, which is safe only while every path-taking tool also requires repo_name; a home-rooted tool would be ungated entirely. Comment the guard so the next such tool does not inherit the hole silently.
+- the refusal stops implying a configuration problem. The current text reads as a misconfigured fileset and invites retrying other directories, which is what produced the retry loop. Name the target and that no permitted file lies beneath it.
 
-   changes:
-     [ ] content/backend/core/core/entities.py: `Agent` gains
-         `tools: list[str] | None = None`
-       - None means unrestricted
-       - a name list, not an entity reference: names are plain strings
-         throughout `tool_registry`, and `build_server` registers the function
-         itself, so the callable name is the registry constant
-     [ ] content/a_lib/shared-assets/config-fragments/system_cfg.yaml:
-         ProjectsManager declares a nine-name whitelist
-       - show, get_repos, repo_manifest, run_tests, git_status, git_diff,
-         git_branches, git_can_merge, git_can_rebase
-       - create, update, delete, section_edit and doc_edit are withheld.
-         Every retained tool reads; every withheld tool writes
-     [ ] content/backend/controller.py: `inject_tool_definitions` accepts the
-         resolved context and forwards the agent's list to
-         `tool_registry.tool_definitions(names)`
-       - `resolved_context` is already in scope at the call site, so the agent
-         is not parsed twice
-       - `if not definitions: return body` must distinguish an empty registry
-         from an agent that selected nothing. One branch serves both today, and
-         a restricted-to-nothing agent would send a request with no `tools` key
-       - an unknown name is dropped by `if name in TOOL_SCHEMAS`, so a typo in
-         config yields a quieter set with no complaint
-     [ ] content/backend/tooling/mcp_client.py: `call` refuses a name the
-         agent's whitelist withholds
-       - beside the existing `tool_registry.lookup(name) is None` gate, so
-         declared and permitted are decided in one place
-       - the refusal is a `ToolResult.failure`, which `as_tool_content` turns
-         into a tool-role message: a refusal never drops the turn
-       - both gates read the same field through one predicate, so the
-         advertised set and the permitted set cannot drift
-       - an absent agent permits everything, matching the injection side
-     [ ] content/test/tooling/tool_declarations_tests.py: assertions for both
-         halves
-       - a whitelisted agent is offered only its names
-       - a withheld name returns a failed result rather than executing
-       - an absent agent is offered everything and may call anything
-       - `tool_definitions` restriction is already covered, so these assert
-         the agent path rather than the mechanism
+[ ] content/mcp_hello.py: the manifest answers what is at this path
+- path naming a directory: its children, one level, replacing the recursive walk.
+- path omitted: children of the repo root. One code path replaces the current two shapes.
+- directory entries carry a recursive count, so the model can tell a 4-file directory worth one call from a 2000-file one worth show on named paths. This keeps _walk_manifest for counting.
+- path naming a file: it exists, plus size in bytes from a stat. No line count, which the declaration already rules out as a read per file. This replaces the refusal that sends the model away.
+- path naming nothing: refused by name.
+- cap both lists. Today directories at top level are uncapped while files cap at MAX_LISTED_FILES.
+- drop MANIFEST_EXCLUDED_DIRS and MANIFEST_EXCLUDED_SUFFIXES from this tool. They make a genuinely empty directory and a fully filtered one render identically, forcing output to assert a cause it cannot know. show applies no exclusion, so dropping them makes the two tools agree and removes _MANIFEST_SHOW_ASYMMETRY from every output.
 
-   when writing: docstrings and inline commentary are not required and need not
-     be preserved. A new file may be written without them; existing commentary
-     in a touched file may be dropped rather than rewritten to match. Keep only
-     what records a decision a reader cannot recover from the code.
+[ ] content/backend/tooling/tool_registry.py: the repo_manifest declaration stops promising the old output
+- the description states the top level names directories rather than files because a flat listing of a deep tree gives nothing to navigate by, then describes the scoped branch as recursive. Both clauses become false.
+- parameters unchanged: repo_name required, path optional. No new key, because the gate tests both ways rather than reading a declared kind.
 
-   closing notes:
-     enforcement lives in `MCPClient`, the proxy's route.
-     `InProcessChannel.call_tool` enforces nothing today — not even the registry
-     check — and tests drive it directly, so it is left unguarded deliberately.
-     A channel constructed without a client remains callable by name; that is
-     the pre-existing shape, not a gap this item introduces.
-     The paragraph above `TOOL_SCHEMAS` in `tool_registry.py` argues that every
-     tool must be advertised on every request and that a stated refusal beats a
-     hidden declaration. This item overturns that position; the paragraph is to
-     be deleted with it.
-   open: `run_tests` runs the configured command with `shell=True` at the
-     repository root. It reads the tree but executes operator configuration, so
-     it is the one retained tool that is not a pure read. Withheld or retained
-     by choice, not by omission.
+[ ] content/test/tooling/agent_scope_tests.py: the gate directory cases
+- a directory with permitted files beneath it is permitted
+- a directory with none is refused, and the refusal does not read as a fileset misconfiguration
+- the separator case: include alpha permits alpha-prefixed paths and refuses alpha-evil
+- an exact file member still passes, unchanged
+- a call with no repo_name is still ungated by the guard, asserted so the comment above it is load-bearing
+- existing file-membership cases unchanged
+
+[ ] content/test/tooling/tool_channel_tests.py: the output contract, if repo_manifest is asserted there
+- one-level listing for a directory, counts present, both lists capped
+- a file argument reports existence and size rather than refusing
+- a missing path is refused by name
+- read this file first; it has not been read and may not assert on repo_manifest at all
+
+open: none for this item. Naming stays repo_manifest; renaming is separate, since II.7 tracks the tool by name and would need its implemented block updated.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 
@@ -485,18 +432,18 @@ L. [x] Consolidate restated prose and stale comments in the test files.
 N. [x] Port create, update and delete to MCP.
 
    Moved here from section III, where it stood as a one-line stub reading "Recorded in
-   IIII". No entry ever followed the pointer, so the note named a home that did not hold
-   the record. Stated rather than reconstructed: N's own spec was never available to the
-   review, only that line, so what follows attests what the tree shows and no more.
+   IIII". No entry ever followed the pointer, so the note named a home that did not
+   hold the record. Stated rather than reconstructed: N's own spec was never available to
+   the review, only that line, so what follows attests what the tree shows and no more.
 
    The tree, read during the P review: `CREATE`, `UPDATE` and `DELETE` are declared in
    `TOOL_SCHEMAS` with `additionalProperties: False`; all three are implemented in
    `mcp_hello.py` over one `_file_write` helper that checks the adapter, validates
-   `content`, resolves through `file_resolution.resolve_file_write`, and returns a stated
-   adapter-write failure naming the path. `create`'s guard is absence and it skips the
-   catalogue; `update` and `delete` require presence. `tool_declarations_tests.py` covers
-   the declarations and the signature agreement, and `file_resolution_tests.py` covers the
-   resolver.
+   `content`, resolves through `file_resolution.resolve_file_write`, and returns a
+   stated adapter-write failure naming the path. `create`'s guard is absence and it skips
+   the catalogue; `update` and `delete` require presence. `tool_declarations_tests.py`
+   covers the declarations and the signature agreement, and `file_resolution_tests.py`
+   covers the resolver.
 
    Three open items came out of the review of this item and are recorded under I, not
    here: neither write route grounds `repo_name`, the prompt-less catalogue divergence,
@@ -759,8 +706,8 @@ R. [x] Send the boot agent with every completions request.
 S. [x] One app-level agent, declared in the system config.
 
    Moved here from section III, whose only occupant it was. The agent declaration moves
-   from `shared_cfg.yaml` to `system_cfg.yaml`, is read once per boot, and rises out of
-   the per-project boot result into the top of the boot envelope.
+   from `shared_cfg.yaml` to `system_cfg.yaml`, is read once per boot, and rises out of the
+   per-project boot result into the top of the boot envelope.
 
    Landed, all seven changes verified against the tree:
 
@@ -806,8 +753,8 @@ T. [x] One app-level agent, declared in the system config.
    Moved here from section III. This is the same item S recorded: the two entries describe
    one change set, and both were filed while section III held the item under the letter A.
    The letter is renumbered here rather than reused, since IIII already carries an A (the
-   skip gate) and a B (tool results in the assistant bubble). The change bullets below are
-   the spec as written; the verification is this review's.
+   skip gate) and a B (tool results in the assistant bubble). The change bullets below
+   are the spec as written; the verification is this review's.
 
    The agent declaration moves from `shared_cfg.yaml` to `system_cfg.yaml`, is read once
    per boot, and rises out of the per-project boot result into the top of the boot
@@ -940,6 +887,168 @@ U. [x] The system config is parsed once per boot, not once per project.
        `sys_cfg` alone, so a `¤` reference from the agent into a fileset declared in
        `shared_cfg.yaml` would not resolve. Any fileset the agent carries must be declared
        inline here
+
+V. [x] The agent gains `home` and an optional `AgentFileset`; `_log_agent` prints both.
+
+   Moved here from section III, filed there as A and renumbered for the reason T's
+   closing note gives.
+
+   `entities.py` declares `AgentFileset(Fileset)` with `branches: list[str]` and inheriting
+   `name`/`includes`/`excludes`; `Agent` gains `home: str = ""` and
+   `fileset: AgentFileset | None = None`. The defaults keep an omitted field parseable
+   rather than `Absent` → `MissingEntityFields` → `None`, and the `AgentFileset | None`
+   annotation drives both the `¤` lookup (`inner_type`) and `build_ordered_parsers`
+   ordering. `system_cfg.yaml` declares the `agent_filesets` block and the agent's `home`
+   and `fileset: ¤ projects-home`, with the token quoted because `<` opens a YAML flow tag.
+   `mcp_hello.py`'s `_declared` (dict-or-entity read) and `_format_declared`
+   (str / list / `.value`) drive the log line.
+
+   closing notes:
+     - the log now prints agent, home, branches, includes and excludes. `branches` is
+       inert: nothing reads it, and it is kept because it is a declaration rather than a
+       duplicate of another field
+     - `FilesetValidator2` classifies by `isinstance(item.ancestor, …)` against
+       `PudFileset` and `SharedFileset` only, so an `AgentFileset` never reaches it.
+       `_get_app_agent`'s Numap does not run the validator at all
+
+W. [x] The advertised and permitted tool set is conditioned on the agent's whitelist.
+
+   Moved here from section III, filed there as B and renumbered for the reason T's
+   closing note gives.
+
+   `Agent` gains `tools: list[str] | None = None`, None meaning unrestricted.
+   ProjectsManager declares the nine-name read-side whitelist, with create, update, delete,
+   `section_edit` and `doc_edit` absent. `tool_registry.permitted_names(agent)` and
+   `permits(agent, name)` are the one predicate behind both gates, so the advertised and
+   permitted sets cannot drift; `tool_definitions(names)` is unchanged in behaviour and
+   drops an unknown name, so a config typo narrows the set quietly. `MCPClient.__init__`
+   takes `agent=None` and `call` refuses a withheld name beside the registry gate.
+   `_turn_client` passes the resolved agent and `inject_tool_definitions` takes the context
+   and forwards `permitted_names`; restricted-to-nothing sends `tools: []` and
+   unrestricted sends no key. `TestAgentToolWhitelist` covers absent-agent
+   unrestricted, a withheld name never reaching `call_tool`, and advertised agreeing with
+   permitted name by name.
+
+   closing notes:
+     - `InProcessChannel.call_tool` enforces nothing — not even the registry check — so
+       enforcement lives in `MCPClient` by choice. This is still true after Y
+     - P has since retired the advertisement gate this item's `inject_tool_definitions`
+       signature assumed; the whitelist predicate survived that retirement and is the
+       part W contributed that is still load-bearing
+
+X. [x] `root_dir` is pruned from `AgentFileset`; `Agent.home` is the single root.
+
+   Moved here from section III, filed there as C.
+
+   Two fields named one root, both declared `"<PROJECTS>"`, and `root_dir: str = ""` was
+   ambiguous between unset and inherit. Nothing read either.
+
+   changes:
+     [x] `entities.py`: `root_dir` is gone from `AgentFileset`. `branches` stays — inert,
+         but not a duplicate.
+     [x] `system_cfg.yaml`: the `root_dir` key is gone from the fileset. `home` remains the
+         declaration.
+     [x] `mcp_hello.py`: `_log_agent` does not print `root_dir`, which would otherwise
+         render `(none)` for a pruned field rather than the root it inherits.
+
+   closing notes:
+     - a fileset that needs a root other than its agent's home cannot express one. That is
+       the accepted cost of one root per agent, and it is now true in code rather than in
+       prose
+     - verified against the tree: `AgentFileset` declares `branches` only, the fileset in
+       `system_cfg.yaml` declares `name`/`includes`/`excludes`/`branches`, and no reference
+       to `root_dir` survives anywhere in `mcp_hello.py`
+
+Y. [x] The agent's fileset yields a path list, and path-taking calls are gated on it.
+
+   Moved here from section III, filed there as D.
+
+   `file_resolution._catalogue` grounds paths against the render: a set from
+   `RepoContentResolver.meta_files`, reachable only through domain and prompt. A call with
+   no render context bound has none, which is why `resolve_file_write` refuses with
+   `NO_CONTEXT`. The agent already carries `home` and an optional `AgentFileset`; this
+   derives the permitted set from those instead.
+
+   rules, all three in the tree:
+     - `fileset` is None → every path in the walk of `home` is permitted
+     - `fileset` present → strictly includes minus excludes
+     - `includes` is required on a declared fileset, inherited from `Fileset`, so omitting
+       it fails to parse as it always has. `includes: []` therefore legitimately permits
+       nothing
+
+   changes:
+     [x] `content/backend/tooling/agent_scope.py`: new module, one resolver
+         - walks `get_dir_manifest(agent.home, None)`, which returns paths relative
+           to `home` — repo-first when home is the projects token, so
+           `alpha/content/backend/x.py`
+         - `_resolve_fileset_paths` is copied from `fileset_validator.py`: prefix-match
+           every include into a set, `discard` every exclude, `sorted`
+         - walked per call, not cached: the answer depends on disk state, and a boot
+           snapshot goes stale for anything created since
+         - returns the list; the resolver holds no adapter of its own, so the caller
+           supplies it
+         - a fileset of None short-circuits to the unfiltered walk. An empty include list
+           does not — it is the declared "permits nothing" case
+     [x] `content/backend/tooling/mcp_client.py`: `call` gates the path argument
+         - after the two name gates: available, declared, permitted, then permissible path
+         - the join is `f"{repo_name}/{path}"`, matching the resolver's repo-first
+           convention
+         - only tools carrying a path argument are checked. `get_repos`, the five git reads
+           and `run_tests` take none, so there is nothing to gate
+         - a miss is a `ToolResult.failure` naming the path: the model reads it and the turn
+           continues, as with every refusal in this channel
+     [x] `content/test/tooling/tool_declarations_tests.py`: `TestAgentPathScope` covers all
+         three rules, and a joining path dispatches while a non-joining one never reaches
+         `call_tool`
+
+   closing notes:
+     - ProjectsManager declares `includes: []`, so shipped as-is it permits no path. That is
+       the rule working, not a defect — the operator widens config
+     - this gate can only refuse. Nothing becomes reachable that `show`, `repo_manifest` or
+       the writes would otherwise reject
+     - `get_dir_manifest` applies no exclusions of its own — no `.git`, no `node_modules`,
+       no `__pycache__` — and `includes` is prefix matching with no separator check, so
+       `includes: [alpha]` also matches `alphabet/`. Both are properties of the copied
+       logic, carried over deliberately
+
+   Six findings from this review, recorded rather than fixed in the review pass. Three are
+   worth carrying forward, and they are named as such:
+
+   1. `_resolve_fileset_paths` is duplicated, not shared. The item directed a copy from
+      `fileset_validator.py`, and that is what landed: the prefix-match/discard/sort body
+      now exists verbatim in two modules with nothing coupling them, so the copies will
+      drift silently. The suite already holds the opposite precedent for one shared helper
+      — `file_resolution_tests.py::test_it_is_shared_rather_than_duplicated` asserts that
+      `mcp_hello` imports `containment_refusal` rather than keeping a copy. Carry forward.
+   2. The join `f"{repo_name}/{path}"` is only valid for a projects-token home. `_walk`
+      bases the relative paths on whatever `get_dir_manifest` resolves — the projects root
+      for `<PROJECTS>`, the asset root for `<ALIB>`. With an `<ALIB>` home the walk yields
+      ALIB-relative paths while the gate joins a repo name onto them, so nothing matches
+      and every path-taking call is refused. Not reachable with the shipped config. The
+      module docstring does not state it. Carry forward.
+   3. Two files carry near-identical coverage. `content/test/tooling/agent_scope_tests.py`
+      is not named in the item, and several of its test names duplicate ones in
+      `TestAgentPathScope` — `test_a_declared_fileset_permits_includes_minus_excludes`,
+      `test_an_absent_fileset_permits_the_whole_walk`, `test_a_joining_path_is_permitted`.
+      That is the duplication L's rule was written against. Carry forward.
+   4. An undocumented change was required and made. The item names `agent_scope.py`,
+      `mcp_client.py` and the test file, but the adapter has to be plumbed:
+      `MCPClient.__init__` gained an `adapter` parameter and `controller._turn_client`
+      passes `adapter=self.disk_adapter`. Both are present. W's record states that
+      `MCPClient.__init__` takes `agent=None`, so `adapter` is a change no item asked for.
+   5. The spec and the code disagree on stripping. The closing note reads "no stripping
+      either way"; `scope_refusal` in fact calls `.strip()` on both `repo_name` and
+      `supplied` before joining. Harmless and arguably better, but the record was wrong.
+   6. The walk is unbounded and unfiltered, per call. Every path-taking call rglobs the
+      whole projects root with no `.git`/`node_modules`/`__pycache__` exclusion, and the
+      refusal message computes `len(allowed)` over that set — so a refusal against a
+      projects-root home pays for a full walk of the tree including `.git` packs. The
+      item's closing note acknowledges the exclusion point but not the cost.
+
+   Suite at the move: `Ran 423 tests`, OK, `skipped=2`. Up from U's 393; the growth is new
+   coverage, consistent with this item and with the agent-scope module it names. No diff
+   and no pre-Y revision was available, so this is G's, L's and P's concession restated
+   rather than a claim that nothing dropped.
 V. Stash
 
 C. Restore streaming for ordinary turns: buffer only turns that actually

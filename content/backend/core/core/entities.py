@@ -61,7 +61,6 @@ class SharedFileset(Fileset): pass
 
 @dataclass
 class AgentFileset(Fileset):
-    root_dir: str = ""
     branches: list[str] = field(default_factory=list)
 
 @dataclass

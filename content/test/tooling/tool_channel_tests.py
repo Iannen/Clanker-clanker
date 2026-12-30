@@ -307,89 +307,82 @@ class _TreeBound(unittest.TestCase):
 
 
 class TestRepoManifest(_TreeBound):
-    """``repo_manifest``: the exclusion set is applied, not only printed."""
+    """``repo_manifest``: one level of children, never a recursive flat list."""
 
-    def test_a_path_beneath_an_excluded_directory_is_absent(self):
-        """The leaf-only reading listed every file under an excluded directory.
-
-        ``.git/config`` compares as "config" against a set of directory names,
-        so testing the leaf alone put all three of these in the output while the
-        printed exclusion set said otherwise.
-        """
-        self.write(".git/config", "[core]\n")
-        self.write("node_modules/pkg/index.js", "module.exports = {}\n")
-        self.write("__pycache__/mod.cpython-312.pyc", "bytecode\n")
-        self.write("src/main.py", "print(1)\n")
-
-        self.assertNotIn("config", mcp_hello.repo_manifest("alpha", ".git"))
-        self.assertNotIn("index.js", mcp_hello.repo_manifest("alpha", "node_modules"))
-        self.assertNotIn("mod.cpython", mcp_hello.repo_manifest("alpha", "__pycache__"))
-
-        self.assertIn("src/main.py", mcp_hello.repo_manifest("alpha", "src"))
-
-    def test_a_scope_whose_every_path_is_excluded_says_so(self):
-        self.write("build/artifact.bin", "bytes\n")
-        self.write("dist/bundle.js", "module.exports = {}\n")
-
-        result = mcp_hello.repo_manifest("alpha", "build")
-
-        self.assertNotIn("artifact.bin", result)
-        self.assertIn("nothing beneath this path survives the exclusion set", result)
-
-    def test_a_pyc_is_excluded_by_suffix_at_any_depth(self):
-        self.write("src/deep/compiled.pyc", "bytecode\n")
-        self.write("src/deep/real.py", "print(1)\n")
-
-        result = mcp_hello.repo_manifest("alpha", "src")
-
-        self.assertIn("src/deep/real.py", result)
-        self.assertNotIn("compiled.pyc", result)
-
-    def test_the_exclusion_set_is_stated_in_the_output(self):
-        result = mcp_hello.repo_manifest("alpha")
-
-        for name in sorted(mcp_hello.MANIFEST_EXCLUDED_DIRS):
-            self.assertIn(name, result)
-        for suffix in sorted(mcp_hello.MANIFEST_EXCLUDED_SUFFIXES):
-            self.assertIn(suffix, result)
-        self.assertIn(mcp_hello._MANIFEST_SHOW_ASYMMETRY, result)
-
-    def test_a_scoped_path_lists_paths_relative_to_the_repository(self):
+    def test_a_scoped_path_lists_its_children_one_level_deep(self):
         self.write("src/pkg/main.py", "print(1)\n")
         self.write("src/pkg/util.py", "pass\n")
+        self.write("src/README.md", "# src\n")
 
         result = mcp_hello.repo_manifest("alpha", "src")
 
         self.assertIn("scope: src", result)
-        self.assertIn("src/pkg/main.py", result)
-        self.assertIn("src/pkg/util.py", result)
-        self.assertNotIn(str(self.root), result)
+        self.assertIn("  pkg (2 files)", result)
+        self.assertIn("  README.md", result)
+        self.assertNotIn("src/pkg/main.py", result)
+        self.assertNotIn("src/pkg/util.py", result)
 
-    def test_the_repository_alone_names_directories_with_counts_rather_than_files(self):
+    def test_a_directory_entry_carries_a_recursive_count(self):
+        self.write("src/deep/one.py", "pass\n")
+        self.write("src/deep/two.py", "pass\n")
+        self.write("src/deep/three.py", "pass\n")
+
+        result = mcp_hello.repo_manifest("alpha", "src")
+
+        self.assertIn("  deep (3 files)", result)
+        self.assertIn("recursively", result)
+        self.assertIn("one level only", result)
+
+    def test_an_empty_directory_and_a_filtered_one_render_the_same_listing(self):
+        """No exclusion is applied, so a listing with nothing beneath it is
+        simply empty and asserts no cause it cannot know.
+        """
+        (self.root / "empty").mkdir()
+        self.write(".git/config", "[core]\n")
+
+        result = mcp_hello.repo_manifest("alpha", "empty")
+
+        self.assertIn("directories:\n  (none)", result)
+        self.assertIn("files:\n  (none)", result)
+
+    def test_nothing_is_filtered_from_the_listing(self):
+        self.write(".git/config", "[core]\n")
+        self.write("node_modules/pkg/index.js", "module.exports = {}\n")
+        self.write("__pycache__/mod.cpython-312.pyc", "bytecode\n")
+
+        result = mcp_hello.repo_manifest("alpha")
+
+        self.assertIn("  .git (1 files)", result)
+        self.assertIn("  node_modules (1 files)", result)
+        self.assertIn("  __pycache__ (1 files)", result)
+        self.assertNotIn("excluded", result)
+
+    def test_the_repository_alone_names_the_root_children(self):
         self.write("src/main.py", "print(1)\n")
         self.write("src/util.py", "pass\n")
         self.write("README.md", "# alpha\n")
 
         result = mcp_hello.repo_manifest("alpha")
 
-        self.assertIn("scope: top level", result)
-        self.assertIn("directories:", result)
+        self.assertIn("scope: repository root", result)
         self.assertIn("  src (2 files)", result)
         self.assertIn("  README.md", result)
         self.assertNotIn("src/main.py", result)
-        self.assertIn("the top level names directories with their file counts", result)
 
-    def test_an_excluded_directory_is_absent_from_the_top_level_listing(self):
-        self.write(".git/config", "[core]\n")
-        self.write("node_modules/pkg/index.js", "module.exports = {}\n")
-        self.write("src/main.py", "print(1)\n")
+    def test_a_path_that_names_a_file_reports_existence_and_size(self):
+        self.write("README.md", "# alpha\n")
 
-        result = mcp_hello.repo_manifest("alpha")
-        directory_lines = [
-            line for line in result.splitlines() if line.startswith("  ") and "(" in line
-        ]
+        result = mcp_hello.repo_manifest("alpha", "README.md")
 
-        self.assertEqual(directory_lines, ["  src (1 files)"])
+        self.assertIn("path: README.md", result)
+        self.assertIn("exists: yes", result)
+        self.assertIn(f"size_bytes: {(self.root / 'README.md').stat().st_size}", result)
+
+    def test_a_path_that_does_not_exist_is_refused_by_name(self):
+        result = mcp_hello.repo_manifest("alpha", "nope")
+
+        self.assertIn("does not exist", result)
+        self.assertIn("nope", result)
 
     def test_an_escaping_path_is_refused_and_never_walked(self):
         with mock.patch.object(Path, "rglob") as rglob, mock.patch.object(
@@ -403,24 +396,11 @@ class TestRepoManifest(_TreeBound):
         iterdir.assert_not_called()
 
     def test_an_absolute_path_is_refused_rather_than_joined(self):
-        with mock.patch.object(Path, "rglob") as rglob:
+        with mock.patch.object(Path, "iterdir") as iterdir:
             result = mcp_hello.repo_manifest("alpha", str(self.root))
 
         self.assertIn("project-relative", result)
-        rglob.assert_not_called()
-
-    def test_a_path_that_is_a_file_is_refused_rather_than_listed(self):
-        self.write("README.md", "# alpha\n")
-
-        result = mcp_hello.repo_manifest("alpha", "README.md")
-
-        self.assertIn("path is a file", result)
-
-    def test_a_path_that_does_not_exist_is_refused_by_name(self):
-        result = mcp_hello.repo_manifest("alpha", "nope")
-
-        self.assertIn("does not exist", result)
-        self.assertIn("nope", result)
+        iterdir.assert_not_called()
 
     def test_a_non_string_path_is_refused_rather_than_ignored(self):
         result = mcp_hello.repo_manifest("alpha", 7)
@@ -438,7 +418,7 @@ class TestRepoManifest(_TreeBound):
 
         self.assertIn("no disk adapter", mcp_hello.repo_manifest("alpha"))
 
-    def test_the_listing_is_capped_and_the_cap_is_stated(self):
+    def test_the_file_listing_is_capped_and_the_cap_is_stated(self):
         """Zero-padded names, so the listing order is the numeric order.
 
         Unpadded names sort lexicographically, which puts ``file_7`` and
@@ -447,21 +427,51 @@ class TestRepoManifest(_TreeBound):
         omitted entry named one that is inside the cap.
         """
         for index in range(1, mcp_hello.MAX_LISTED_FILES + 11):
-            self.write(f"many/file_{index:03d}.txt")
+            self.write(f"src/file_{index:03d}.txt")
+
+        result = mcp_hello.repo_manifest("alpha", "src")
+        listed = [
+            line.strip()
+            for line in result.splitlines()
+            if line.startswith("  file_")
+        ]
+
+        self.assertEqual(len(listed), mcp_hello.MAX_LISTED_FILES)
+        self.assertIn("  file_001.txt", result)
+        self.assertIn("  file_060.txt", result)
+        self.assertIn("… and 10 more", result)
+        self.assertNotIn("file_061.txt", result)
+        self.assertNotIn("file_070.txt", result)
+
+    def test_the_directory_listing_is_capped_and_the_cap_is_stated(self):
+        for index in range(1, mcp_hello.MAX_LISTED_DIRECTORIES + 11):
+            self.write(f"many/dir_{index:03d}/f.txt")
 
         result = mcp_hello.repo_manifest("alpha", "many")
         listed = [
             line.strip()
             for line in result.splitlines()
-            if line.startswith("  many/file_")
+            if line.startswith("  dir_")
         ]
 
-        self.assertEqual(len(listed), mcp_hello.MAX_LISTED_FILES)
-        self.assertIn("  many/file_001.txt", result)
-        self.assertIn("  many/file_060.txt", result)
-        self.assertIn("… and 10 more", result)
-        self.assertNotIn("many/file_061.txt", result)
-        self.assertNotIn("many/file_070.txt", result)
+        self.assertEqual(len(listed), mcp_hello.MAX_LISTED_DIRECTORIES)
+        self.assertIn(f"… and 10 more", result)
+
+    def test_an_absolute_host_path_is_never_echoed_into_the_listing(self):
+        self.write("src/main.py", "print(1)\n")
+
+        result = mcp_hello.repo_manifest("alpha", "src")
+
+        self.assertNotIn(str(self.root), result)
+
+    def test_the_listing_reaches_the_model_through_the_client(self):
+        self.write("src/main.py", "print(1)\n")
+
+        client = MCPClient(mcp_hello.InProcessChannel(mcp_hello.build_dispatch()))
+        result = client.call(tool_registry.REPO_MANIFEST, {"repo_name": "alpha"})
+
+        self.assertTrue(result.ok)
+        self.assertIn("  src (1 files)", result.as_tool_content())
 
 
 class TestRunTests(_TreeBound):

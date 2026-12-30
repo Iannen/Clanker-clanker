@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from backend.tooling import agent_scope
 from backend.tooling import tool_registry
 
 
@@ -26,9 +27,10 @@ class ToolResult:
 
 
 class MCPClient:
-    def __init__(self, channel: Any = None, agent: Any = None):
+    def __init__(self, channel: Any = None, agent: Any = None, adapter: Any = None):
         self._channel = channel
         self._agent = agent
+        self._adapter = adapter
 
     @property
     def channel(self) -> Any:
@@ -37,6 +39,10 @@ class MCPClient:
     @property
     def agent(self) -> Any:
         return self._agent
+
+    @property
+    def adapter(self) -> Any:
+        return self._adapter
 
     @property
     def available(self) -> bool:
@@ -53,6 +59,12 @@ class MCPClient:
             return ToolResult.failure(
                 f"tool '{name}' is not permitted for this agent"
             )
+
+        scope = agent_scope.scope_refusal(
+            self._agent, self._adapter, name, arguments or {}
+        )
+        if scope is not None:
+            return ToolResult.failure(scope)
 
         try:
             raw = self._channel.call_tool(name, arguments or {})

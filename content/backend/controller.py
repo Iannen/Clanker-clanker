@@ -41,8 +41,8 @@ _BOX_MISCONFIG_MARKERS = (
     "ssl",
     "hostname",
     "nodename nor servname",
-    "name or service not known",
-    "temporary failure in name resolution",
+    "name or service not found",
+    "nodename nor servname provided",
     "getaddrinfo",
 )
 
@@ -106,20 +106,24 @@ def _response_status(resp) -> int:
 
 def _response_content_type(resp) -> str:
     headers = getattr(resp, "headers", None)
-    getter = getattr(headers, "get", None)
+    getter = getattr(headers, "get", None) if headers is not None else None
     if getter is None:
         return "text/event-stream"
-    return getter("Content-Type", "text/event-stream") or "text/event-stream"
+    content = getter("Content-Type", "text/event-stream")
+    return content or "text/event-stream"
 
 
 def _as_bytes(body) -> bytes:
-    read = getattr(body, "read", None)
-    if callable(read):
-        body = read()
     if isinstance(body, bytes):
         return body
     if isinstance(body, str):
         return body.encode("utf-8")
+    if callable(getattr(body, "read", None)):
+        raw = body.read()
+        if isinstance(raw, bytes):
+            return raw
+        if isinstance(raw, str):
+            return raw.encode("utf-8")
     raise TypeError(
         "a tool-round continuation body must be bytes, str, or expose read(); "
         f"got {type(body).__name__}"
@@ -141,13 +145,12 @@ def _merge_tool_call(target: dict[int, dict], fragment: dict) -> None:
         entry["id"] = call_id
 
     function = fragment.get("function")
-    if not isinstance(function, dict):
-        return
-    if function.get("name"):
-        entry["name"] += function["name"]
-    arguments = function.get("arguments")
-    if isinstance(arguments, str):
-        entry["arguments"] += arguments
+    if isinstance(function, dict):
+        if function.get("name"):
+            entry["name"] += function["name"]
+        arguments = function.get("arguments")
+        if arguments:
+            entry["arguments"] += arguments
 
 
 def _parse_arguments(call: dict) -> dict:
@@ -219,15 +222,12 @@ def _frame(line: bytes) -> dict:
 
 def _choice_of(frame: dict) -> dict:
     choices = frame.get("choices") or []
-    if not choices:
-        return {}
-    choice = choices[0]
-    return choice if isinstance(choice, dict) else {}
+    return choices[0] if choices else {}
 
 
 def _delta_of(frame: dict) -> dict:
-    delta = _choice_of(frame).get("delta")
-    return delta if isinstance(delta, dict) else {}
+    choice = _choice_of(frame)
+    return choice.get("delta") or {}
 
 
 def _line_carries_tool_call(line: bytes) -> bool:
@@ -238,38 +238,34 @@ def _line_carries_tool_call(line: bytes) -> bool:
 def _text_of(content: Any) -> str:
     if isinstance(content, list):
         return "".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict)
         )
     return content if isinstance(content, str) else ""
 
 
 def _content_of(data: bytes) -> str:
-    parts = []
-    for line in data.splitlines():
-        text = _text_of(_delta_of(_frame(line)).get("content"))
-        if text:
-            parts.append(text)
+    parts = [
+        _text_of(_delta_of(_frame(line)).get("content"))
+        for line in data.splitlines()
+    ]
     return "".join(parts)
 
 
 def _reasoning_of(data: bytes) -> str:
-    parts = []
-    for line in data.splitlines():
-        delta = _delta_of(_frame(line))
-        reasoning = delta.get("reasoning_content")
-        if reasoning is None:
-            reasoning = delta.get("reasoning")
-        text = _text_of(reasoning)
-        if text:
-            parts.append(text)
+    parts = [
+        _text_of(_delta_of(_frame(line)).get("reasoning_content"))
+        for line in data.splitlines()
+    ]
     return "".join(parts)
 
 
 def _split_complete_lines(data: bytes) -> tuple[bytes, bytes]:
-    last = data.rfind(b"\n")
-    if last == -1:
+    index = data.rfind(b"\n")
+    if index == -1:
         return b"", data
-    return data[: last + 1], data[last + 1 :]
+    return data[: index + 1], data[index + 1 :]
 
 
 def _split_at_first_tool_call(chunk: bytes) -> tuple[bytes, list[bytes]]:
@@ -301,10 +297,10 @@ def _read_box_turn(resp) -> _BoxTurn:
         if content:
             turn.content_parts.append(content)
 
-        reasoning = delta.get("reasoning_content")
-        if reasoning is None:
-            reasoning = delta.get("reasoning")
-        if isinstance(reasoning, str) and reasoning:
+        reasoning = _text_of(
+            delta.get("reasoning_content") or delta.get("reasoning")
+        )
+        if reasoning:
             turn.reasoning_parts.append(reasoning)
 
         fragments = delta.get("tool_calls") or []
@@ -313,7 +309,7 @@ def _read_box_turn(resp) -> _BoxTurn:
                 _merge_tool_call(turn.tool_calls, fragment)
 
         finish_reason = choice.get("finish_reason")
-        if isinstance(finish_reason, str) and finish_reason:
+        if finish_reason:
             turn.finish_reason = finish_reason
 
     return turn
@@ -342,7 +338,10 @@ def _tool_call_frame(call_id: str, name: str, arguments: str) -> dict:
                         "index": 0,
                         "id": call_id,
                         "type": "function",
-                        "function": {"name": name, "arguments": arguments},
+                        "function": {
+                            "name": name,
+                            "arguments": arguments or "{}",
+                        },
                     }
                 ]
             }
@@ -610,6 +609,11 @@ class ClankController:
     def mcp_channel(self):
         return getattr(self.mcp_handle, "channel", None)
 
+    @property
+    def disk_adapter(self):
+        ingestion = getattr(self.ingestion, "files", None)
+        return ingestion if ingestion is not None else None
+
     def _turn_client(self, context: dict | None) -> MCPClient | None:
         channel = self.mcp_channel
         if channel is None:
@@ -617,6 +621,7 @@ class ClankController:
         return MCPClient(
             _ContextBoundChannel(channel, context),
             agent=(context or {}).get("agent"),
+            adapter=self.disk_adapter,
         )
 
     @property
@@ -722,17 +727,17 @@ class ClankController:
         except urllib.error.HTTPError as err:
             return None, (
                 err.code,
-                err.headers.get("Content-Type", "application/json"),
+                err.headers.get("Content-Type", "text/plain"),
                 err.read(),
             )
         except urllib.error.URLError as err:
             reason = getattr(err.reason, "strerror", None) or str(err.reason)
             return None, (502, "text/plain", _classify_box_failure(reason))
-        except TimeoutError as err:
+        except TimeoutError as ex:
             return None, (
                 502,
                 "text/plain",
-                _classify_box_failure(f"timed out waiting for the box: {err}"),
+                _classify_box_failure(f"timed out waiting for the box: {ex}"),
             )
 
     def _outbound(self, base_body: dict, messages: list) -> dict:
@@ -829,7 +834,7 @@ class ClankController:
     def _emit_final(
         self,
         turn: _BoxTurn,
-        note: str | None,
+        note: str | None = None,
         entries: list[dict] | None = None,
     ) -> tuple[int, str, Any]:
         chunks: list[dict] = []
@@ -839,7 +844,7 @@ class ClankController:
             chunks.append(_reasoning_chunk(reasoning))
 
         if entries is None:
-            chunks.extend(_content_chunk(part) for part in turn.content_parts if part)
+            chunks.extend(_content_chunk(part) for part in turn.content_parts)
         else:
             for entry in entries:
                 if entry["kind"] == "tool":
