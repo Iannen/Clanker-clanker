@@ -62,32 +62,6 @@ export class ApiClient {
         }, 'render');
     }
 
-    async ingestFileChanges(content, selection, errorCount = 0) {
-        const { repo_name = null, domain = null, prompt = null } = selection ?? {};
-
-        const payload = {
-            content,
-            error_count: errorCount,
-            repo_name,
-            domain,
-            prompt
-        };
-
-        const response = await fetch('/api/ingest', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(payload)
-        });
-
-        if (!response.ok) {
-            throw new Error(`ingest: ${await this.#describeFailure(response)}`);
-        }
-
-        return response.json();
-    }
-
     async switchMode(mode) {
         const path = MODE_PATHS[mode];
         if (!path) {

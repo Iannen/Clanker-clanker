@@ -117,26 +117,139 @@ II. Blueprints
 8. Debloating: every file holds to one standard — one subject, commentary that does not restate its subject, content that carries no weight it does not need, and YAGNI and DRY where an opportunity presents
   - why: the purpose is a smaller codebase footprint, and no rule fixes any of the three, so duplication, restating prose and multi-subject files recur with nothing to name them against
 III. Slated for implementation
-A. Path scoping understands directories, and the manifest navigates [(II.2)] — done
+# completed
 
-[x] agent_scope.py: a directory is permitted when a permitted file lies beneath it, compared as joined-plus-trailing-slash rather than a bare prefix; the repo_name guard commented as load-bearing; the refusal names the target and no permitted file beneath it
-[x] mcp_hello.py: one code path for both manifest shapes — one level of children, recursive counts on directory entries, existence and size for a file argument, both lists capped, exclusions dropped
-[x] tool_registry.py: the repo_manifest description describes one-level navigation; parameters unchanged
-[x] agent_scope_tests.py: directory permitted and refused, separator case, exact member unchanged, no-repo_name ungated
-[x] tool_channel_tests.py: one-level listing, counts, both caps, file existence and size, missing path refused by name
+A–C. Scope understands directories, the write tools ground on the agent fileset,
+     and the gate refuses a create target [(II.2)] [(II.7)] — done
 
-B. The write tools ground on the agent fileset, not the render [(II.7)] — done
+[x] agent_scope.py: _permits compares joined plus a trailing slash rather than a
+    bare prefix, so `alpha-evil` is never read as inside `alpha`; the CREATE arm
+    measures the parent of the joined path since a nonexistent file is neither a
+    member nor a holder of files beneath it, and the excluded-target check reads
+    fileset.excludes directly because the walk has already discarded excluded
+    paths. Refusals name the target, or the parent for a create
+[x] mcp_hello.py: _file_write drops _write_context and resolve_file_write, keeps
+    containment_refusal, tokenize_path and adapter presence, and refuses with
+    _NO_AGENT when no agent is bound. repo_manifest navigates one level, with
+    recursive counts on directories and existence plus size for a file, both
+    lists capped
+[x] tool_registry.py: the repo_manifest description describes one-level
+    navigation; parameters unchanged
+[x] agent_scope_tests.py: directory permitted and refused, separator case, exact
+    member, no-repo_name ungated, and TestCreateTargetIsMeasuredByItsParent
+[x] tool_channel_tests.py: TestRepoManifest (listing, counts, caps, file
+    existence and size, missing path by name) and TestWriteGrounding
+[x] executor_service_tests.py: TestTagRouteGrounding — the tag route keeps the
+    catalogue, NOT_IN_CATALOGUE still maps to PathNotInMetaError, NO_CONTEXT
+    still fires with no render
 
-[x] mcp_hello.py: _file_write drops _write_context and resolve_file_write; keeps containment_refusal, tokenize_path, presence via the adapter, and the create-absence / update-delete-presence contract; refuses with _NO_AGENT when no agent is bound, since scope_refusal proceeds on agent None
-[x] tool_channel_tests.py: TestWriteGrounding — inside and outside the fileset, create accepting an absent path, update/delete refusing a missing one, unbound refusing all three, escaping and absolute paths, empty repo_name and path by name
-[x] executor_service_tests.py: TestTagRouteGrounding — create never consults the catalogue, update/delete still refuse outside it, NOT_IN_CATALOGUE still maps to PathNotInMetaError, NO_CONTEXT still fires with no render
+     verified by reading, not run
 
-C. The scope gate refuses a create target [(II.7)] — done
+D. The frontend stopped driving the tag route — done
 
-[x] agent_scope.py: a create target is measured by its parent via _parent_of, since a file that does not exist is neither a member nor a holder of files beneath it; _excluded_target reads fileset.excludes directly because the walk has already discarded excluded paths, so an excluded target and a nonexistent one are indistinguishable in the set; the refusal names the parent
-[x] agent_scope_tests.py: TestCreateTargetIsMeasuredByItsParent — permitted under a directory holding files, refused naming the parent, scaffolding a new directory refused, excluded target and excluded directory refused, an exclude beside a create not refused, update and delete not widened
+[x] clanker-app.js: #handleViaApi is single-shot — one user-message, one
+    assistant-message, one awaited streamChatCompletion, then return. No loop,
+    no errorCount, no round bound, no harness_reply branch, and no second
+    user message carrying one. The manualMode field, #handleViaUserTransport,
+    #ingestContent, #ingestSelected, the 'manual-mode-change' listener and the
+    Alt+Enter branch are removed; the ctrl+i, ctrl+enter and ctrl+1..3 bindings
+    are untouched. addMessages still runs before getConversation and getHistory,
+    so getHistory's empty-content skip still holds, and the appendError-then-
+    rethrow, the sentChars sum and the keyboardBar.agent fallback all survived
+[x] input-box.js: the manual-mode label, the manualMode field, refs.manualToggle,
+    #dispatchManualMode and its change listener are removed. The textarea and
+    Send button keep their markup and classes; the flex row lost its third child
+    and no layout class changed
+[x] api-client.js: ingestFileChanges is removed. It bypassed #post, so no #post
+    behaviour moved, and FAILURE_SNIPPET_LIMIT and #describeFailure stay for
+    boot, clankerize, renderPrompt and the mode paths
 
-not yet specced: repo_name is unmeasured, so a tool can name a project the agent does not own (II.7 open). An agent with no fileset may now write anywhere under home. GitOpsWriteContract — fetch, create_branch, delete_branch, merge, rebase, ABC-only with RepoBusyError unclaimed — has no home. Tests for B and C were verified by reading, not run.
+     the proxy loop is now the only driver of tool rounds. All twelve files in
+     web-ui/frontend/ were read: api-client.js is the whole API surface — boot,
+     clankerize, renderPrompt, switchMode, streamChatCompletion — and names no
+     ingest path. keyboard-bar.js touches only renderPrompt and agent,
+     sidepanel-left.js only switchMode, sidepanel-right.js is static markup, so
+     no follow-up edits were needed
+
+# slated
+
+E. The /api/ingest route is removed
+
+   The frontend's last caller was ingestFileChanges, removed with item D. Nothing
+   in the app reaches the route now, but it stays registered, so any client that
+   can reach the served port can still post to it: an unauthenticated
+   file-write endpoint with no caller, reaching disk through the executor. This
+   closes that.
+
+   Deleting the route deliberately leaves orphaned methods behind, and that is
+   the intent, not an oversight: IngestionServiceImpl.process_message,
+   ExecutorServiceImpl.execute, handle_path_tcs, _dispatch_git_read,
+   _resolve_document_edit and PromptServiceImpl.generate_harness_reply keep their
+   bodies and their tests. Do not cascade into removing them.
+
+   context: files that do not see edits
+     - <show path="content/backend/asset_ingestion/ingestion_service.py"/>
+     - <show path="content/backend/executor/executor_service.py"/>
+     - <show path="content/backend/render_pipeline/render_service.py"/>
+
+   changes:
+     [ ] <show path="content/backend/controller.py"/>: remove the
+         @POST("/api/ingest") method and nothing else
+         - the method body is the whole route, and ROUTES is populated by the
+           POST decorator at import time, so removing the method unregisters the
+           path
+         - no other route calls ingestion.process_message or executor.execute, so
+           no call site is left dangling and no import becomes unused
+         - the executor parameter on ClankController.__init__, self.executor and
+           the executor construction in clank-server.py main() all stay: boot
+           wiring and the constructor signature are not this item
+         - leave the collaborators alone. Orphaned methods are accepted here;
+           pursuing them is a separate decision that has not been made
+
+   closing notes:
+   - no test churn. controller_tool_rounds_tests.py drives proxy_gpu exclusively
+     and its stub ingestion implements only deserialize_domain_prompt and
+     deserialize_agent; executor_service_tests.py calls service.execute directly;
+     file_resolution_tests.py calls resolve_file_write directly. None reaches the
+     route, so a passing suite before this edit passes after it
+   - assistant_message_parser stays regardless of this item and regardless of any
+     later one: content_shaper._evaluate_template renders every .output-template
+     through its classes on the render path, so the tag grammar is still live
+     there and retiring it is a separate item
+   - file_resolution's shared surface — tokenize_path, containment_refusal,
+     clean_content and the refusal codes — stays for mcp_hello. clean_content is
+     asserted identical to the parser's own, so it is not the resolver's to take
+   - StreamMonitor is untouched. It is constructed on both proxy_gpu branches and
+     still scans streamed content for tag-shaped envelopes, including MCP turns,
+     where a turn can still be truncated mid-answer. Removing that is a
+     behaviour change and wants its own item
+
+not yet specced:
+  - repo_name is never checked against what the agent owns; it is measured only
+    implicitly through the repo_name/path join, which does that work solely
+    while a fileset exists. With no fileset, permitted_paths returns the whole
+    walk, so an agent with no fileset may write anywhere under home
+  - _file_write's docstring credits MCPClient.call with having scoped the path,
+    but InProcessChannel.call_tool dispatches to the function directly, so a
+    caller holding the dispatch table gets no scoping at all. Either the gate
+    belongs inside _file_write or the docstring should name the route it describes
+  - GitOpsWriteContract — fetch, create_branch, delete_branch, merge, rebase —
+    has no home (see the git_ports.py module docstring for why it stayed in the
+    repository root)
+  - the doc-based tools (section_edit, doc_edit) still resolve doc_name against
+    render-declared files; there is no adapter-based route from a doc_name to a
+    path, and region geometry is not derivable from a section name alone
+    (II.7 open)
+  - _meta_catalogue in executor_service.py and _collect_sources in
+    file_resolution.py disagree when prompt is None: show refuses every path
+    while the writes accept whatever the domain declares. Both docstrings record
+    the divergence and both decline to reconcile it; no item claims it
+  - StreamMonitor cuts generation on tag-shaped envelopes on the MCP path too,
+    where tool calls now execute natively
+  - whether ExecutorServiceImpl survives the deletion of its methods as an empty
+    class or goes with them — the class, the ExecutorService port, its
+    construction in main() and the executor parameter — is unsettled;
+    engine_deps/ports.py has not been read to size it
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 

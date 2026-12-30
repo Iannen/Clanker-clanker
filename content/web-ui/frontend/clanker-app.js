@@ -24,8 +24,6 @@ class ClankerApp extends EzUI {
     html = html;
     className = className;
 
-    manualMode = false;
-
     refs = {
         inputBox: 'input-box',
         messagesBox: 'messages-box',
@@ -45,12 +43,6 @@ class ClankerApp extends EzUI {
         if (event.ctrlKey && event.key === 'Enter') {
             event.preventDefault();
             this.#copySelected();
-            return;
-        }
-
-        if (event.altKey && event.key === 'Enter') {
-            event.preventDefault();
-            this.#ingestSelected();
             return;
         }
 
@@ -78,19 +70,12 @@ class ClankerApp extends EzUI {
             const prompt = e.detail;
             this.inputBox.disabled = true;
             try {
-                if (this.manualMode) {
-                    await this.#handleViaUserTransport(prompt);
-                } else {
-                    await this.#handleViaApi(prompt);
-                }
+                await this.#handleViaApi(prompt);
             } catch (error) {
                 this.toast.show('❌ ' + (error.message || 'Turn failed'));
             } finally {
                 this.inputBox.disabled = false;
             }
-        } },
-        { target: 'inputBox', event: 'manual-mode-change', handler: (e) => {
-            this.manualMode = Boolean(e.detail);
         } },
         { target: 'keyboardBar', event: 'prompt-selected', handler: (e) => {
             this.messagesBox.clear();
@@ -169,92 +154,32 @@ class ClankerApp extends EzUI {
         }
     }
 
-    async #ingestContent(content, selection, errorCount = 0) {
-        if (!content) return null;
-        return await apiClient.ingestFileChanges(content, selection, errorCount);
-    }
-
-    async #ingestSelected() {
-        const msg = this.messagesBox.getSelectedMsg();
-        if (!msg || !msg.content) {
-            this.toast.show('No message selected');
-            return;
-        }
-
-        try {
-            const data = await this.#ingestContent(msg.content, this.messagesBox.getConversation(), 0);
-
-            if (!data?.harness_reply) {
-                this.toast.show('No tool calls in message');
-            }
-        } catch (error) {
-            this.toast.show('❌ ' + (error.message || 'Ingest failed'));
-        }
-    }
-
-    async #handleViaUserTransport(prompt) {
-        const assistantMsg = document.createElement('assistant-message');
-        const harnessReply = document.createElement('user-message');
-        this.messagesBox.addMessages(assistantMsg, harnessReply);
-
-        assistantMsg.sentChars = 0;
-        assistantMsg.onContent(prompt);
-        harnessReply.open = false;
-        harnessReply.content = 'no harness reply';
-
-        const data = await this.#ingestContent(prompt, this.messagesBox.getConversation(), 0);
-        if (data?.harness_reply) harnessReply.content = data.harness_reply;
-
-        try {
-            await navigator.clipboard.writeText(harnessReply.content);
-            this.toast.show('📋 Harness reply copied to clipboard!');
-        } catch (error) {
-            this.toast.show('❌ Failed to copy harness reply to clipboard');
-        }
-    }
-
-
     async #handleViaApi(prompt) {
-        let userMsg = document.createElement('user-message');
+        const userMsg = document.createElement('user-message');
         userMsg.content = prompt;
-        let assistantMsg;
+        const assistantMsg = document.createElement('assistant-message');
+
+        this.messagesBox.addMessages(userMsg, assistantMsg);
+        const base = this.messagesBox.getConversation()?.basemsg ?? null;
+        const fullHistory = [...(base ? [base] : []), ...this.messagesBox.getHistory()];
+        const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
+        assistantMsg.sentChars = totalChars;
+
+        const conversation = this.messagesBox.getConversation() ?? {};
+
         try {
-            let errorCount = 0;
-            while (true) {
-                assistantMsg = document.createElement('assistant-message');
-
-                this.messagesBox.addMessages(userMsg, assistantMsg);
-                const base = this.messagesBox.getConversation()?.basemsg ?? null;
-                const fullHistory = [...(base ? [base] : []), ...this.messagesBox.getHistory()];
-                const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
-                assistantMsg.sentChars = totalChars;
-
-                const conversation = this.messagesBox.getConversation() ?? {};
-
-                await apiClient.streamChatCompletion({
-                    messages: fullHistory,
-                    repo_name: conversation.repo_name,
-                    domain: conversation.domain,
-                    prompt: conversation.prompt,
-                    agent: conversation.agent ?? this.keyboardBar.agent ?? null,
-                    onContent: (token) => assistantMsg.onContent(token),
-                    onReasoning: (reasoningToken) => assistantMsg.onReasoning(reasoningToken),
-                    onPrefill: (pp) => assistantMsg.onPrefill(pp),
-                    onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
-                    onTurnEntries: (entries) => assistantMsg.onTurnEntries(entries),
-                });
-
-                const data = await this.#ingestContent(assistantMsg.content, this.messagesBox.getConversation(), errorCount);
-
-                errorCount = data?.error_count ?? 0;
-                if (errorCount >= 3) break;
-
-                if (!data?.harness_reply) break;
-
-                userMsg = document.createElement('user-message');
-                userMsg.content = data.harness_reply;
-                userMsg.open = false;
-            }
+            await apiClient.streamChatCompletion({
+                messages: fullHistory,
+                repo_name: conversation.repo_name,
+                domain: conversation.domain,
+                prompt: conversation.prompt,
+                agent: conversation.agent ?? this.keyboardBar.agent ?? null,
+                onContent: (token) => assistantMsg.onContent(token),
+                onReasoning: (reasoningToken) => assistantMsg.onReasoning(reasoningToken),
+                onPrefill: (pp) => assistantMsg.onPrefill(pp),
+                onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
+                onTurnEntries: (entries) => assistantMsg.onTurnEntries(entries),
+            });
         } catch (error) {
             assistantMsg?.appendError(error.message);
             throw error;
