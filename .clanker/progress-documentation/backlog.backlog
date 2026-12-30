@@ -117,148 +117,164 @@ II. Blueprints
 8. Debloating: every file holds to one standard — one subject, commentary that does not restate its subject, content that carries no weight it does not need, and YAGNI and DRY where an opportunity presents
   - why: the purpose is a smaller codebase footprint, and no rule fixes any of the three, so duplication, restating prose and multi-subject files recur with nothing to name them against
 III. Slated for implementation
-# completed
+not yet specced:
+  - repo_name is never checked against what the agent owns on the write path.
+    `_resolve_repo_root` validates it against `get_project_directories()` for
+    every read tool, but `_file_write` checks only that it is a non-empty
+    string, so the nine finished tools read any repository the adapter knows
+    while create/update/delete write to any repository that exists
+  - `_file_write`'s docstring credits `MCPClient.call` with having scoped the
+    path, but `InProcessChannel.call_tool` dispatches to the function directly,
+    so a caller holding the dispatch table gets no scoping at all. Either the
+    gate belongs inside `_file_write` or the docstring should name the route it
+    describes
+  - the doc-based tools (section_edit, doc_edit) still resolve doc_name against
+    render-declared files. There is no adapter-based route from a doc_name to a
+    path, and region geometry is not derivable from a section name alone
+  - `_collect_sources` in file_resolution.py walks the domain when prompt is
+    None, while `document_resolution._collect_sources` requires a prompt, so the
+    two catalogues disagree in exactly the prompt-less case
+  - `FilesetValidator2._resolve_fileset_paths` matches includes with a bare
+    `p.startswith(inc.value)`, so `content` reads `content_backup/` as inside
+    `content`. `agent_scope._permits` was corrected to compare joined plus a
+    trailing slash; the same defect survives in the ingestion path, and both
+    copies are load-bearing on the same shape
 
-A–C. Scope understands directories, the write tools ground on the agent fileset,
-     and the gate refuses a create target [(II.2)] [(II.7)] — done
+A. Cut the dead reply chain out of the proxy path
 
-[x] agent_scope.py: _permits compares joined plus a trailing slash rather than a
-    bare prefix, so `alpha-evil` is never read as inside `alpha`; the CREATE arm
-    measures the parent of the joined path since a nonexistent file is neither a
-    member nor a holder of files beneath it, and the excluded-target check reads
-    fileset.excludes directly because the walk has already discarded excluded
-    paths. Refusals name the target, or the parent for a create
-[x] mcp_hello.py: _file_write drops _write_context and resolve_file_write, keeps
-    containment_refusal, tokenize_path and adapter presence, and refuses with
-    _NO_AGENT when no agent is bound. repo_manifest navigates one level, with
-    recursive counts on directories and existence plus size for a file, both
-    lists capped
-[x] tool_registry.py: the repo_manifest description describes one-level
-    navigation; parameters unchanged
-[x] agent_scope_tests.py: directory permitted and refused, separator case, exact
-    member, no-repo_name ungated, and TestCreateTargetIsMeasuredByItsParent
-[x] tool_channel_tests.py: TestRepoManifest (listing, counts, caps, file
-    existence and size, missing path by name) and TestWriteGrounding
-[x] executor_service_tests.py: TestTagRouteGrounding — the tag route keeps the
-    catalogue, NOT_IN_CATALOGUE still maps to PathNotInMetaError, NO_CONTEXT
-    still fires with no render
+   context: /api/ingest is gone from ROUTES — the decorators populate ROUTES at
+   import, and only /api/boot, /api/clankerize, /api/render-prompt,
+   /v1/chat/completions and the four mode paths remain. Nothing reaches
+   process_message any more, so the dict-to-tree-to-CallResult-to-string chain
+   behind it has no entry point. The executor is not part of this item; that is
+   C.
 
-     verified by reading, not run
+   context: files that do not see edits
+     - <show path="content/backend/controller.py"/>
+     - <show path="content/backend/asset_ingestion/stream_monitor.py"/>
 
-D. The frontend stopped driving the tag route — done
+   changes:
+     [ ] <show path="content/backend/controller.py"/>: delete the monitor
+         - remove `from backend.asset_ingestion.stream_monitor import
+           StreamMonitor`, the `ManagedStream` class, and both
+           `monitor = StreamMonitor()` constructions in proxy_gpu
+         - the non-tool-channel branch of proxy_gpu returns
+           `(status, ctype, resp)` directly, the shape `_Handler._relay_body`
+           already loops on, since it only checks `hasattr(body, 'read')`
+         - remove the `monitor=` argument from `_LazyToolStream.__init__` and
+           the `process_chunk` branch of its `read`. `_LazyToolStream`'s
+           tool-round switching is untouched, as are `_LineSource`,
+           `_split_complete_lines`, `_split_at_first_tool_call`, `_read_box_turn`
+           and `_BoxTurn`
+         - deletion rather than repair: `ManagedStream.read` calls
+           `self.monitor.process_chunk(chunk)` but then reads
+           `self._monitor.detected_tags`, an attribute `__init__` never sets, so
+           the branch raises AttributeError at the exact moment a halt is
+           detected
 
-[x] clanker-app.js: #handleViaApi is single-shot — one user-message, one
-    assistant-message, one awaited streamChatCompletion, then return. No loop,
-    no errorCount, no round bound, no harness_reply branch, and no second
-    user message carrying one. The manualMode field, #handleViaUserTransport,
-    #ingestContent, #ingestSelected, the 'manual-mode-change' listener and the
-    Alt+Enter branch are removed; the ctrl+i, ctrl+enter and ctrl+1..3 bindings
-    are untouched. addMessages still runs before getConversation and getHistory,
-    so getHistory's empty-content skip still holds, and the appendError-then-
-    rethrow, the sentChars sum and the keyboardBar.agent fallback all survived
-[x] input-box.js: the manual-mode label, the manualMode field, refs.manualToggle,
-    #dispatchManualMode and its change listener are removed. The textarea and
-    Send button keep their markup and classes; the flex row lost its third child
-    and no layout class changed
-[x] api-client.js: ingestFileChanges is removed. It bypassed #post, so no #post
-    behaviour moved, and FAILURE_SNIPPET_LIMIT and #describeFailure stay for
-    boot, clankerize, renderPrompt and the mode paths
+     [ ] <show path="content/backend/asset_ingestion/stream_monitor.py"/>: delete
+         the module
+         - its only importer is controller.py, cut above. asset_ingestion/
+           __init__.py does not re-export it, so no export goes dangling
 
-     the proxy loop is now the only driver of tool rounds. All twelve files in
-     web-ui/frontend/ were read: api-client.js is the whole API surface — boot,
-     clankerize, renderPrompt, switchMode, streamChatCompletion — and names no
-     ingest path. keyboard-bar.js touches only renderPrompt and agent,
-     sidepanel-left.js only switchMode, sidepanel-right.js is static markup, so
-     no follow-up edits were needed
+     [ ] <show path="content/backend/render_pipeline/render_service.py"/>: delete
+         generate_harness_reply and the helpers only it reached
+         - `_format_git_status`, `_format_git_branches`, `_format_git_diff`,
+           `_format_git_preflight`, `_format_git_failure`, `_git_tool_name`,
+           `_to_snake_case`, `_list_or_none`, `_format_paths`
+         - `MAX_LISTED_FILES` and `MAX_PATCH_LINES` go with them: the render path
+           references neither, and `_list_or_none` is the only reader of the
+           first
+         - delete the module-level
+           `mod = import_module("backend.asset_ingestion.assistant_message_parser")`
+         - the `re` import stays: `_assemble_render` compiles its section pattern
+           with it
+         - `render_from_entities`, `_assemble_render`, `_dispatch`,
+           `_res_multi_doc`, `_res_repo_content`, `_collect_resolvers` and
+           `TYPE_ORDER` are the render path and are untouched
 
-E. The /api/ingest route is removed — done
+     [ ] <show path="content/backend/asset_ingestion/ingestion_service.py"/>:
+         delete process_message
+         - `deserialize_domain_prompt`, `deserialize_agent`, `get_runtime_config`,
+           `get_projects_boot_map` and `initialize_workspace` are intact and
+           still serve /v1/chat/completions, /api/render-prompt, /api/boot and
+           /api/clankerize
+         - delete `from importlib import import_module` at the top of the module
+           as well: `process_message` is its only caller
 
-[x] controller.py: the @POST("/api/ingest") method is gone. The decorators
-    populate ROUTES at import, so removing the method unregistered the path, and
-    ROUTES keeps /api/boot, /api/clankerize, /api/render-prompt,
-    /v1/chat/completions and the four mode paths
-[x] no call site was left dangling: no other route calls ingestion.process_message
-    or executor.execute, and no import became unused because of the cut
-[x] the no-cascade constraints held — the executor parameter on
-    ClankController.__init__, self.executor and the construction in
-    clank-server.py main() are intact, and process_message, execute,
-    handle_path_tcs and generate_harness_reply kept their bodies
-[x] no test churn: controller_tool_rounds_tests.py drives proxy_gpu exclusively
-    and its stub ingestion implements only deserialize_domain_prompt and
-    deserialize_agent; boot_topology_tests.py does not enumerate ROUTES
+     [ ] <show path="content/backend/core/engine_deps/result.py"/>: delete the
+         `process_message` abstractmethod from `IngestionService`
+         - the ABC must not keep declaring a method nothing implements
+         - `CallResult` and the `ExecutorService` ABC are C's, not this item's
 
-     an unauthenticated file-write endpoint with no caller is closed. Verified
-     against every constraint in the item
+   closing notes:
+   - the no-cascade constraints held when this was surveyed: the executor
+     parameter on `ClankController.__init__`, `self.executor`, and the
+     `ExecutorServiceImpl` construction in clank-server.py main() are intact and
+     stay intact here
 
-F. Untangle the dead ingest machinery — done
-
-   E removed the only HTTP entry point, so a three-hop chain was unreachable end
-   to end: a dict to a ParseResult in process_message, to a CallResult in
-   executor.execute, to a harness_reply string in generate_harness_reply. This
-   item removed the parts of that chain which nothing else depended on. The
-   executor was deliberately not in it — that was G2.
-
-[x] controller.py: ManagedStream and both StreamMonitor usages are gone. The
-    non-MCP branch of proxy_gpu returns resp directly, the shape
-    _Handler._relay_body already loops on, and _write only checks
-    hasattr(body, 'read'). The monitor= argument to _LazyToolStream and the
-    process_chunk branch in its read are removed; _LazyToolStream's tool-round
-    switching is untouched, as are _LineSource, _split_complete_lines,
-    _split_at_first_tool_call, _read_box_turn and _BoxTurn
-[x] content/backend/asset_ingestion/stream_monitor.py: deleted. It was never
-    imported by asset_ingestion/__init__.py, so no export went dangling
-[x] render_pipeline/render_service.py: generate_harness_reply and the helpers
-    only it reached (_format_git_status, _format_git_branches, _format_git_diff,
-    _format_git_preflight, _format_git_failure, _git_tool_name, _to_snake_case,
-    _list_or_none, _format_paths) are gone. render_from_entities,
-    _assemble_render, _dispatch, _res_multi_doc, _res_repo_content,
-    _collect_resolvers, _resolver_rank and TYPE_ORDER remain and are the render
-    path. MAX_LISTED_FILES left with them rather than kept — nothing in the
-    render path referenced it
-[x] asset_ingestion/ingestion_service.py: process_message is gone.
-    deserialize_domain_prompt, deserialize_agent, get_runtime_config,
-    get_projects_boot_map and initialize_workspace are intact, and still serve
-    /v1/chat/completions, /api/render-prompt, /api/boot and /api/clankerize
-
-     verified by reading, not run
-
-G1. Delete the dead leaves
+B. Delete the dead leaves
 
    context: files that do not see edits
      - <show path="content/backend/tooling/execution_limits.py"/>
+     - <show path="content/backend/render_pipeline/render_service.py"/>
      - <show path="git_cmds.py"/>
+     - <show path="content/backend/core/engine_deps/git_ports.py"/>
 
    changes:
      [ ] <show path="content/backend/tooling/execution_limits.py"/>: delete
          - unused, and its docstring is false: it states both run_tests routes
-           reach the constant by name, but mcp_hello and executor_service each
-           declare TEST_TIMEOUT_SECONDS = 10 themselves and neither imports it.
-           tooling/__init__.py does not export it
-     [ ] <show path="content/backend/render_pipeline/render_service.py"/>:
-         delete _meta_catalogue
-         - uncalled on the live path: render_from_entities reaches
-           _collect_resolvers and _assemble_render, _assemble_render reaches
-           _dispatch, _dispatch reaches _res_multi_doc and _res_repo_content.
-           _collect_resolvers stays, it is used
+           reach the constant by name, but mcp_hello declares
+           `TEST_TIMEOUT_SECONDS = 10` itself and neither module imports this
+           one. tooling/__init__.py does not export it
+
+     [ ] <show path="content/backend/render_pipeline/render_service.py"/>: delete
+         `_meta_catalogue`
+         - uncalled on the live path: `render_from_entities` reaches
+           `_collect_resolvers` and `_assemble_render`, `_assemble_render`
+           reaches `_dispatch`, `_dispatch` reaches `_res_multi_doc` and
+           `_res_repo_content`. `_collect_resolvers` stays, it is used
+         - independent of A's deletion in the same file: different symbols, no
+           ordering constraint between them
+
      [ ] <show path="git_cmds.py"/>: delete
-         - unimported by anything under content/, and outside it, so the
-           Dockerfile's COPY . /app/content/ never ships it and the adapter's
-           walk never enumerates it. Carries the duplicate RepoStatus,
-           DiffReport, PreflightReport and GitOpsError plus ConflictError,
-           RepoBusyError, OpResult and both contracts
-         - GitOpsWriteContract has no implementation and no caller anywhere
+         - carries the duplicate `RepoStatus`, `DiffReport`, `PreflightReport`
+           and `GitOpsError`, plus `ConflictError`, `RepoBusyError`, `OpResult`
+           and both contracts. `GitOpsWriteContract` has no implementation and
+           no caller anywhere
+         - unreachable by import on both routes: the Dockerfile
+           `COPY . /app/content/` into `WORKDIR /app/content` with
+           `PYTHONPATH=/app/content` puts the file outside the copy source and
+           outside the path, and the test command sets `PYTHONPATH=content`
+           likewise. Only a sys.path hack or a dynamic import could reach it
+
      [ ] <show path="content/backend/core/engine_deps/git_ports.py"/>: delete the
          module docstring
          - its recorded-decision paragraph says the root git copies stay because
            RepoBusyError subclasses the root GitOpsError, and RepoBusyError is
-           deleted here. Deleted rather than amended
+           deleted above. Deleted rather than amended
 
-G2. Delete the executor and its port
+   closing notes:
+   - this collapses the `_meta_catalogue` divergence between
+     render_service/executor_service and file_resolution `_collect_sources` by
+     deletion rather than reconciliation. Recorded as the outcome, not claimed
+     as a fix
+   - deleting the root file leaves `.clanker/pud_config.yaml` declaring
+     `git_cmds.py` in the `web_clank` fileset. That include then matches no path
+     in the content pack, so `FilesetValidator2` accepts a soft
+     `UnsatisfiedFilesetSubjects` and `numap.prune` removes it from `includes`.
+     Boot continues: the complaint is Soft, and only `ec.has_crits()` returns
+     TERMINATE. The fileset, the resolver and the other three includes survive,
+     and `meta_files` simply loses one entry. The visible effect is one soft
+     complaint per boot naming it. No edit is specced for that file
+   - the library config is read from the asset root rather than copied per
+     project, so nothing shadows it
 
-   execute, handle_path_tcs, _dispatch_git_read and _resolve_document_edit are
-   unreachable — their only input was a parse tree whose producer was
-   process_message, removed with the ingest route. Every other method exists to
-   serve them.
+C. Delete the executor and move its live reader
+
+   context: `execute`, `handle_path_tcs`, `_dispatch_git_read` and
+   `_resolve_document_edit` are unreachable — their only input was a parse tree
+   whose producer was process_message. Every other method exists to serve them.
 
    context: files that do not see edits
      - <show path="content/backend/executor/executor_service.py"/>
@@ -267,110 +283,115 @@ G2. Delete the executor and its port
    changes:
      [ ] <show path="content/backend/executor/executor_service.py"/>: delete the
          module, and <show path="content/backend/executor/__init__.py"/> with it
-         - nothing in it survives: _get_fingerprint, _path_exists, _path_error,
-           _get_config, _collect_resolvers, _meta_catalogue, _prefix_path,
-           _regions_intersect all exist to serve the four unreachable methods
-         - the live MCP route loses nothing: mcp_hello reaches file_resolution,
-           document_resolution and GitCliReader, none of which live here
+         - nothing in it survives: `_get_fingerprint`, `_path_exists`,
+           `_path_error`, `_get_config`, `_collect_resolvers`, `_meta_catalogue`,
+           `_prefix_path` and `_regions_intersect` exist to serve the four
+           unreachable methods
+
      [ ] <show path="content/backend/executor/git_ops.py"/>: move to
          <show path="content/backend/tooling/git_read.py"/>
-         - GitCliReader is live and is the read-side implementation of
-           GitReadPort; only the package around it dies
+         - `GitCliReader` is live and is the read-side implementation of
+           `GitReadPort`; only the package around it dies
+
+     [ ] <show path="content/mcp_hello.py"/>: update the import of `GitCliReader`
+         - the module opens with
+           `from backend.executor.git_ops import GitCliReader`, which the move
+           above invalidates. The import is at module level, so it fails on
+           every route, not only the git tools
+
      [ ] <show path="content/backend/controller.py"/>: drop the executor
-         - the executor parameter on __init__ and self.executor are never read
-           anywhere in the module. The ExecutorServiceImpl construction in
-           clank-server.py's main() goes with them
+         - the executor parameter on `__init__` and `self.executor` are never
+           read anywhere in the module
+
+     [ ] <show path="content/clank-server.py"/>: drop the executor construction
+         - `from backend.executor import ExecutorServiceImpl`, the
+           `executor = ExecutorServiceImpl(...)` line in main(), and the
+           `executor=executor` argument to `ClankController`
+
      [ ] <show path="content/backend/core/engine_deps/result.py"/>: delete
-         CallResult and the ExecutorService ABC
-         - CallResult was returned by execute alone, ExecutorService declared its
-           signature alone
+         `CallResult` and the `ExecutorService` ABC
+         - `CallResult` was returned by execute alone and declared by the port
+           alone. The `IngestionService.process_message` abstractmethod is A's
 
    closing notes:
-   - assistant_message_parser stays. Its other consumer is _evaluate_template,
-     which G3 removes. Do not delete it here
-   - this collapses the _meta_catalogue divergence between
-     executor_service._meta_catalogue and file_resolution._collect_sources by
-     deletion rather than reconciliation. Recorded as the outcome, not claimed
-     as a fix
+   - the live MCP route reaches file_resolution, document_resolution and
+     `GitCliReader`. Nothing else in it lives in the executor package
+   - this collapses the `_meta_catalogue` divergence by deletion rather than
+     reconciliation, alongside B
 
-G3. Retire the tag grammar's last consumer
+D. Retire the tag grammar's last consumer
 
-   The parser survives G2 for one reason: content_shaper._evaluate_template
-   eval()s three .output-template files against its classes. Tool calls execute
-   natively — proxy_gpu injects TOOL_SCHEMAS and executes through MCPClient — so
-   the grammar has no consumer, and prose in a repository file cannot fabricate
-   a structured tool_call.
+   The parser survives C for one reason: `PromptContentShaper._evaluate_template`
+   eval()s `.output-template` files against its classes. Tool calls execute
+   natively — proxy_gpu injects `TOOL_SCHEMAS` and dispatches through
+   `MCPClient` — so the grammar has no consumer, and prose in a repository file
+   cannot fabricate a structured call.
+
+   No `.output-template` file is edited or deleted by this item. They stay on
+   disk. What changes is the code that eval()s them and the two declarations
+   that point at the one file whose body is an executable expression.
 
    context: files that do not see edits
-     - <show path="content/backend/render_pipeline/content_shaper.py"/>
-     - <show path="content/a_lib/shared-assets/config-fragments/shared_cfg.yaml"/>
+     - <show path="content/a_lib/shared-assets/prompt-fragments/output-instructions/section_edit.output-template"/>
 
    changes:
-     [ ] <show path="content/backend/render_pipeline/content_shaper.py"/>:
-         remove the eval hook
-         - delete _evaluate_template, _TEMPLATE_NAMES, the importlib import and
-           the .output-template branch of process(); process() becomes split()
+     [ ] <show path="content/backend/render_pipeline/content_shaper.py"/>: remove
+         the eval hook
+         - delete `_evaluate_template`, `_TEMPLATE_NAMES`, the importlib import
+           and the `.output-template` branch of `process()`, which becomes split()
            plus the rstrip
-         - split() and section_offsets are untouched: the former is the render's
-           truncation path, the latter is reached by
-           document_resolution.region_offsets and the section_edit tool
+         - `split()` and `section_offsets` are untouched: the former is the
+           render's truncation path, the latter is reached by
+           `document_resolution.region_offsets` and the section_edit tool
+
+     [ ] <show path="content/a_lib/shared-assets/config-fragments/shared_cfg.yaml"/>:
+         drop the `section_edit.output-template` entry from both resolver lists
+         - required, not cleanup: `process()` calls `_evaluate_template` only for
+           names ending `.output-template`, and that file's body is a literal
+           `ParseResult([...])` expression. Once the hook is gone the file
+           renders as Python source in front of the model
+         - the two sites are `prompts.plan` and `prompts.review`, both in the
+           "project documentation" `MultiDocResolver`, both as bare entries in
+           the `files:` list. `pud_config.yaml`, `compose.yaml` and
+           `system_cfg.yaml` carry no reference to it
+         - effective without shadowing: `RepoContract.MAPPINGS` copies only
+           config.template and the four doc templates into a project, so
+           `shared_cfg.yaml` is read straight from the asset root via
+           `ClankerAssets.Configs`, and compose.yaml bind-mounts `./content/a_lib`
+           over `/app/content/a_lib`. The change reaches every project
+         - nothing worth keeping is lost. Its rules 1 and 2 — declared doc_name,
+           declared section_header, complete replacement not a diff — are stated
+           by `TOOL_SCHEMAS[SECTION_EDIT]` and now reach the model as a schema.
+           Rules 3 and 4 are about the envelopment tag, `num_calls` and the
+           closing-tag attributes: the grammar this item removes. They describe a
+           mechanism nothing implements
+
      [ ] <show path="content/backend/asset_ingestion/assistant_message_parser.py"/>:
          delete the module
-         - 568 lines, the largest single deletion
-     [ ] <show path="content/a_lib/shared-assets/config-fragments/shared_cfg.yaml"/>:
-         drop the section_edit.output-template reference, in the plan and review
-         resolvers
-         - it is a literal ParseResult expression, so once the hook is gone it
-           renders as Python source in front of the model
-         - its guidance is redundant: TOOL_SCHEMAS[SECTION_EDIT] states the same
-           constraints and now reaches the model as a schema
-     [ ] <show path="content/backend/tooling/document_resolution.py"/>: delete
-         the module docstring
-         - it claims ExecutorServiceImpl as a caller, removed in G2
+
+     [ ] <show path="content/backend/tooling/document_resolution.py"/>: delete the
+         module docstring
+         - it names `ExecutorServiceImpl` as a caller, removed in C
 
    closing notes:
-   - G3 must land after G2. The executor imports the parser at module level;
-     deleting the parser first breaks it, and deleting the hook first would
-     leave the executor broken anyway
-   - the other output-templates are left exactly as they are. git-read,
+   - D must land after C. The executor imports the parser at module level, so
+     deleting the parser first breaks it
+   - the other `.output-template` files are left exactly as they are, and so is
+     `repo_content_request.output-template` in `pud_config.yaml`. git-read,
      run_tests, code-generation and history-output-instructions are prose, and
      prose passed through the hook untouched, so they render identically before
      and after. code-generation and run_tests still describe the envelope in
-     sentences, which now names a mechanism nothing implements. Accepted rather
+     sentences, which then names a mechanism nothing implements. Accepted rather
      than fixed: a consistency argument, not a correctness one
-   - the template files themselves stay on disk. They belong to the asset
-     library, which these items do not edit
    - unverified: content/web-ui/frontend/assistant-message.js was not read. The
      native path already emits tool_calls and tool_results frames, so the UI
      presumably handles them, but nothing above detects a display change
-   - test debt is real and is not these items: executor_service_tests.py,
-     git_read_tests.py, git_tool_dispatch_tests.py, file_validation_tests.py and
-     the ingestion and tool-channel tests fail to import once G2 and G3 land.
-     Do not fix, do not delete, do not run the suite to confirm
 
-not yet specced:
-  - repo_name is never checked against what the agent owns; it is measured only
-    implicitly through the repo_name/path join, which does that work solely
-    while a fileset exists. With no fileset, permitted_paths returns the whole
-    walk, so an agent with no fileset may write anywhere under home
-  - _file_write's docstring credits MCPClient.call with having scoped the path,
-    but InProcessChannel.call_tool dispatches to the function directly, so a
-    caller holding the dispatch table gets no scoping at all. Either the gate
-    belongs inside _file_write or the docstring should name the route it describes
-  - the doc-based tools (section_edit, doc_edit) still resolve doc_name against
-    render-declared files; there is no adapter-based route from a doc_name to a
-    path, and region geometry is not derivable from a section name alone
-    (II.7 open)
-  - _collect_sources in file_resolution.py walks the domain when prompt is None;
-    G2 removes the disagreeing collector from executor_service, so the divergence
-    is gone by deletion rather than reconciliation
-  - whether ExecutorServiceImpl survives as an empty class is settled by G2: the
-    class, the ExecutorService port, its construction in main() and the executor
-    parameter all go with its methods
-  - LinuxDiskAdapter.get_file_paths appears uncalled — every reader I traced uses
-    get_dir_manifest for the same walk — but it is declared abstract on DiskPort
-    and file_resolution.py and agent_scope.py were not read. Left alone by
-    decision, not confirmed dead
+test debt is declared, not fixed, by all four items: executor_service_tests.py,
+git_read_tests.py, git_tool_dispatch_tests.py, file_validation_tests.py and the
+ingestion and tool-channel tests fail to import once C and D land, including
+`content/test/executor/git_read_tests.py`, which imports the module C moves.
+Do not fix, do not delete, do not run the suite to confirm.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 
