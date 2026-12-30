@@ -203,8 +203,14 @@ A. Cut the dead reply chain out of the proxy path
            as well: `process_message` is its only caller
 
      [ ] <show path="content/backend/core/engine_deps/result.py"/>: delete the
-         `process_message` abstractmethod from `IngestionService`
+         `process_message` abstractmethod from `IngestionService`, and the
+         `generate_harness_reply` abstractmethod from `PromptService`
          - the ABC must not keep declaring a method nothing implements
+         - `generate_harness_reply` is deleted from `PromptServiceImpl` above,
+           and its signature names `CallResult`, which C deletes: leaving the
+           declaration behind would both promise a method no class provides and
+           annotate against a type that no longer exists
+         - `PromptService.render_from_entities` stays: it is the live route
          - `CallResult` and the `ExecutorService` ABC are C's, not this item's
 
    closing notes:
@@ -212,6 +218,12 @@ A. Cut the dead reply chain out of the proxy path
      parameter on `ClankController.__init__`, `self.executor`, and the
      `ExecutorServiceImpl` construction in clank-server.py main() are intact and
      stay intact here
+   - returning `resp` rather than a `ManagedStream` drops one behaviour:
+     `ManagedStream.read` called `self.response.close()` on an empty chunk, and
+     `_relay_body` never closes. Under HTTP/1.0 with connection-close the socket
+     is reclaimed when the handler thread ends, so this is a wrapper leak rather
+     than a connection leak. Recorded because the change above is otherwise
+     described as pure deletion
 
 B. Delete the dead leaves
 
@@ -312,6 +324,9 @@ C. Delete the executor and move its live reader
          `CallResult` and the `ExecutorService` ABC
          - `CallResult` was returned by execute alone and declared by the port
            alone. The `IngestionService.process_message` abstractmethod is A's
+         - `from dataclasses import field` at the top of the module goes with it:
+           `CallResult.default_factory` is its only reader. `Field`, imported
+           from `backend.stdlib`, stays — `MissingEntityFields` uses it
 
    closing notes:
    - the live MCP route reaches file_resolution, document_resolution and
@@ -383,15 +398,17 @@ D. Retire the tag grammar's last consumer
      and after. code-generation and run_tests still describe the envelope in
      sentences, which then names a mechanism nothing implements. Accepted rather
      than fixed: a consistency argument, not a correctness one
-   - unverified: content/web-ui/frontend/assistant-message.js was not read. The
-     native path already emits tool_calls and tool_results frames, so the UI
-     presumably handles them, but nothing above detects a display change
+   - no display change is expected, and this is checked rather than assumed:
+     `content/web-ui/frontend/assistant-message.js` reads entries as
+     `{kind:'assistant', content, tool_calls}` and calls in the flat
+     `{id, name, arguments}` shape, which is what `_emit_final` and
+     `_assistant_entry_chunk` already emit on the native path. Nothing in this
+     item changes what the server sends. `api-client.js` was not read, so the
+     fold from deltas into that shape is inferred
 
-test debt is declared, not fixed, by all four items: executor_service_tests.py,
-git_read_tests.py, git_tool_dispatch_tests.py, file_validation_tests.py and the
-ingestion and tool-channel tests fail to import once C and D land, including
-`content/test/executor/git_read_tests.py`, which imports the module C moves.
-Do not fix, do not delete, do not run the suite to confirm.
+Test debt is out of scope for all four items. Tests that exercise the deleted
+paths stop importing or stop compiling once A, C or D land; that work is handled
+separately and is no reason to amend anything above.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 
