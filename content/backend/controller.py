@@ -690,24 +690,6 @@ class ClankController:
         except Exception as ex:
             return (500, "text/plain", str(ex))
 
-    @POST("/api/ingest")
-    def ingest(self, body: dict, path: str) -> tuple[int, str, dict]:
-        try:
-            repo_name, domain, prompt, tree, error_count = self.ingestion.process_message(body)
-            call_result, updated_error_count = self.executor.execute(repo_name, domain, prompt, tree, error_count)
-            harness_reply = self.prompt_service.generate_harness_reply(repo_name, call_result)
-
-        except Exception as ex:
-            return (500, "text/plain", f"Ingest failed: {ex}")
-
-        return (200, "application/json", {
-            "harness_reply": harness_reply,
-            "error_count": updated_error_count,
-            "repo_name": repo_name,
-            "domain": asdict(domain) if domain is not None else None,
-            "prompt": asdict(prompt) if prompt is not None else None,
-        })
-
     def _open_box(self, path: str, body: dict | None):
         req_headers: dict[str, str] = {}
         data = None
