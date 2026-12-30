@@ -14,11 +14,11 @@ agents:
       - git_can_merge
       - git_can_rebase
       # the five not yet enabled:
-      # - section_edit
-      # - doc_edit
-      # - create
+      #- section_edit
+      #- doc_edit
+      - create
       - update
-      # - delete
+      - delete
 
 agent_filesets:
   projects-home:
