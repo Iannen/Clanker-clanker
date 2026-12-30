@@ -9,12 +9,15 @@ from types import SimpleNamespace
 from unittest import mock
 
 from backend.adapters import LinuxDiskAdapter
+from backend.core import entities as e
 from backend.core.engine_deps import DiffReport, GitOpsError, PreflightReport, RepoStatus
-from backend.tooling import MCPClient, tool_registry
+from backend.tooling import MCPClient, request_context, tool_registry
 
 import mcp_hello
 
 from stubs import SIMPLE_TOOL, _FakeAdapter, _FakeReader, _StubChannel
+
+PROJECTS_TOKEN = f"{e.PathTokens.PROJECTS}"
 
 
 class _StubbedReader(unittest.TestCase):
@@ -570,7 +573,11 @@ class TestRunTests(_TreeBound):
 
     def test_the_timeout_is_reported_as_a_timeout_and_says_nothing_about_output(self):
         self.configure(
-            {"system": {"test_command": self.command("import time; time.sleep(30)")}}
+            {
+                "system": {
+                    "test_command": self.command("import time; time.sleep(30)")
+                }
+            }
         )
 
         with mock.patch.object(mcp_hello, "TEST_TIMEOUT_SECONDS", 1):
@@ -783,6 +790,235 @@ class TestShowTool(unittest.TestCase):
         result = mcp_hello.get_repos()
         self.assertIn("alpha", result)
         self.assertIn("beta", result)
+
+
+class _WriteAdapter:
+    """A token-keyed file store that also answers the scope walk.
+
+    ``get_dir_manifest`` is asked for the agent home and answers with
+    repo-first paths and no token, which is the shape the real adapter returns
+    for the projects root; the read and write methods take the tokenized path
+    the writes build. Both shapes are therefore present in one stub.
+    """
+
+    def __init__(self, files: dict[str, str]):
+        self.files = dict(files)
+
+    def get_project_directories(self) -> list[str]:
+        return ["alpha", "beta"]
+
+    def get_project_root(self, repo_name: str) -> str:
+        return f"/tmp/{repo_name}"
+
+    def get_dir_manifest(self, basepath_token, rel_roots=None) -> set[str]:
+        prefix = f"{PROJECTS_TOKEN}/"
+        return {
+            path[len(prefix):] if path.startswith(prefix) else path
+            for path in self.files
+        }
+
+    def get_file_contents(self, tokenized_path: str) -> str:
+        if tokenized_path in self.files:
+            return self.files[tokenized_path]
+        raise FileNotFoundError(tokenized_path)
+
+    def write_file(self, tokenized_path: str, content: str) -> None:
+        self.files[tokenized_path] = content
+
+    def delete_file(self, tokenized_path: str) -> None:
+        del self.files[tokenized_path]
+
+
+class TestWriteGrounding(unittest.TestCase):
+    """create, update and delete ground on the agent fileset rather than on the
+    render, so the agent that may read a path is the one that may write it.
+    """
+
+    def setUp(self):
+        self.main_path = f"{PROJECTS_TOKEN}/alpha/content/main.py"
+        self.new_path = f"{PROJECTS_TOKEN}/alpha/content/new.py"
+
+        self.adapter = _WriteAdapter(
+            {
+                self.main_path: "old\n",
+                f"{PROJECTS_TOKEN}/alpha/README.md": "# alpha\n",
+                f"{PROJECTS_TOKEN}/beta/lib.py": "beta\n",
+            }
+        )
+        self.addCleanup(mcp_hello.bind_disk_adapter, mcp_hello.get_disk_adapter())
+        mcp_hello.bind_disk_adapter(self.adapter)
+
+        self.agent = self._agent()
+        token = request_context.publish({"agent": self.agent})
+        self.addCleanup(request_context.reset, token)
+
+    def _fileset(self, includes, excludes=None):
+        return SimpleNamespace(
+            includes=[SimpleNamespace(value=value) for value in includes],
+            excludes=[SimpleNamespace(value=value) for value in (excludes or [])],
+        )
+
+    def _agent(self, fileset=None):
+        return SimpleNamespace(
+            name="writer",
+            home=PROJECTS_TOKEN,
+            fileset=(
+                self._fileset(["alpha/content"]) if fileset is None else fileset
+            ),
+            tools=None,
+        )
+
+    def _client(self, agent=None) -> MCPClient:
+        return MCPClient(
+            mcp_hello.InProcessChannel(mcp_hello.build_dispatch(self.adapter)),
+            agent=self.agent if agent is None else agent,
+            adapter=self.adapter,
+        )
+
+    def _unbound(self):
+        return mock.patch.object(request_context, "current", return_value=None)
+
+    def test_a_path_inside_the_fileset_writes(self):
+        result = mcp_hello.update("alpha", "content/main.py", "new\n")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self.adapter.files[self.main_path], "new\n")
+
+    def test_a_delete_inside_the_fileset_removes_the_file(self):
+        result = mcp_hello.delete("alpha", "content/main.py")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertNotIn(self.main_path, self.adapter.files)
+
+    def test_a_create_accepts_a_path_that_does_not_exist(self):
+        result = mcp_hello.create("alpha", "content/new.py", "x = 1\n")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("created", result["message"])
+        self.assertEqual(self.adapter.files[self.new_path], "x = 1\n")
+
+    def test_a_create_inside_the_fileset_reaches_the_tool_through_the_client(self):
+        client = self._client()
+
+        result = client.call(
+            tool_registry.CREATE,
+            {"repo_name": "alpha", "path": "content/new.py", "content": "x = 1\n"},
+        )
+
+        self.assertTrue(result.ok)
+        self.assertEqual(self.adapter.files[self.new_path], "x = 1\n")
+
+    def test_a_path_outside_the_fileset_is_refused_and_named(self):
+        client = self._client()
+
+        result = client.call(
+            tool_registry.UPDATE,
+            {"repo_name": "beta", "path": "lib.py", "content": "x"},
+        )
+
+        self.assertFalse(result.ok)
+        self.assertIn("beta/lib.py", result.error)
+
+    def test_a_create_outside_the_fileset_refuses_its_parent_by_name(self):
+        """The refusal names the parent rather than the target, because the
+        parent is the directory the fileset was measured against.
+        """
+        client = self._client()
+
+        result = client.call(
+            tool_registry.CREATE,
+            {"repo_name": "alpha", "path": "other/thing.py", "content": "x"},
+        )
+
+        self.assertFalse(result.ok)
+        self.assertIn("alpha/other", result.error)
+
+    def test_a_target_under_an_excluded_parent_is_refused(self):
+        client = self._client(self._agent(self._fileset(
+            ["alpha/content"], ["alpha/content/"]
+        )))
+
+        result = client.call(
+            tool_registry.CREATE,
+            {"repo_name": "alpha", "path": "content/new.py", "content": "x"},
+        )
+
+        self.assertFalse(result.ok)
+        self.assertIn("content/new.py", result.error)
+
+    def test_update_refuses_a_path_that_does_not_exist(self):
+        result = mcp_hello.update("alpha", "content/ghost.py", "x = 1\n")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("content/ghost.py", result["error"])
+        self.assertIn("no such file", result["error"])
+
+    def test_delete_refuses_a_path_that_does_not_exist(self):
+        result = mcp_hello.delete("alpha", "content/ghost.py")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("content/ghost.py", result["error"])
+        self.assertIn("no such file", result["error"])
+
+    def test_create_refuses_a_path_that_already_exists(self):
+        result = mcp_hello.create("alpha", "content/main.py", "x = 1\n")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("already exists", result["error"])
+        self.assertEqual(self.adapter.files[self.main_path], "old\n")
+
+    def test_no_agent_bound_refuses_every_write(self):
+        with self._unbound():
+            results = (
+                mcp_hello.create("alpha", "content/new.py", "x = 1\n"),
+                mcp_hello.update("alpha", "content/main.py", "x = 1\n"),
+                mcp_hello.delete("alpha", "content/main.py"),
+            )
+
+        for result in results:
+            self.assertEqual(result["status"], "error")
+            self.assertIn("agent", result["error"])
+            self.assertIn("fileset", result["error"])
+
+        self.assertEqual(self.adapter.files[self.main_path], "old\n")
+
+    def test_an_unbound_refusal_does_not_read_as_a_missing_configuration(self):
+        """The gate proceeds on an absent agent, so the tool has to say the
+        fileset is unmeasurable rather than reporting absent configuration.
+        """
+        with self._unbound():
+            error = mcp_hello.create("alpha", "content/new.py", "x = 1\n")["error"]
+
+        self.assertNotIn("not configured", error)
+        self.assertNotIn("missing configuration", error)
+        self.assertNotIn("no render context", error)
+
+    def test_an_escaping_path_is_refused_and_names_the_target(self):
+        result = mcp_hello.create("alpha", "../outside.py", "x = 1\n")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("../outside.py", result["error"])
+        self.assertIn("..", result["error"])
+
+    def test_an_absolute_path_is_refused_rather_than_joined(self):
+        result = mcp_hello.create("alpha", "/etc/passwd", "x = 1\n")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("project-relative", result["error"])
+
+    def test_an_empty_path_is_refused_by_name_on_every_write(self):
+        for call in (
+            lambda: mcp_hello.create("alpha", "  ", "x"),
+            lambda: mcp_hello.update("alpha", "", "x"),
+            lambda: mcp_hello.delete("alpha", ""),
+        ):
+            with self.subTest(call=call):
+                self.assertIn("path", call()["error"])
+
+    def test_an_empty_repo_name_is_refused_by_name(self):
+        result = mcp_hello.create("", "content/new.py", "x = 1\n")
+
+        self.assertIn("repo_name", result["error"])
 
 
 class TestChannelOnlyHandle(unittest.TestCase):

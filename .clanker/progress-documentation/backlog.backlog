@@ -93,113 +93,50 @@ II. Blueprints
    - add one test verifying injected schema and hello_world response
 ```
 
-7. Migrate tool serving to MCP; retire the legacy tag path
-  - why: two mechanisms serve the same job. Declarations live in
-    tool_registry.TOOL_SCHEMAS while output templates still teach a tag grammar,
-    and section_edit is reachable by both routes — document_resolution.py is
-    "one resolver, two callers". A capability invoked two ways has two sets of
-    validation and two sets of tests.
-  - where: tool_registry + mcp_hello as the destination;
-    prompt-fragments/output-instructions/* as the source being removed
-  - done when: no output template declares a grammar for an operation the channel
-    also performs; no capability dispatches by both routes in one render
-  - scope: dispatch and declaration. The call grammar is unchanged; item 2's
-    intent question is untouched.
+7. Every tool resolves against the agent, none against the render
+  - why: two grounding mechanisms coexist in mcp_hello.py. The render-side one (domain/prompt) is invisible to the agent — it cannot be scoped, refused by fileset, or grounded on a repository
+  - where: content/mcp_hello.py — _write_context and the five tools that call it
 
-  implemented:
-    - show, section_edit — reads one file; replaces one section of one document
-    - get_repos — lists the projects the render names, git identity where readable
-    - five git read tools — git_status, git_diff, git_branches, git_can_merge,
-      git_can_rebase. Declared in tool_registry, registered through mcp_hello's
-      TOOLS list, and dispatched on both routes
+  finished (no domain/prompt; resolve through the adapter):
+    - show, repo_manifest
+    - get_repos, run_tests
+    - git_status, git_diff, git_branches, git_can_merge, git_can_rebase
 
-  remaining:
-    - create, update, delete, doc_edit — no counterpart. All four are fully
-      implemented on the tag route in executor_service.handle_path_tcs and
-      execute(); the port is a write-side decision, not a missing capability.
-      create's contract is file absence, update/delete's is file presence
-    - run_tests — no counterpart. Self-contained: reads test_command from
-      system_cfg, subprocess.run with shell=True at the project root, 10s
-      timeout, no disk writes. Cleanest of the five
-    - legacy fragments still teaching a tag grammar: doc_edit, code-generation,
-      history-output-instructions, run_tests, repo_content_request
-        - repo_content_request teaches show, which IS ported — stale-fragment
-          removal, not a missing tool
-        - history-output-instructions declares no grammar at all: it is a
-          plaintext format spec for a migration summary. It was listed here
-          under "teaching a tag grammar" in error
-    - GitOpsWriteContract — fetch, create_branch, delete_branch, merge, rebase.
-      ABC-only; RepoBusyError handling for concurrent requests is unclaimed
+  movable (create, update, delete reach _write_context; domain/prompt are load-bearing only for update/delete's catalogue check in file_resolution.resolve_file_write, and ignored by create):
+    - replacement grounding exists: agent_scope.permitted_paths, repo-shaped and disk-read. Exact membership for update/delete (target must exist), ancestry for create (a path it targets cannot be a member)
+    - resolve_file_write is shared with executor_service.handle_path_tcs on the tag route, which holds no agent. Either it takes the same grounding or it keeps the catalogue while mcp_hello takes the fileset
+    - the mcp_hello side needs no threading: agent is already in the request_context dict _write_context reads. The tag route would need one threaded from the controller
 
-  found during verification, not fixed:
-    - the dual-route condition now covers six tools, not one. executor_service
-      ._dispatch_git_read serves the five git reads against the same GitCliReader
-      mcp_hello uses, so item 7's own done-when is met by less than it assumed.
-      One axis has already drifted: patch is 'true'/'false'/'' on the tag route
-      and a JSON boolean on the MCP route. Both refuse the same values, so
-      nothing is broken — it is one rule behind two guards
-    - mcp_hello's tools take repo_name as an argument; the tag route takes the
-      repository from the render. Asymmetry rather than defect, but it is why a
-      ported tool's signature is not the tag node's shape
+  doc-based (section_edit, doc_edit — need a solution, not a port):
+    - doc_name addressing scans render-declared MultiDocResolver files; no adapter-based route from a doc_name to a path
+    - geometry is the harder half: TruncationSpec carries section, from_line, up_to, tail_lines, all consumed by PromptContentShaper.section_offsets, so a region is not derivable from a section name alone
+    - direction: resolve by filename against the project's .clanker/progress-documentation/, falling back to the clanker asset library by name so a project overshadows it. PudAssets.Documentation basenames already are the doc_names in use. Settles addressing, leaves geometry open
 
-8. Debloating: every file holds to one standard — one subject, commentary that
-   does not restate its subject, content that carries no weight it does not need,
-   and YAGNI and DRY where an opportunity presents
-  - why: the purpose is a smaller codebase footprint, and no rule fixes any of the
-    three, so duplication, restating prose and multi-subject files recur with
-    nothing to name them against
+  open: only `path` is measured against the permitted set, so the nine finished tools read any repository the adapter knows — whether repo_name should be measured too, here or separately
+
+8. Debloating: every file holds to one standard — one subject, commentary that does not restate its subject, content that carries no weight it does not need, and YAGNI and DRY where an opportunity presents
+  - why: the purpose is a smaller codebase footprint, and no rule fixes any of the three, so duplication, restating prose and multi-subject files recur with nothing to name them against
 III. Slated for implementation
-A. Path scoping understands directories, and the manifest navigates [(II.2)]
+A. Path scoping understands directories, and the manifest navigates [(II.2)] — done
 
-Two independent defects in one capability. The scope gate tests a directory argument for exact membership in a file-only set, so every scoped repo_manifest call is refused before its handler runs, under any fileset. And the manifest scoped output is a recursive flat list capped at 60, which against a 7028-file tree returns 0.85% of it in sort order and reads as complete.
+[x] agent_scope.py: a directory is permitted when a permitted file lies beneath it, compared as joined-plus-trailing-slash rather than a bare prefix; the repo_name guard commented as load-bearing; the refusal names the target and no permitted file beneath it
+[x] mcp_hello.py: one code path for both manifest shapes — one level of children, recursive counts on directory entries, existence and size for a file argument, both lists capped, exclusions dropped
+[x] tool_registry.py: the repo_manifest description describes one-level navigation; parameters unchanged
+[x] agent_scope_tests.py: directory permitted and refused, separator case, exact member unchanged, no-repo_name ungated
+[x] tool_channel_tests.py: one-level listing, counts, both caps, file existence and size, missing path refused by name
 
-Neither is reachable by the other fix: the gate change yields a listing shape that still loses 99% of the tree, and the output change is never reached.
+B. The write tools ground on the agent fileset, not the render [(II.7)] — done
 
-Decisions made here rather than left open:
-- repo_name stays required. A paramless call carries no path, so the gate carries_path=False return means no scope check runs; requiring repo_name is what keeps the paramless form from existing at all. It also keeps containment_refusal wording accurate.
-- the gate does not stat. It tests file membership and directory ancestry, permitting if either holds.
-- this replaces repo_manifest rather than adding a second navigation tool, which is the dual-route ambiguity item II.7 exists to remove.
+[x] mcp_hello.py: _file_write drops _write_context and resolve_file_write; keeps containment_refusal, tokenize_path, presence via the adapter, and the create-absence / update-delete-presence contract; refuses with _NO_AGENT when no agent is bound, since scope_refusal proceeds on agent None
+[x] tool_channel_tests.py: TestWriteGrounding — inside and outside the fileset, create accepting an absent path, update/delete refusing a missing one, unbound refusing all three, escaping and absolute paths, empty repo_name and path by name
+[x] executor_service_tests.py: TestTagRouteGrounding — create never consults the catalogue, update/delete still refuse outside it, NOT_IN_CATALOGUE still maps to PathNotInMetaError, NO_CONTEXT still fires with no render
 
-context: read for convention, not edited
-- mcp_client.py: MCPClient.call orders availability, registry declaration, tool_registry.permits, then agent_scope.scope_refusal, then channel dispatch. The gate fires before any handler runs, and its return becomes the "MCP tool call failed" shape the model sees.
-- file_resolution.py containment_refusal: refuses a leading slash and any dot-dot component. Not edited here, because repo_name stays required and the path stays repo-relative.
+C. The scope gate refuses a create target [(II.7)] — done
 
-changes:
-[ ] content/backend/tooling/agent_scope.py: the gate understands directories
-- the permitted set is files only by construction: _walk calls get_dir_manifest(home, None) and disk_adapter appends only under is_file(). A directory is not a member under any fileset, and fileset=None refuses identically because the unfiltered walk is still files only.
-- replace the single membership test with: permit when the exact string is a member, or when some permitted path lies beneath it.
-- the ancestor test must prefix-match joined plus a trailing slash, never bare startswith. _resolve_fileset_paths applies includes with no separator check and test_prefix_matching_has_no_separator_check pins that in, so a bare prefix would read alpha-evil as inside alpha.
-- leave the repo_name guard alone. It returns None when repo_name is absent, which is safe only while every path-taking tool also requires repo_name; a home-rooted tool would be ungated entirely. Comment the guard so the next such tool does not inherit the hole silently.
-- the refusal stops implying a configuration problem. The current text reads as a misconfigured fileset and invites retrying other directories, which is what produced the retry loop. Name the target and that no permitted file lies beneath it.
+[x] agent_scope.py: a create target is measured by its parent via _parent_of, since a file that does not exist is neither a member nor a holder of files beneath it; _excluded_target reads fileset.excludes directly because the walk has already discarded excluded paths, so an excluded target and a nonexistent one are indistinguishable in the set; the refusal names the parent
+[x] agent_scope_tests.py: TestCreateTargetIsMeasuredByItsParent — permitted under a directory holding files, refused naming the parent, scaffolding a new directory refused, excluded target and excluded directory refused, an exclude beside a create not refused, update and delete not widened
 
-[ ] content/mcp_hello.py: the manifest answers what is at this path
-- path naming a directory: its children, one level, replacing the recursive walk.
-- path omitted: children of the repo root. One code path replaces the current two shapes.
-- directory entries carry a recursive count, so the model can tell a 4-file directory worth one call from a 2000-file one worth show on named paths. This keeps _walk_manifest for counting.
-- path naming a file: it exists, plus size in bytes from a stat. No line count, which the declaration already rules out as a read per file. This replaces the refusal that sends the model away.
-- path naming nothing: refused by name.
-- cap both lists. Today directories at top level are uncapped while files cap at MAX_LISTED_FILES.
-- drop MANIFEST_EXCLUDED_DIRS and MANIFEST_EXCLUDED_SUFFIXES from this tool. They make a genuinely empty directory and a fully filtered one render identically, forcing output to assert a cause it cannot know. show applies no exclusion, so dropping them makes the two tools agree and removes _MANIFEST_SHOW_ASYMMETRY from every output.
-
-[ ] content/backend/tooling/tool_registry.py: the repo_manifest declaration stops promising the old output
-- the description states the top level names directories rather than files because a flat listing of a deep tree gives nothing to navigate by, then describes the scoped branch as recursive. Both clauses become false.
-- parameters unchanged: repo_name required, path optional. No new key, because the gate tests both ways rather than reading a declared kind.
-
-[ ] content/test/tooling/agent_scope_tests.py: the gate directory cases
-- a directory with permitted files beneath it is permitted
-- a directory with none is refused, and the refusal does not read as a fileset misconfiguration
-- the separator case: include alpha permits alpha-prefixed paths and refuses alpha-evil
-- an exact file member still passes, unchanged
-- a call with no repo_name is still ungated by the guard, asserted so the comment above it is load-bearing
-- existing file-membership cases unchanged
-
-[ ] content/test/tooling/tool_channel_tests.py: the output contract, if repo_manifest is asserted there
-- one-level listing for a directory, counts present, both lists capped
-- a file argument reports existence and size rather than refusing
-- a missing path is refused by name
-- read this file first; it has not been read and may not assert on repo_manifest at all
-
-open: none for this item. Naming stays repo_manifest; renaming is separate, since II.7 tracks the tool by name and would need its implemented block updated.
+not yet specced: repo_name is unmeasured, so a tool can name a project the agent does not own (II.7 open). An agent with no fileset may now write anywhere under home. GitOpsWriteContract — fetch, create_branch, delete_branch, merge, rebase, ABC-only with RepoBusyError unclaimed — has no home. Tests for B and C were verified by reading, not run.
 IIII. Implemented
 A–H, all landed. Suite at the move: 358 tests, OK, skipped=3.
 

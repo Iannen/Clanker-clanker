@@ -291,5 +291,114 @@ class TestScopeRefusalUnderstandsDirectories(unittest.TestCase):
         self.assertIsNotNone(self._refuse(agent, adapter, repo="alpha", path="content"))
 
 
+class TestCreateTargetIsMeasuredByItsParent(unittest.TestCase):
+    """A create names a file that cannot be a member of the permitted set — it
+    does not exist, and the set is files only by construction — and can never
+    hold files beneath it. Both arms therefore refused every create under an
+    include-prefix fileset, which is the normal case.
+    """
+
+    def setUp(self):
+        self.adapter = _ScopedAdapter()
+
+    def _fileset(self, includes, excludes=None):
+        return SimpleNamespace(
+            includes=[SimpleNamespace(value=value) for value in includes],
+            excludes=[SimpleNamespace(value=value) for value in (excludes or [])],
+        )
+
+    def _agent(self, fileset=None, home="<PROJECTS>"):
+        return SimpleNamespace(name="agent", home=home, fileset=fileset, tools=None)
+
+    def _create(self, agent, path, adapter=None):
+        return agent_scope.scope_refusal(
+            agent, adapter if adapter is not None else self.adapter,
+            tool_registry.CREATE,
+            {"repo_name": "alpha", "path": path, "content": "x = 1\n"},
+        )
+
+    def test_a_create_under_a_directory_holding_permitted_files_is_permitted(self):
+        agent = self._agent(fileset=self._fileset(["alpha/content/backend"]))
+
+        self.assertIsNone(self._create(agent, "content/backend/new.py"))
+
+    def test_a_create_whose_parent_holds_no_permitted_file_names_the_parent(self):
+        agent = self._agent(fileset=self._fileset(["alpha/content/backend"]))
+        refusal = self._create(agent, "content/frontend/new.py")
+
+        self.assertIsNotNone(refusal)
+        self.assertIn("alpha/content/frontend", refusal)
+        self.assertIn("parent", refusal)
+
+    def test_a_create_one_directory_below_the_permitted_tree_is_refused(self):
+        """The parent arm permits a create only where a permitted file already
+        lies beneath the parent. Nothing on disk beneath ``newdir`` means the
+        target is refused rather than scaffolded.
+        """
+        agent = self._agent(fileset=self._fileset(["alpha/content/backend"]))
+        refusal = self._create(agent, "content/backend/newdir/x.py")
+
+        self.assertIsNotNone(refusal)
+        self.assertIn("alpha/content/backend/newdir", refusal)
+
+    def test_a_create_whose_target_is_excluded_is_refused(self):
+        """The excluded path is gone from the permitted set before the gate
+        looks at it, so the declaration is read directly to tell an excluded
+        target from one that merely does not exist.
+        """
+        agent = self._agent(
+            fileset=self._fileset(["alpha"], ["alpha/content/backend/secret.py"])
+        )
+        refusal = self._create(agent, "content/backend/secret.py")
+
+        self.assertIsNotNone(refusal)
+        self.assertIn("alpha/content/backend/secret.py", refusal)
+        self.assertIn("excludes", refusal)
+
+    def test_an_exclude_under_a_directory_refuses_a_create_beneath_it(self):
+        agent = self._agent(
+            fileset=self._fileset(["alpha"], ["alpha/content/backend/"])
+        )
+
+        self.assertIsNotNone(self._create(agent, "content/backend/new.py"))
+
+    def test_an_exclude_does_not_refuse_a_create_beside_it(self):
+        agent = self._agent(
+            fileset=self._fileset(["alpha"], ["alpha/content/backend/"])
+        )
+
+        self.assertIsNone(self._create(agent, "README.md"))
+
+    def test_the_parent_rule_does_not_widen_update(self):
+        agent = self._agent(fileset=self._fileset(["alpha/content/backend"]))
+        refusal = agent_scope.scope_refusal(
+            agent, self.adapter, tool_registry.UPDATE,
+            {"repo_name": "alpha", "path": "content/backend/new.py", "content": "x"},
+        )
+
+        self.assertIsNotNone(refusal)
+        self.assertIn("alpha/content/backend/new.py", refusal)
+
+    def test_the_parent_rule_does_not_widen_delete(self):
+        agent = self._agent(fileset=self._fileset(["alpha/content/backend"]))
+        refusal = agent_scope.scope_refusal(
+            agent, self.adapter, tool_registry.DELETE,
+            {"repo_name": "alpha", "path": "content/backend/new.py"},
+        )
+
+        self.assertIsNotNone(refusal)
+        self.assertIn("alpha/content/backend/new.py", refusal)
+
+    def test_a_trailing_separator_on_the_create_target_does_not_change_the_answer(self):
+        agent = self._agent(fileset=self._fileset(["alpha/content/backend"]))
+
+        self.assertIsNone(self._create(agent, "content/backend/new.py/"))
+
+    def test_a_create_with_no_fileset_is_still_measured_by_its_parent(self):
+        agent = self._agent(fileset=None)
+
+        self.assertIsNone(self._create(agent, "content/backend/new.py"))
+
+
 if __name__ == "__main__":
     unittest.main()

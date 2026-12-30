@@ -1,21 +1,3 @@
-"""The set of paths one agent is permitted to name.
-
-`home` is the single root of an agent: the fileset hangs off it and never names
-a root of its own, so a walk of `home` is the whole universe a path-taking call
-can be measured against.
-
-A fileset narrows that universe by prefix matching its includes into a set and
-discarding every exclude from it. An absent fileset is not an empty one: None
-means the unfiltered walk, while `includes: []` is the declared "permits
-nothing" case and yields an empty set.
-
-The walk runs per call rather than being cached at boot. The answer depends on
-disk state, and a boot snapshot is stale for anything created since.
-
-The adapter is supplied by the caller. This module holds none, so the same rules
-can be exercised against a stub tree.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -81,6 +63,48 @@ def _permits(joined: str, allowed: list[str]) -> bool:
         return True
     beneath = joined.rstrip("/") + "/"
     return any(path.startswith(beneath) for path in allowed)
+
+
+def _parent_of(joined: str) -> str | None:
+    """The directory a joined path names, or None when it names no directory.
+
+    The trailing separators are trimmed first, so a target supplied with a
+    trailing slash measures the same directory as the same target without one.
+    """
+    trimmed = joined.rstrip("/")
+    head, separator, _tail = trimmed.rpartition("/")
+    if not separator:
+        return None
+    return head
+
+
+def _excluded_target(agent: Any, joined: str) -> bool:
+    """Whether an exclude names this exact path or a directory above it.
+
+    The walk has already discarded every excluded path from the set it
+    returns, so an exclude cannot be recovered from `permitted_paths` afterwards:
+    a target named by an exclude and a target that simply does not exist both
+    arrive as an absent member, and only the declaration still tells them apart.
+    That is why this reads `fileset.excludes` directly.
+
+    The comparison is separator-aware, matching `_permits` rather than the bare
+    prefix the walk uses: an exclude names either the path itself or a directory
+    the path sits in, and a bare prefix would read `alpha/content-bak` as inside
+    `alpha/content`.
+    """
+    fileset = getattr(agent, "fileset", None)
+    if fileset is None:
+        return False
+    for exc in getattr(fileset, "excludes", None) or []:
+        value = getattr(exc, "value", None)
+        if value is None:
+            continue
+        value = str(value).rstrip("/")
+        if not value:
+            continue
+        if joined == value or joined.startswith(value + "/"):
+            return True
+    return False
 
 
 def _declared_path(name: str, arguments: dict) -> tuple[Any, bool]:
@@ -152,6 +176,30 @@ def scope_refusal(
         )
 
     if _permits(joined, allowed):
+        return None
+
+    # A create target is a file that does not exist yet, and the permitted set
+    # is files only by construction, so the target can be neither a member nor
+    # the holder of files beneath it: neither arm above can ever admit one. The
+    # parent is measured instead, on the tool name already resolved above.
+    if name == tool_registry.CREATE:
+        parent = _parent_of(joined)
+        if parent is None:
+            return None
+        if not _permits(parent, allowed):
+            return (
+                f"create cannot write '{joined}': its parent directory "
+                f"'{parent}' holds no permitted file for this agent. Home "
+                f"'{home}' with this agent's fileset permits {len(allowed)} "
+                f"{'path' if len(allowed) == 1 else 'paths'}, and none of them "
+                f"lies beneath '{parent}'"
+            )
+        if _excluded_target(agent, joined):
+            return (
+                f"create cannot write '{joined}': this agent's fileset "
+                f"excludes it, although its parent directory '{parent}' does "
+                f"hold permitted files"
+            )
         return None
 
     return (

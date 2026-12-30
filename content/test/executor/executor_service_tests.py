@@ -425,6 +425,90 @@ class TestExecutorShowExpansion(unittest.TestCase):
         self.assertEqual(len(result.valids), 2)
 
 
+# ── the tag route's grounding, asserted so it cannot move quietly ──────
+
+
+class TestTagRouteGrounding(unittest.TestCase):
+    """The channel route moved to the agent fileset while ``handle_path_tcs``
+    kept the render catalogue. These assert the half that stayed, at the level
+    of the shared resolver, so a later edit to it cannot quietly move.
+    """
+
+    def test_create_never_consults_the_catalogue(self):
+        _, service = _service()
+        domain, prompt = _entities_with_meta_files(["src/other.py"])
+
+        refusal, tokenized = fr.resolve_file_write(
+            fr.CREATE, REPO_NAME, "src/brand_new.py", domain, prompt,
+            service._path_exists,
+        )
+
+        self.assertIsNone(refusal)
+        self.assertEqual(
+            tokenized, f"{e.PathTokens.PROJECTS}/{REPO_NAME}/src/brand_new.py"
+        )
+
+    def test_create_refuses_an_existing_file_rather_than_the_catalogue(self):
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "old"})
+        domain, prompt = _entities_with_meta_files(["src/other.py"])
+
+        refusal, tokenized = fr.resolve_file_write(
+            fr.CREATE, REPO_NAME, "src/foo.py", domain, prompt,
+            service._path_exists,
+        )
+
+        self.assertIsNotNone(refusal)
+        self.assertIsNone(tokenized)
+        self.assertEqual(refusal.code, fr.WRONG_TOOL)
+
+    def test_update_still_refuses_a_path_outside_the_catalogue(self):
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "old"})
+        domain, prompt = _entities_with_meta_files(["src/other.py"])
+
+        refusal, tokenized = fr.resolve_file_write(
+            fr.UPDATE, REPO_NAME, "src/foo.py", domain, prompt,
+            service._path_exists,
+        )
+
+        self.assertIsNotNone(refusal)
+        self.assertIsNone(tokenized)
+        self.assertEqual(refusal.code, fr.NOT_IN_CATALOGUE)
+
+    def test_delete_still_refuses_a_path_outside_the_catalogue(self):
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "old"})
+        domain, prompt = _entities_with_meta_files(["src/other.py"])
+
+        refusal, tokenized = fr.resolve_file_write(
+            fr.DELETE, REPO_NAME, "src/foo.py", domain, prompt,
+            service._path_exists,
+        )
+
+        self.assertIsNotNone(refusal)
+        self.assertEqual(refusal.code, fr.NOT_IN_CATALOGUE)
+
+    def test_the_tag_route_still_maps_a_catalogue_refusal_onto_path_not_in_meta(self):
+        _, service = _service({"<PROJECTS>/repo/src/foo.py": "old"})
+
+        raw = _envelope(Update(["y"], path="src/foo.py"))
+        tree = ParseResult.from_text(raw)
+        domain, prompt = _entities_with_meta_files(["src/other.py"])
+        result, err_count = service.execute("repo", domain, prompt, tree, 0)
+
+        self.assertEqual(err_count, 1)
+        self.assertIsInstance(result.errors[0], _parser.PathNotInMetaError)
+
+    def test_the_tag_route_still_refuses_with_no_render_context(self):
+        _, service = _service()
+
+        refusal, tokenized = fr.resolve_file_write(
+            fr.UPDATE, REPO_NAME, "src/foo.py", None, None,
+            service._path_exists,
+        )
+
+        self.assertIsNotNone(refusal)
+        self.assertEqual(refusal.code, fr.NO_CONTEXT)
+
+
 # ── document edit splicing tests ──────────────────────────────────────
 
 

@@ -54,6 +54,11 @@ _NO_CONTEXT = (
     "resolved to a document"
 )
 
+_NO_AGENT = (
+    "no agent is bound to this call, so there is no fileset to measure the "
+    "target against and it cannot be grounded"
+)
+
 
 def bind_disk_adapter(adapter: "DiskPort | None") -> None:
     global _DISK_ADAPTER
@@ -302,7 +307,7 @@ def _format_preflight(tool: str, report) -> str:
     )
     lines.append(
         f"can_apply: {report.can_apply} (recommendation, not a guarantee; "
-        "conflicting_files and the note below must also be read)"
+        f"conflicting_files and the note below must also be read)"
     )
 
     if report.conflicting_files:
@@ -448,13 +453,6 @@ def show(repo_name: str, path: str) -> dict[str, Any]:
     return {"status": "ok", "repo_name": repo_name, "path": path, "content": content}
 
 
-def _write_context() -> tuple[Any, Any]:
-    context = request_context.current()
-    if context is None:
-        return None, None
-    return context.get("domain"), context.get("prompt")
-
-
 def _path_present(adapter: "DiskPort", tokenized_path: str) -> bool:
     try:
         adapter.get_file_contents(tokenized_path)
@@ -463,15 +461,42 @@ def _path_present(adapter: "DiskPort", tokenized_path: str) -> bool:
     return True
 
 
+def _bound_agent() -> Any:
+    """The agent this call is serving, or None when nothing is bound.
+
+    Not the same lookup as ``_log_agent``'s: that one tolerates no context and
+    logs what it has, while a write needs an agent to exist at all, because the
+    fileset is the only thing a write target can be measured against.
+    """
+    context = request_context.current()
+    if context is None:
+        return None
+    return context.get("agent")
+
+
 def _file_write(
     tool_name: str,
     repo_name: str,
     path: str,
     content: str | None = None,
 ) -> dict[str, Any]:
+    """Ground one write on the agent fileset rather than on the render.
+
+    The scope gate in ``MCPClient.call`` has already measured this path against
+    the agent's fileset, so what is left here is the grounding that gate does
+    not carry: that an agent is bound at all, that the arguments are usable,
+    and that the target is present or absent as this tool requires.
+
+    The refusal wording of the render catalogue is not reproduced. A write
+    refused for scope says so from the gate, upstream of this function, and
+    repeating it here would state the same refusal twice.
+    """
     adapter = _DISK_ADAPTER
     if adapter is None:
         return _failure(_no_adapter_message(), _path_string(path))
+
+    if _bound_agent() is None:
+        return _failure(_NO_AGENT, _path_string(path))
 
     if content is not None and not isinstance(content, str):
         return _failure(
@@ -480,19 +505,43 @@ def _file_write(
             _path_string(path),
         )
 
-    domain, prompt = _write_context()
-    refusal, tokenized = file_resolution.resolve_file_write(
-        tool_name,
-        repo_name,
-        path,
-        domain,
-        prompt,
-        lambda candidate: _path_present(adapter, candidate),
-    )
-    if refusal is not None:
-        return _failure(str(refusal), _path_string(path))
+    if not isinstance(repo_name, str) or not repo_name.strip():
+        return _failure(
+            "repo_name is required and must be a non-empty string naming one "
+            "of the projects the render named",
+            _path_string(path),
+        )
 
-    supplied = _path_string(path).strip()
+    repo = repo_name.strip()
+
+    if not isinstance(path, str) or not path.strip():
+        return _failure(
+            "path is required and must be a non-empty project-relative string",
+            _path_string(path),
+        )
+
+    supplied = path.strip()
+
+    refusal = _containment_refusal(supplied)
+    if refusal is not None:
+        return _failure(f"{tool_name} '{supplied}': {refusal}", supplied)
+
+    tokenized = file_resolution.tokenize_path(repo, supplied)
+    present = _path_present(adapter, tokenized)
+
+    if tool_name == file_resolution.CREATE:
+        if present:
+            return _failure(
+                f"{tool_name} '{supplied}': the file already exists; "
+                "use update to replace it",
+                supplied,
+            )
+    elif not present:
+        return _failure(
+            f"{tool_name} '{supplied}': no such file exists, so there "
+            "is nothing to act on; use create to make it",
+            supplied,
+        )
 
     try:
         if tool_name == file_resolution.DELETE:
@@ -513,7 +562,7 @@ def _file_write(
 
     return {
         "status": "ok",
-        "repo_name": _path_string(repo_name).strip(),
+        "repo_name": repo,
         "path": supplied,
         "message": message,
     }
@@ -827,9 +876,7 @@ def get_repos() -> str:
         try:
             root = Path(adapter.get_project_root(name))
         except Exception as ex:
-            entries.append(
-                f"  {name}: could not be resolved ({type(ex).__name__}: {ex})"
-            )
+            entries.append(f"  {name}: could not be resolved ({type(ex).__name__}: {ex})")
             continue
 
         try:
@@ -1122,7 +1169,7 @@ def main(argv: list[str] | None = None) -> int:
         help="serve streamable-http instead of the stdio default",
     )
     parser.add_argument("--host", default=DEFAULT_HOST)
-    parser.add_argument("--port", type=DEFAULT_PORT)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args(argv)
 
     server = build_server()
