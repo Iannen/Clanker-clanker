@@ -52,7 +52,7 @@ _FRONTEND_DIR = _CODE_ROOT / "web-ui" / "frontend"
 CONTAINER_BUILD = os.environ.get("CLANKER_CONTAINER_BUILD") == "1"
 GPU_BOX_URL = os.environ.get(
     "CLANKER_GPU_BOX_URL",
-    "https://gpu-box.tailca68f1.ts.net:8787",
+    "https://gpuboxd5.tailca68f1.ts.net:8787", 
 )
 BIND_HOST = os.environ.get("CLANKER_BIND_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLANKER_PORT", "8787"))
