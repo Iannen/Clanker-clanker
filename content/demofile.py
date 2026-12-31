@@ -1,6 +1,8 @@
 JOKES = [
     "Why do programmers prefer the dark mode? Because light attracts bugs.",
-    "Why don't programmers like dinosaurs? Because they can't C++ — they only go extinct in Java.",
+    "Why don't programmers like dinosaurs? Because they can't C++ \u2014 they only go extinct in Java.",
+    "Why did the programmer quit his job? Because he didn't get arrays.",
+    "How many programmers does it take to change a light bulb? None \u2014 that's a hardware problem.",
 ]
 
 QUIT_WORDS = {"q", "quit", "exit"}
