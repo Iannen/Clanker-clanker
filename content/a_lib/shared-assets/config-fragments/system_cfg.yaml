@@ -3,6 +3,8 @@ agents:
     name: ProjectsManager
     home: "<PROJECTS>"
     fileset: "¤ projects-home"
+    system: |
+      You are a ProjectsManager.
     tools:
       - show
       - get_repos

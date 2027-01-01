@@ -63,8 +63,6 @@ class BootResultType(StrEnum):
 @dataclass
 class BootResult:
     type: BootResultType
-    shared_domains: list[e.SharedDomain]
-    pud_domains: list[e.PudDomain]
     report: "Report"
     agents: list[e.Agent] = field(default_factory=list)
 

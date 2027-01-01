@@ -105,8 +105,8 @@ class MessagesBox extends EzUI {
 
     getSelectedMsg() { return this.#selectedMsg; }
 
-    setConversation({ repo_name, domain, prompt, agent, basemsg }) {
-        this.#conversation = { repo_name, domain, prompt, agent: agent ?? null, basemsg: basemsg ?? null };
+    setConversation({ repo_name, agent }) {
+        this.#conversation = { repo_name, agent: agent ?? null };
     }
 
     getConversation() { return this.#conversation; }
@@ -135,7 +135,7 @@ class MessagesBox extends EzUI {
             target = this.#messages[pos - 1];
         } else if (action === 'next') {
             const pos = this.#messages.indexOf(this.#selectedMsg);
-            if (pos >= this.#messages.length - 1) return false;
+            if (pos < 0 || pos >= this.#messages.length - 1) return false;
             target = this.#messages[pos + 1];
         } else {
             return false;
@@ -195,6 +195,7 @@ class MessagesBox extends EzUI {
 
                         const assistant = { role: 'assistant', content: entry.content || null };
                         const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+
                         if (calls.length > 0) {
                             assistant.tool_calls = calls.map(call => ({
                                 id: call.id ?? '',
@@ -205,6 +206,7 @@ class MessagesBox extends EzUI {
                                 }
                             }));
                         }
+
                         history.push(assistant);
                     }
                     continue;

@@ -11,9 +11,6 @@ const MODE_PATHS = {
  * The well-defined shape of a completions request: who the conversation is
  * with, and what has been said. Transport flags are fixed here because every
  * request streams; `toBody` is the only place the wire shape is assembled.
- *
- * The domain/prompt selection context is deliberately not a member — it is
- * transport-level context passed alongside, not part of the conversation.
  */
 export class Conversation {
     constructor({ subject, history }) {
@@ -69,15 +66,6 @@ export class ApiClient {
         }, 'clankerize');
     }
 
-    async renderPrompt(repo_name, domain, prompt) {
-        return this.#post('/api/render-prompt', {
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ repo_name, domain, prompt })
-        }, 'render');
-    }
-
     async switchMode(mode) {
         const path = MODE_PATHS[mode];
         if (!path) {
@@ -88,15 +76,10 @@ export class ApiClient {
 
     /**
      * Streams one turn. `conversation` is the typed request; `handlers` are
-     * the client-side consumption callbacks; `selection` carries the
-     * domain/prompt selection context, which the server reads back into the
-     * request context for document resolution and is not part of the
-     * conversation itself.
+     * the client-side consumption callbacks.
      */
-    async streamChatCompletion(conversation, { onContent, onReasoning, onPrefill, onPerformanceTimings, onTurnEntries } = {}, { domain = null, prompt = null } = {}) {
+    async streamChatCompletion(conversation, { onContent, onReasoning, onPrefill, onPerformanceTimings, onTurnEntries } = {}) {
         const body = conversation.toBody();
-        if (domain != null) body.domain = domain;
-        if (prompt != null) body.prompt = prompt;
 
         const response = await fetch('/v1/chat/completions', {
             method: 'POST',

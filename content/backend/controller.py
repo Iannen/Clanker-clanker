@@ -58,7 +58,7 @@ def _classify_box_failure(reason: str) -> str:
     return (
         f"GPU Box unreachable: no response was received before the connection "
         f"failed ({reason}). This is an outage on the box side, not a "
-        "misconfiguration."
+        f"misconfiguration."
     )
 
 
@@ -69,6 +69,29 @@ def _strip_context(body: dict | None) -> tuple[dict | None, bool]:
         return body, False
     stripped = {key: value for key, value in body.items() if key not in CONTEXT_KEYS}
     return stripped, True
+
+
+def inject_system_message(body: dict | None, agent) -> dict | None:
+    """Prepend the agent's system instruction to the outbound messages.
+
+    Copies rather than mutates, like inject_tool_definitions. A client that
+    already sent a system message keeps it: the agent's instruction is a
+    default, not an override. No agent, no instruction, or no messages list
+    means the body goes out as it was.
+    """
+    if body is None:
+        return body
+    system_text = getattr(agent, "system", None)
+    if not system_text:
+        return body
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return body
+    if any(isinstance(m, dict) and m.get("role") == "system" for m in messages):
+        return body
+    injected = dict(body)
+    injected["messages"] = [{"role": "system", "content": system_text}] + messages
+    return injected
 
 
 def inject_tool_definitions(
@@ -107,13 +130,11 @@ def _response_status(resp) -> int:
 def _response_content_type(resp) -> str:
     headers = getattr(resp, "headers", None)
     getter = getattr(headers, "get", None) if headers is not None else None
-    if getter is None:
-        return "text/event-stream"
-    content = getter("Content-Type", "text/event-stream")
+    content = getter("Content-Type", "text/event-stream") if getter else None
     return content or "text/event-stream"
 
 
-def _as_bytes(body) -> bytes:
+def _as_bytes(body: dict | None) -> bytes:
     if isinstance(body, bytes):
         return body
     if isinstance(body, str):
@@ -148,9 +169,8 @@ def _merge_tool_call(target: dict[int, dict], fragment: dict) -> None:
     if isinstance(function, dict):
         if function.get("name"):
             entry["name"] += function["name"]
-        arguments = function.get("arguments")
-        if arguments:
-            entry["arguments"] += arguments
+        if function.get("arguments"):
+            entry["arguments"] += function["arguments"]
 
 
 def _parse_arguments(call: dict) -> dict:
@@ -255,7 +275,10 @@ def _content_of(data: bytes) -> str:
 
 def _reasoning_of(data: bytes) -> str:
     parts = [
-        _text_of(_delta_of(_frame(line)).get("reasoning_content"))
+        _text_of(
+            _delta_of(_frame(line)).get("reasoning_content")
+            or _delta_of(_frame(line)).get("reasoning")
+        )
         for line in data.splitlines()
     ]
     return "".join(parts)
@@ -543,9 +566,9 @@ class _LazyToolStream:
         pending, self._continuation = self._continuation, None
         return pending
 
-    def _close_response(self) -> None:
+    def _close_response(self):
         close = getattr(self._response, "close", None)
-        if close is not None:
+        if close:
             close()
 
 
@@ -716,11 +739,7 @@ class ClankController:
             reason = getattr(err.reason, "strerror", None) or str(err.reason)
             return None, (502, "text/plain", _classify_box_failure(reason))
         except TimeoutError as ex:
-            return None, (
-                502,
-                "text/plain",
-                _classify_box_failure(f"timed out waiting for the box: {ex}"),
-            )
+            return None, (502, "text/plain", _classify_box_failure(f"timed out waiting for the box: {ex}"))
 
     def _outbound(self, base_body: dict, messages: list) -> dict:
         outbound = dict(base_body)
@@ -781,7 +800,7 @@ class ClankController:
                 turn = _read_box_turn(resp)
             finally:
                 close = getattr(resp, "close", None)
-                if close is not None:
+                if close:
                     close()
 
         emitted.content_parts.extend(turn.content_parts[turn.flushed_parts:])
@@ -848,6 +867,7 @@ class ClankController:
     def proxy_gpu(self, body: dict | None, path: str) -> tuple[int, str, Any]:
         resolved_context = self._resolve_context(body)
         base_body, carried_context = _strip_context(body)
+        base_body = inject_system_message(base_body, (resolved_context or {}).get("agent"))
 
         if body is None or not self.tool_channel_active:
             resp, failure = self._open_box(path, base_body)

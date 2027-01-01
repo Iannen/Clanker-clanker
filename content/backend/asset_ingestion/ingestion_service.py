@@ -101,13 +101,13 @@ class IngestionServiceImpl(d.IngestionService):
         pud_result = pud_classifier.evaluate()
         pud_classifier.complain()
 
-        shared_doms, pud_doms, agents = assembler.assemble(pud_result)
+        agents = assembler.assemble(pud_result)
 
         if ec.has_crits():
-            return d.BootResult(type=d.BootResultType.TERMINATE, shared_domains=[], pud_domains=[], report=ec)
+            return d.BootResult(type=d.BootResultType.TERMINATE, report=ec)
         if pud_result is ClassificationResult.NONE_PRESENT:
-            return d.BootResult(type=d.BootResultType.CLANKERIZE, shared_domains=[], pud_domains=[], report=ec)
-        return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, report=ec, agents=agents)
+            return d.BootResult(type=d.BootResultType.CLANKERIZE, report=ec)
+        return d.BootResult(type=d.BootResultType.START, report=ec, agents=agents)
 
     def get_projects_boot_map(self) -> dict[str, Any]:
         res = {

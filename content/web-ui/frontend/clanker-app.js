@@ -77,22 +77,11 @@ class ClankerApp extends EzUI {
                 this.inputBox.disabled = false;
             }
         } },
-        { target: 'keyboardBar', event: 'prompt-selected', handler: (e) => {
-            this.messagesBox.clear();
-            this.messagesBox.setConversation(e.detail);
-            this.keyboardBar.collapsed = true;
-            this.messagesBox.hidden = false;
-            this.inputBox.hidden = false;
-            this.inputBox.focused = true
+        { target: 'keyboardBar', event: 'project-selected', handler: (e) => {
+            this.toast.show(`📁 Selected project: ${e.detail.repo_name}`);
         } },
         { target: 'keyboardBar', event: 'kb-bar-toggle', handler: () => {
             this.#toggleKeyboardBar();
-        } },
-        { target: 'keyboardBar', event: 'prompt-copied', handler: (e) => {
-            this.toast.show('📋 Prompt copied to clipboard');
-        } },
-        { target: 'keyboardBar', event: 'kb-bar-error', handler: (e) => {
-            this.toast.show(e.detail);
         } },
         { target: 'self', event: 'engage-scroll-lock', handler: () => {
             this.messagesBox.scrollLock = true;
@@ -150,7 +139,7 @@ class ClankerApp extends EzUI {
             await navigator.clipboard.writeText(msg.content);
             this.toast.show(`📋 Copied message #${msg.counter + 1} (raw markdown)!`);
         } catch (error) {
-            this.toast.show(`❌ Failed to copy to clipboard: ${error.message}`);
+            this.toast.show(`❌ Failed to copy message: ${error.message}`);
         }
     }
 
@@ -160,8 +149,7 @@ class ClankerApp extends EzUI {
         const assistantMsg = document.createElement('assistant-message');
 
         this.messagesBox.addMessages(userMsg, assistantMsg);
-        const base = this.messagesBox.getConversation()?.basemsg ?? null;
-        const fullHistory = [...(base ? [base] : []), ...this.messagesBox.getHistory()];
+        const fullHistory = this.messagesBox.getHistory();
         const totalChars = fullHistory.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
         assistantMsg.sentChars = totalChars;
 
@@ -182,10 +170,6 @@ class ClankerApp extends EzUI {
                     onPrefill: (pp) => assistantMsg.onPrefill(pp),
                     onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
                     onTurnEntries: (entries) => assistantMsg.onTurnEntries(entries),
-                },
-                {
-                    domain: conversation.domain ?? null,
-                    prompt: conversation.prompt ?? null,
                 }
             );
         } catch (error) {

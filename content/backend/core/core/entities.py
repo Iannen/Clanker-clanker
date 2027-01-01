@@ -6,6 +6,7 @@ class CorruptClanker(Exception): pass
 class classproperty:
     def __init__(self, func):
         self.func = func
+
     def __get__(self, obj, owner):
         return self.func(owner)
 
@@ -116,6 +117,7 @@ class Agent(Entity):
     home: str = ""
     fileset: AgentFileset | None = None
     tools: list[str] | None = None
+    system: str | None = None
 
 class RepoItem: pass
 

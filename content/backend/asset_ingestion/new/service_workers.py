@@ -39,7 +39,7 @@ class Assembler:
     pud_doc_assets: e.AssetPack  | None
     pud_content_assets: e.AssetPack  | None
 
-    def assemble(self, pud_res: ClassificationResult) -> tuple[list[e.SharedDomain], list[e.PudDomain], list[e.Agent]]:
+    def assemble(self, pud_res: ClassificationResult) -> list[e.Agent]:
         numap = Numap(self.collector, self.clank_cfg, self.pud_cfg)
         numap.extract_all()
 
@@ -60,7 +60,4 @@ class Assembler:
         fileset_validator.validate()
 
         OverflowHandler2(self.collector).do_it(numap)
-        shared_doms = numap.get_entities(e.SharedDomain)
-        pud_doms = numap.get_entities(e.PudDomain)
-        agents = numap.get_entities(e.Agent)
-        return shared_doms, pud_doms, agents
+        return numap.get_entities(e.Agent)
