@@ -85,7 +85,7 @@ class IngestionServiceImpl(d.IngestionService):
             if is_pud:
                 try: return e.AssetPack(projects_base, self.files.get_dir_manifest(projects_base, roots))
                 except d.NoSuchFile: return d.Missing(token, roots)
-                except d.FileAccessError as ex: return d.UnreadableRepo(token, self._describe(projects_base, roots), str(ex))
+                except d.FileAccessError as ex: return d.UnreadableRepo(token, self._describe(token, roots), str(ex))
             return self._get_asset_pack(token, roots)
 
         assembler = Assembler(
@@ -101,13 +101,13 @@ class IngestionServiceImpl(d.IngestionService):
         pud_result = pud_classifier.evaluate()
         pud_classifier.complain()
 
-        shared_doms, pud_doms = assembler.assemble(pud_result)
+        shared_doms, pud_doms, agents = assembler.assemble(pud_result)
 
         if ec.has_crits():
             return d.BootResult(type=d.BootResultType.TERMINATE, shared_domains=[], pud_domains=[], report=ec)
         if pud_result is ClassificationResult.NONE_PRESENT:
             return d.BootResult(type=d.BootResultType.CLANKERIZE, shared_domains=[], pud_domains=[], report=ec)
-        return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, report=ec)
+        return d.BootResult(type=d.BootResultType.START, shared_domains=shared_doms, pud_domains=pud_doms, report=ec, agents=agents)
 
     def get_projects_boot_map(self) -> dict[str, Any]:
         res = {
@@ -188,7 +188,6 @@ class IngestionServiceImpl(d.IngestionService):
     def deserialize_agent(self, data: dict) -> e.Agent | None:
         if not isinstance(data, dict):
             return None
-
         raw_agent = data.get("agent")
         if raw_agent is None:
             return None

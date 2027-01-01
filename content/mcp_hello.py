@@ -49,9 +49,9 @@ TEST_TIMEOUT_SECONDS = 10
 
 NO_ENDPOINT = None
 
-_NO_CONTEXT = (
-    "no render context is bound to this call, so doc_name cannot be "
-    "resolved to a document"
+_NOT_IMPLEMENTED = (
+    "not implemented yet in the MCP system: this tool's document resolution "
+    "depends on the domain/prompt render context, which is being reworked"
 )
 
 _NO_AGENT = (
@@ -307,7 +307,7 @@ def _format_preflight(tool: str, report) -> str:
     )
     lines.append(
         f"can_apply: {report.can_apply} (recommendation, not a guarantee; "
-        f"conflicting_files and the note below must also be read)"
+        "conflicting_files and the note below must also be read)"
     )
 
     if report.conflicting_files:
@@ -334,29 +334,19 @@ def _format_preflight(tool: str, report) -> str:
 
 def _walk_manifest(base: Path, scope: Path) -> list[Path]:
     found: list[Path] = []
-    try:
-        for candidate in sorted(scope.rglob("*")):
-            if candidate.is_file():
-                found.append(candidate.relative_to(base))
-    except OSError:
-        pass
+    for candidate in sorted(scope.rglob("*")):
+        if candidate.is_file():
+            found.append(candidate.relative_to(base))
     return found
 
 
 def _format_manifest_children(
     root: Path, name: str, scoped: str, scope: Path
 ) -> str:
-    try:
-        children = sorted(scope.iterdir())
-    except OSError as ex:
-        return _refusal(
-            f"the directory '{scoped}' of repository '{name}' could not be "
-            f"listed: {type(ex).__name__}: {ex}",
-            name,
-        )
+    children = sorted(scope.iterdir())
 
-    directories: list[str] = []
-    files: list[str] = []
+    directories = []
+    files = []
     for entry in children:
         try:
             if entry.is_dir():
@@ -736,126 +726,12 @@ def run_tests(repo_name: str) -> str:
 
 def section_edit(doc_name: str, section_header: str, content: str) -> dict[str, Any]:
     _log_agent(SECTION_EDIT)
-    adapter = _DISK_ADAPTER
-    if adapter is None:
-        return _failure(_no_adapter_message())
-
-    context = request_context.current()
-    if context is None:
-        return _failure(_NO_CONTEXT)
-    domain = context.get("domain")
-    prompt = context.get("prompt")
-    if domain is None or prompt is None:
-        return _failure(_NO_CONTEXT)
-
-    if not isinstance(doc_name, str) or not doc_name.strip():
-        return _failure(
-            "doc_name is required and must be a non-empty string naming one "
-            "of the documents the render declared"
-        )
-    if not isinstance(section_header, str) or not section_header.strip():
-        return _failure(
-            "section_header is required and must be a non-empty string naming "
-            "one of the sections that document declares"
-        )
-    if not isinstance(content, str):
-        return _failure(
-            "content is required and must be the replacement body as a string"
-        )
-
-    doc_name = doc_name.strip()
-    section_header = section_header.strip()
-
-    error, file_obj = document_resolution.resolve_document_edit(
-        SECTION_EDIT, doc_name, section_header, domain, prompt
-    )
-    if error is not None:
-        return _failure(error)
-
-    path = file_obj.path
-    try:
-        raw = adapter.get_file_contents(path)
-    except Exception as ex:
-        return _failure(f"cannot read {path}: {type(ex).__name__}: {ex}", path)
-
-    spec = file_obj.truncation_spec
-    if spec is None:
-        region: tuple[int, int] = (0, len(raw))
-    else:
-        computed = document_resolution.region_offsets(raw, spec)
-        if isinstance(computed, str):
-            return _failure(computed, path)
-        region = computed
-
-    new_raw = document_resolution.splice(raw, region[0], region[1], content)
-    try:
-        adapter.write_file(path, new_raw)
-    except Exception as ex:
-        return _failure(
-            f"{path} could not be written: {type(ex).__name__}: {ex}", path
-        )
-
-    return {
-        "status": "ok",
-        "doc_name": doc_name,
-        "section_header": section_header,
-        "path": path,
-        "message": (
-            f"section_edit '{doc_name}' (section '{section_header}'): "
-            "section successfully edited."
-        ),
-    }
+    return _failure(_NOT_IMPLEMENTED)
 
 
 def doc_edit(doc_name: str, content: str) -> dict[str, Any]:
     _log_agent(DOC_EDIT)
-    adapter = _DISK_ADAPTER
-    if adapter is None:
-        return _failure(_no_adapter_message())
-
-    context = request_context.current()
-    if context is None:
-        return _failure(_NO_CONTEXT)
-    domain = context.get("domain")
-    prompt = context.get("prompt")
-    if domain is None or prompt is None:
-        return _failure(_NO_CONTEXT)
-
-    if not isinstance(doc_name, str) or not doc_name.strip():
-        return _failure(
-            "doc_name is required and must be a non-empty string naming one "
-            "of the documents the render declared"
-        )
-    if not isinstance(content, str):
-        return _failure(
-            "content is required and must be the complete replacement "
-            "document as a string"
-        )
-
-    doc_name = doc_name.strip()
-
-    error, file_obj = document_resolution.resolve_document_edit(
-        DOC_EDIT, doc_name, None, domain, prompt
-    )
-    if error is not None:
-        return _failure(error)
-
-    path = file_obj.path
-    try:
-        adapter.write_file(path, content)
-    except Exception as ex:
-        return _failure(
-            f"{path} could not be written: {type(ex).__name__}: {ex}", path
-        )
-
-    return {
-        "status": "ok",
-        "doc_name": doc_name,
-        "path": path,
-        "message": (
-            f"doc_edit '{doc_name}': whole document successfully replaced."
-        ),
-    }
+    return _failure(_NOT_IMPLEMENTED)
 
 
 def get_repos() -> str:
@@ -886,9 +762,7 @@ def get_repos() -> str:
             entries.append(f"  {name}: no git reading: {ex.message}{hint}")
             continue
         except Exception as ex:
-            entries.append(
-                f"  {name}: no git reading: {type(ex).__name__}: {ex}"
-            )
+            entries.append(f"  {name}: no git reading: {type(ex).__name__}: {ex}")
             continue
 
         entries.append(_format_repo_entry(name, status))
@@ -908,7 +782,8 @@ def git_status(repo_name: str) -> str:
         return _git_failure(ex, repo_name)
     except Exception as ex:
         return _refusal(
-            f"git_status could not be read: {type(ex).__name__}: {ex}", repo_name
+            f"git_status could not be read: {type(ex).__name__}: {ex}",
+            repo_name,
         )
 
     return _format_status(status)

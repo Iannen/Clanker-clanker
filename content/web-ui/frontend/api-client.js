@@ -7,14 +7,30 @@ const MODE_PATHS = {
     basalt: '/api/mode/basalt'
 };
 
-const requestContextFields = (repo_name, domain, prompt, agent) => {
-    const fields = {};
-    if (repo_name != null) fields.repo_name = repo_name;
-    if (domain != null) fields.domain = domain;
-    if (prompt != null) fields.prompt = prompt;
-    if (agent != null) fields.agent = agent;
-    return fields;
-};
+/**
+ * The well-defined shape of a completions request: who the conversation is
+ * with, and what has been said. Transport flags are fixed here because every
+ * request streams; `toBody` is the only place the wire shape is assembled.
+ *
+ * The domain/prompt selection context is deliberately not a member — it is
+ * transport-level context passed alongside, not part of the conversation.
+ */
+export class Conversation {
+    constructor({ subject, history }) {
+        this.subject = subject ?? null;
+        this.history = history ?? [];
+    }
+
+    toBody() {
+        const body = {
+            messages: this.history,
+            stream: true,
+            return_progress: true,
+        };
+        if (this.subject != null) body.agent = this.subject;
+        return body;
+    }
+}
 
 export class ApiClient {
     async #post(endpoint, options = {}, origin) {
@@ -70,19 +86,24 @@ export class ApiClient {
         return this.#post(path, {}, 'mode');
     }
 
-    async streamChatCompletion({ messages, max_tokens, repo_name, domain, prompt, agent, onContent, onReasoning, onPrefill, onPerformanceTimings, onTurnEntries } = {}) {
+    /**
+     * Streams one turn. `conversation` is the typed request; `handlers` are
+     * the client-side consumption callbacks; `selection` carries the
+     * domain/prompt selection context, which the server reads back into the
+     * request context for document resolution and is not part of the
+     * conversation itself.
+     */
+    async streamChatCompletion(conversation, { onContent, onReasoning, onPrefill, onPerformanceTimings, onTurnEntries } = {}, { domain = null, prompt = null } = {}) {
+        const body = conversation.toBody();
+        if (domain != null) body.domain = domain;
+        if (prompt != null) body.prompt = prompt;
+
         const response = await fetch('/v1/chat/completions', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({
-                messages,
-                stream: true,
-                return_progress: true,
-                ...(max_tokens !== undefined ? { max_tokens: max_tokens } : {}),
-                ...requestContextFields(repo_name, domain, prompt, agent)
-            })
+            body: JSON.stringify(body)
         });
         if (!response.ok) throw new Error('stream: Server error: ' + response.statusText);
 

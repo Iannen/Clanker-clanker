@@ -1,5 +1,5 @@
 import { EzUI, register } from './ez-ui.js';
-import { apiClient } from './api-client.js';
+import { apiClient, Conversation } from './api-client.js';
 import './toast.js';
 import './messages-box.js';
 import './input-box.js';
@@ -150,7 +150,7 @@ class ClankerApp extends EzUI {
             await navigator.clipboard.writeText(msg.content);
             this.toast.show(`📋 Copied message #${msg.counter + 1} (raw markdown)!`);
         } catch (error) {
-            this.toast.show('❌ Failed to copy to clipboard');
+            this.toast.show(`❌ Failed to copy to clipboard: ${error.message}`);
         }
     }
 
@@ -167,19 +167,27 @@ class ClankerApp extends EzUI {
 
         const conversation = this.messagesBox.getConversation() ?? {};
 
+        const selection = this.keyboardBar;
+
         try {
-            await apiClient.streamChatCompletion({
-                messages: fullHistory,
-                repo_name: conversation.repo_name,
-                domain: conversation.domain,
-                prompt: conversation.prompt,
-                agent: conversation.agent ?? this.keyboardBar.agent ?? null,
-                onContent: (token) => assistantMsg.onContent(token),
-                onReasoning: (reasoningToken) => assistantMsg.onReasoning(reasoningToken),
-                onPrefill: (pp) => assistantMsg.onPrefill(pp),
-                onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
-                onTurnEntries: (entries) => assistantMsg.onTurnEntries(entries),
+            const request = new Conversation({
+                subject: conversation.agent ?? selection.agent ?? null,
+                history: fullHistory,
             });
+            await apiClient.streamChatCompletion(
+                request,
+                {
+                    onContent: (token) => assistantMsg.onContent(token),
+                    onReasoning: (reasoningToken) => assistantMsg.onReasoning(reasoningToken),
+                    onPrefill: (pp) => assistantMsg.onPrefill(pp),
+                    onPerformanceTimings: (t) => assistantMsg.onPerformanceTimings(t),
+                    onTurnEntries: (entries) => assistantMsg.onTurnEntries(entries),
+                },
+                {
+                    domain: conversation.domain ?? null,
+                    prompt: conversation.prompt ?? null,
+                }
+            );
         } catch (error) {
             assistantMsg?.appendError(error.message);
             throw error;

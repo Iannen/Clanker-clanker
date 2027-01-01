@@ -116,12 +116,21 @@ class KeyboardBar extends EzUI {
         this.#refreshAllStates();
     }
 
+    #agentCount(repo) {
+        return repo?.result?.agents?.length ?? 0;
+    }
+
+    #projectLabel(repo) {
+        return `${repo.name} (${this.#agentCount(repo)})`;
+    }
+
     #selectionLabel(repo, dom, prompt, rendered) {
         if (!repo) return 'Nothing selected';
-        if (!dom) return `Repo: ${repo.name}, no domain selected`;
-        if (!prompt) return `Repo: ${repo.name}, Domain: ${dom.name}, no prompt selected`;
-        if (!rendered) return `Repo: ${repo.name}, Domain: ${dom.name}, Prompt: ${prompt.name} (rendering...)`;
-        return `Repo: ${repo.name}, Domain: ${dom.name}, Prompt: ${prompt.name} (${rendered.lines} lines, ${rendered.chars} chars)`;
+        const repoLabel = this.#projectLabel(repo);
+        if (!dom) return `Repo: ${repoLabel}, no domain selected`;
+        if (!prompt) return `Repo: ${repoLabel}, Domain: ${dom.name}, no prompt selected`;
+        if (!rendered) return `Repo: ${repoLabel}, Domain: ${dom.name}, Prompt: ${prompt.name} (rendering...)`;
+        return `Repo: ${repoLabel}, Domain: ${dom.name}, Prompt: ${prompt.name} (${rendered.lines} lines, ${rendered.chars} chars)`;
     }
 
     #setBtn(btn, state, label) {
@@ -137,15 +146,16 @@ class KeyboardBar extends EzUI {
             [domainKeys, this.previewDomains, this.previewDomain],
             [promptKeys, this.previewDomain?.prompts, this.previewPrompt],
         ];
-        for (const [keys, items, active] of rows) {
+        rows.forEach(([keys, items, active], rowIndex) => {
             keys.forEach((key, i) => {
                 const btn = this.querySelector(`.kb-btn[data-key="${key}"]`);
                 if (!btn) return;
                 const item = items?.[i];
                 const state = !item ? 'inactive' : item === active ? 'highlighted' : 'active';
-                this.#setBtn(btn, state, item?.name);
+                const label = rowIndex === 0 && item ? this.#projectLabel(item) : item?.name;
+                this.#setBtn(btn, state, label);
             });
-        }
+        });
     }
 
     #onKeydown(event) {

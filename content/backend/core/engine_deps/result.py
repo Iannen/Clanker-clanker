@@ -21,9 +21,7 @@ class UnreadableRepo(Critical):
 
 @dataclass
 class FilenameCollision(Soft):
-    filename: str
-    paths: list[str]
-    chosen_path: str
+    filename: str; paths: list[str]; chosen_path: str
 
 @dataclass
 class UnsatisfiedFiles(Soft):
@@ -68,6 +66,7 @@ class BootResult:
     shared_domains: list[e.SharedDomain]
     pud_domains: list[e.PudDomain]
     report: "Report"
+    agents: list[e.Agent] = field(default_factory=list)
 
 
 @dataclass
