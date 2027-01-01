@@ -14,6 +14,9 @@ I. Scratchpad
 
 # high value
 
+- host on tailnet. have main agent be able to take msgs, which turn into files for later processing
+  - 'we need to host clanker on a server, so it is available as a service rather than some ad-hoc thing
+
 II. Blueprints
 1. Implement mcp server
   - implement a mcp server, to inject toolcalls and do the execution of them.
